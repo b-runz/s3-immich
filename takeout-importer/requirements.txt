@@ -2,6 +2,9 @@
 boto3>=1.34
 Pillow>=10.3
 python-dotenv>=1.0
+numpy>=1.26
+ai-edge-litert>=1.0  # Python 3.12+; use tflite-runtime>=2.14 on Python <=3.11
+scikit-learn>=1.4
 
 # Face detection — install ONE of:
 # mediapipe>=0.10          # recommended; pure-Python wheels on Linux/macOS/Windows

@@ -72,6 +72,7 @@ dependencies:
   share_plus: ^10.1.4
   sliver_tools: ^0.2.12
   stream_transform: ^2.1.1
+  tflite_flutter: ^0.10.4
   thumbhash: 0.1.0+1
   timezone: ^0.9.4
   url_launcher: ^6.3.2
@@ -126,6 +127,7 @@ flutter:
   uses-material-design: true
   assets:
     - assets/
+    - assets/models_bundled/mobilefacenet.tflite
   fonts:
     - family: GoogleSans
       fonts:

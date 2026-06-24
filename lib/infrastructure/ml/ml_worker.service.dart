@@ -8,6 +8,7 @@ import 'package:flutter/foundation.dart';
 import 'package:image/image.dart' as img;
 import 'package:logging/logging.dart';
 import 'package:immich_mobile/infrastructure/ml/face_detector.dart';
+import 'package:immich_mobile/infrastructure/ml/face_embedder.dart';
 import 'package:immich_mobile/infrastructure/ml/image_labeler.dart';
 import 'package:immich_mobile/infrastructure/ml/ocr_ml_schema.dart';
 import 'package:immich_mobile/infrastructure/ml/text_recognizer.dart';
@@ -34,6 +35,7 @@ class MlProgress {
 /// Background ML pipeline. All processing is on-device — no network required.
 class MlWorkerService {
   final OnDeviceFaceDetector _faceDetector;
+  final OnDeviceFaceEmbedder _embedder;
   final AssetFaceMlRepository _faceRepo;
   final OnDeviceTextRecognizer _textRecognizer;
   final OnDeviceImageLabeler _imageLabeler;
@@ -50,6 +52,7 @@ class MlWorkerService {
 
   MlWorkerService(
     this._faceDetector,
+    this._embedder,
     this._faceRepo,
     this._textRecognizer,
     this._imageLabeler,
@@ -91,8 +94,9 @@ class MlWorkerService {
               final personId = const Uuid().v4();
               final cropKey = 'faces/$personId.jpg';
               String? uploadedCropKey;
+              Uint8List? cropBytes;
               try {
-                final cropBytes = await _cropFace(imageFile, bbox);
+                cropBytes = await _cropFace(imageFile, bbox);
                 if (cropBytes != null) {
                   await _s3.putObject('.thumbs/$cropKey', cropBytes, contentType: 'image/jpeg');
                   uploadedCropKey = cropKey;
@@ -101,12 +105,22 @@ class MlWorkerService {
                 _log.warning('Face crop upload failed for $personId', e);
               }
               final faceId = await _faceRepo.insertFace(assetId: remoteId, normBoundingBox: bbox);
-              await _faceRepo.createPersonForFace(
-                faceId: faceId,
-                remoteAssetId: remoteId,
-                faceThumbnailKey: uploadedCropKey,
-                personId: personId,
-              );
+              if (_embedder.isAvailable && cropBytes != null) {
+                final embedding = await _embedder.embed(cropBytes);
+                await _faceRepo.assignOrCreatePerson(
+                  faceId: faceId,
+                  embedding: embedding,
+                  remoteAssetId: remoteId,
+                  faceThumbnailKey: uploadedCropKey,
+                );
+              } else {
+                await _faceRepo.createPersonForFace(
+                  faceId: faceId,
+                  remoteAssetId: remoteId,
+                  faceThumbnailKey: uploadedCropKey,
+                  personId: personId,
+                );
+              }
             }
             await _faceRepo.markFaceProcessed(assetId);
             facesFound = faces.length;
@@ -216,6 +230,7 @@ class MlWorkerService {
   Future<void> dispose() async {
     _running = false;
     await _faceDetector.close();
+    await _embedder.close();
     await _textRecognizer.close();
     await _imageLabeler.close();
     await _progressController.close();

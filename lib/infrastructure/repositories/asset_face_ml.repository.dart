@@ -1,3 +1,6 @@
+import 'dart:math';
+import 'dart:typed_data';
+
 import 'package:drift/drift.dart';
 import 'package:flutter/widgets.dart';
 import 'package:immich_mobile/infrastructure/ml/face_ml_schema.dart';
@@ -85,6 +88,58 @@ class AssetFaceMlRepository {
       variables: [Variable.withString(assetId)],
     ).get();
     return rows.isNotEmpty && (rows.first.data['face_processed'] as int? ?? 0) == 1;
+  }
+
+  Future<String> assignOrCreatePerson({
+    required String faceId,
+    required Float32List embedding,
+    required String remoteAssetId,
+    String? faceThumbnailKey,
+    double threshold = 0.40,
+  }) async {
+    final rows = await _db.customSelect(
+      'SELECT person_id, face_embedding FROM asset_face_entity WHERE face_embedding IS NOT NULL AND person_id IS NOT NULL',
+    ).get();
+
+    String? matchedPersonId;
+    double minDistance = double.infinity;
+
+    for (final row in rows) {
+      final blob = row.data['face_embedding'] as Uint8List;
+      final candidate = Float32List.view(blob.buffer);
+
+      double dot = 0.0;
+      for (int i = 0; i < embedding.length; i++) {
+        dot += embedding[i] * candidate[i];
+      }
+      final distance = (1.0 - dot).clamp(0.0, 2.0);
+      if (distance < minDistance) {
+        minDistance = distance;
+        matchedPersonId = row.data['person_id'] as String;
+      }
+    }
+
+    final String assignedPersonId;
+    if (minDistance < threshold && matchedPersonId != null) {
+      await _db.customStatement(
+        'UPDATE asset_face_entity SET person_id = ? WHERE id = ?',
+        [matchedPersonId, faceId],
+      );
+      assignedPersonId = matchedPersonId;
+    } else {
+      assignedPersonId = await createPersonForFace(
+        faceId: faceId,
+        remoteAssetId: remoteAssetId,
+        faceThumbnailKey: faceThumbnailKey,
+      );
+    }
+
+    await _db.customStatement(
+      'UPDATE asset_face_entity SET face_embedding = ? WHERE id = ?',
+      [embedding.buffer.asUint8List(), faceId],
+    );
+
+    return assignedPersonId;
   }
 
   Future<List<Map<String, dynamic>>> getFacesForAsset(String assetId) async {
