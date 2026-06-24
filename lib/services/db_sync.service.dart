@@ -94,6 +94,9 @@ class DbSyncService {
   Future<void> _mergeRemoteDb(String remotePath) async {
     final db = _db;
     if (db == null) return;
+    // FK enforcement would cascade-delete asset_face_entity rows when
+    // INSERT OR REPLACE on remote_asset_entity replaces a parent row.
+    await db.customStatement('PRAGMA foreign_keys = OFF');
     await db.customStatement("ATTACH DATABASE '$remotePath' AS remote");
     try {
       // Explicit column list + typeof()-based conversion handles two remote DB
@@ -216,8 +219,45 @@ class DbSyncService {
           'FROM remote.asset_label_entity',
         );
       } catch (_) {}
+      // Sync face/person data from remote DB so the People tab is populated.
+      // person_entity first because asset_face_entity references it.
+      try {
+        await db.customStatement('''
+          INSERT OR REPLACE INTO person_entity
+            (id, created_at, updated_at, owner_id, name,
+             face_asset_id, is_favorite, is_hidden, color, birth_date)
+          SELECT id, created_at, updated_at, owner_id, name,
+             face_asset_id, is_favorite, is_hidden, color, birth_date
+          FROM remote.person_entity
+        ''');
+        await db.customStatement('''
+          INSERT OR REPLACE INTO asset_face_entity
+            (id, asset_id, person_id, image_width, image_height,
+             bounding_box_x1, bounding_box_y1, bounding_box_x2, bounding_box_y2,
+             source_type, is_visible, deleted_at)
+          SELECT f.id, f.asset_id, f.person_id, f.image_width, f.image_height,
+             f.bounding_box_x1, f.bounding_box_y1, f.bounding_box_x2, f.bounding_box_y2,
+             f.source_type, f.is_visible, f.deleted_at
+          FROM remote.asset_face_entity f
+          WHERE f.asset_id IN (SELECT id FROM remote_asset_entity)
+        ''');
+        // Mark local assets face_processed so on-device ML skips assets the
+        // remote DB has already handled.
+        await db.customStatement('''
+          UPDATE local_asset_entity SET face_processed = 1
+          WHERE face_processed = 0
+            AND id IN (
+              SELECT l.id FROM local_asset_entity l
+              JOIN remote_asset_entity r ON r.checksum = l.checksum
+              WHERE EXISTS (
+                SELECT 1 FROM asset_face_entity f WHERE f.asset_id = r.id
+              )
+            )
+        ''');
+      } catch (_) {}
     } finally {
       await db.customStatement('DETACH DATABASE remote');
+      await db.customStatement('PRAGMA foreign_keys = ON');
     }
   }
 }
