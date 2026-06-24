@@ -157,15 +157,15 @@ CREATE TABLE IF NOT EXISTS remote_asset_cloud_id_entity (
 _CREATE_PERSON_ENTITY = """
 CREATE TABLE IF NOT EXISTS person_entity (
   id TEXT NOT NULL,
-  created_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now') * 1000),
-  updated_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now') * 1000),
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%S.000Z', 'now')),
+  updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%S.000Z', 'now')),
   owner_id TEXT NOT NULL REFERENCES user_entity (id) ON DELETE CASCADE,
   name TEXT NOT NULL DEFAULT '',
   face_asset_id TEXT,
   is_favorite INTEGER NOT NULL DEFAULT 0 CHECK (is_favorite IN (0, 1)),
   is_hidden INTEGER NOT NULL DEFAULT 0 CHECK (is_hidden IN (0, 1)),
   color TEXT,
-  birth_date INTEGER,
+  birth_date TEXT,
   PRIMARY KEY (id)
 ) WITHOUT ROWID, STRICT;
 """
@@ -183,7 +183,7 @@ CREATE TABLE IF NOT EXISTS asset_face_entity (
   bounding_box_y2 INTEGER NOT NULL,
   source_type TEXT NOT NULL DEFAULT 'ml_kit',
   is_visible INTEGER NOT NULL DEFAULT 1 CHECK (is_visible IN (0, 1)),
-  deleted_at INTEGER,
+  deleted_at TEXT,
   PRIMARY KEY (id)
 ) WITHOUT ROWID, STRICT;
 """
@@ -499,13 +499,13 @@ class DbBuilder:
 
     def insert_person(self, person_id: str, owner_id: str,
                       face_asset_key: str | None) -> None:
-        now_ms = int(datetime.now(tz=timezone.utc).timestamp() * 1000)
+        now = datetime.now(tz=timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.000Z')
         self._conn.execute("""
             INSERT OR IGNORE INTO person_entity
               (id, created_at, updated_at, owner_id, name,
                face_asset_id, is_favorite, is_hidden)
             VALUES (?, ?, ?, ?, '', ?, 0, 0)
-        """, (person_id, now_ms, now_ms, owner_id, face_asset_key))
+        """, (person_id, now, now, owner_id, face_asset_key))
 
     def insert_label(self, asset_id: str, label: str, confidence: float) -> None:
         self._conn.execute("""
