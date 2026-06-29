@@ -20,6 +20,7 @@ class SearchHandler {
 
   static const _pageSize = 100;
   static const _ownerId = 'local-user';
+  static const _epoch = '1970-01-01T00:00:00.000Z';
 
   Future<http.Response> handle(String route, String method, Object? body) async {
     if (route.startsWith('/search/suggestions') || route.startsWith('/search/explore')) {
@@ -40,52 +41,32 @@ class SearchHandler {
 
     final q = '%${query.toLowerCase()}%';
 
-    // ── Step 1: collect matching IDs from every relevant table (no JOINs) ──
+    // ── Step 1: collect matching IDs ─────────────────────────────────────────
+    //
+    // OCR, labels, and face detection are all computed PC-side at upload time,
+    // so they only exist for remote assets. Local-only assets (not yet uploaded)
+    // are only searchable by filename; timestamp and location are handled by the
+    // bbox path below.
 
-    final labelIds = <String>{};   // photo_manager IDs from ML pipeline
-    final localIds = <String>{};   // local_asset_entity.id
-    final remoteIds = <String>{};  // remote_asset_entity.id (UUIDs)
+    final localIds = <String>{};   // local_asset_entity.id (filename match)
+    final remoteIds = <String>{};  // remote_asset_entity.id (S3 keys)
 
+    // ML labels (PC-side) — asset_label_entity.asset_id is an S3 key.
     try {
       final rows = await _db.customSelect(
         '''SELECT DISTINCT ale.asset_id
            FROM asset_label_entity ale
-           JOIN local_album_asset_entity laae ON laae.asset_id = ale.asset_id
-           JOIN local_album_entity la ON la.id = laae.album_id
+           JOIN remote_asset_entity r ON r.id = ale.asset_id
            WHERE LOWER(ale.label) LIKE ?
-             AND la.backup_selection = 0''',
+             AND r.deleted_at IS NULL''',
         variables: [Variable.withString(q)],
       ).get();
-      labelIds.addAll(rows.map((r) => r.data['asset_id'] as String));
+      remoteIds.addAll(rows.map((r) => r.data['asset_id'] as String));
     } catch (e, st) {
       _log.warning('Label search failed', e, st);
     }
 
-    try {
-      final rows = await _db.customSelect(
-        'SELECT asset_id FROM asset_fts WHERE asset_fts MATCH ?',
-        variables: [Variable.withString(query)],
-      ).get();
-      labelIds.addAll(rows.map((r) => r.data['asset_id'] as String));
-    } catch (e, st) {
-      _log.warning('FTS search failed', e, st);
-    }
-
-    try {
-      final rows = await _db.customSelect(
-        '''SELECT DISTINCT lae.id
-           FROM local_asset_entity lae
-           JOIN local_album_asset_entity laae ON laae.asset_id = lae.id
-           JOIN local_album_entity la ON la.id = laae.album_id
-           WHERE LOWER(lae.name) LIKE ?
-             AND la.backup_selection = 0''',
-        variables: [Variable.withString(q)],
-      ).get();
-      localIds.addAll(rows.map((r) => r.data['id'] as String));
-    } catch (e, st) {
-      _log.warning('Local name search failed', e, st);
-    }
-
+    // Remote filename.
     try {
       final rows = await _db.customSelect(
         'SELECT id FROM remote_asset_entity WHERE LOWER(name) LIKE ? AND deleted_at IS NULL',
@@ -96,32 +77,32 @@ class SearchHandler {
       _log.warning('Remote name search failed', e, st);
     }
 
-    // Don't short-circuit here — bboxFuture (Nominatim) may still find results.
-
-    // ── Step 2: for label IDs, prefer remote UUID over raw platform ID ──
-    //
-    // asset_label_entity.asset_id == local_asset_entity.id (photo_manager ID).
-    // If that local asset has been backed up, remote_asset_entity has the UUID
-    // and the app can display it via the normal remote path. Fall back to the
-    // local row if not yet backed up, or a stub if Immich hasn't scanned it yet.
-
-    final allLocalIds = {...labelIds, ...localIds};
+    // Local filename — for assets not yet uploaded.
+    try {
+      final rows = await _db.customSelect(
+        'SELECT id FROM local_asset_entity WHERE LOWER(name) LIKE ?',
+        variables: [Variable.withString(q)],
+      ).get();
+      localIds.addAll(rows.map((r) => r.data['id'] as String));
+    } catch (e, st) {
+      _log.warning('Local name search failed', e, st);
+    }
 
     final items = <Map<String, dynamic>>[];
     final seenIds = <String>{};
 
-    // ── Step 3: batch-fetch remote assets (prefer these — app renders them fully) ──
+    // ── Step 2: batch-fetch remote assets ────────────────────────────────────
     final allRemoteIds = {...remoteIds};
 
-    // Resolve label/local IDs → remote via checksum.
-    // Also build a reverse map (remote_id → local_id) so the thumbnail provider
-    // can use LocalThumbProvider instead of trying S3 (no thumbnails there yet).
+    // For local filename matches, prefer the remote version if already uploaded
+    // (checksum join). Build a reverse map so the thumbnail provider can use
+    // LocalThumbProvider instead of fetching from S3.
     final resolvedLocalIds = <String>{};
     final remoteToLocalId = <String, String>{};
 
-    if (allLocalIds.isNotEmpty) {
+    if (localIds.isNotEmpty) {
       try {
-        final ph = allLocalIds.map((_) => '?').join(',');
+        final ph = localIds.map((_) => '?').join(',');
         final rows = await _db.customSelect(
           '''SELECT l.id AS local_id, r.id AS remote_id
              FROM remote_asset_entity r
@@ -129,7 +110,7 @@ class SearchHandler {
              WHERE l.id IN ($ph)
                AND r.deleted_at IS NULL
                AND l.checksum IS NOT NULL''',
-          variables: allLocalIds.map(Variable.withString).toList(),
+          variables: localIds.map(Variable.withString).toList(),
         ).get();
         for (final row in rows) {
           final localId = row.data['local_id'] as String;
@@ -138,9 +119,7 @@ class SearchHandler {
           remoteToLocalId[remoteId] = localId;
           resolvedLocalIds.add(localId);
         }
-      } catch (_) {
-        // checksum not available yet — will fall through to local/stub path
-      }
+      } catch (_) {}
     }
 
     if (allRemoteIds.isNotEmpty) {
@@ -159,9 +138,8 @@ class SearchHandler {
       }
     }
 
-    // ── Step 4: batch-fetch local_asset_entity for IDs not resolved to remote ──
-    // Exclude resolvedLocalIds — those already appear as their remote counterpart above.
-    final unresolvedLocalIds = allLocalIds.difference(seenIds).difference(resolvedLocalIds);
+    // ── Step 3: local-only filename matches not resolved to remote ────────────
+    final unresolvedLocalIds = localIds.difference(resolvedLocalIds);
     if (unresolvedLocalIds.isNotEmpty) {
       try {
         final ph = unresolvedLocalIds.map((_) => '?').join(',');
@@ -169,22 +147,12 @@ class SearchHandler {
           'SELECT * FROM local_asset_entity WHERE id IN ($ph)',
           variables: unresolvedLocalIds.map(Variable.withString).toList(),
         ).get();
-        final foundIds = <String>{};
         for (final r in rows) {
           final id = r.data['id'] as String;
-          foundIds.add(id);
           if (seenIds.add(id)) items.add(_localRowToJson(r));
-        }
-
-        // ── Step 5: stubs for label IDs not in local_asset_entity yet ──
-        for (final id in unresolvedLocalIds.difference(foundIds)) {
-          if (seenIds.add(id)) items.add(_stubJson(id));
         }
       } catch (e, st) {
         _log.warning('Local batch fetch failed', e, st);
-        for (final id in unresolvedLocalIds) {
-          if (seenIds.add(id)) items.add(_stubJson(id));
-        }
       }
     }
 
@@ -194,7 +162,9 @@ class SearchHandler {
       if (seenIds.add(id)) items.add(item);
     }
 
-    return _assetResult(items.take(_pageSize).toList(), null);
+    final result = items.take(_pageSize).toList();
+    _log.info('Search "$query": remoteIds=${remoteIds.length} localIds=${localIds.length} items=${result.length}');
+    return _assetResult(result, null);
   }
 
   // ── Place / bounding-box search ───────────────────────────────────────────
@@ -281,11 +251,11 @@ class SearchHandler {
     final typeInt = d['type'] as int? ?? 0;
     final visibilityInt = d['visibility'] as int? ?? 0;
     return {
-      'checksum': d['checksum'],
-      'createdAt': _ts(d['created_at']),
+      'checksum': d['checksum'] ?? '',
+      'createdAt': _ts(d['created_at']) ?? _epoch,
       'duration': d['duration_ms'],
-      'fileCreatedAt': _ts(d['created_at']),
-      'fileModifiedAt': _ts(d['updated_at']),
+      'fileCreatedAt': _ts(d['created_at']) ?? _epoch,
+      'fileModifiedAt': _ts(d['updated_at']) ?? _epoch,
       'hasMetadata': false,
       'height': d['height'],
       'id': d['id'],
@@ -296,8 +266,8 @@ class SearchHandler {
       'isTrashed': d['deleted_at'] != null,
       'libraryId': d['library_id'],
       'livePhotoVideoId': d['live_photo_video_id'],
-      'localDateTime': _ts(d['local_date_time'] ?? d['created_at']),
-      'originalFileName': d['name'],
+      'localDateTime': _ts(d['local_date_time'] ?? d['created_at']) ?? _epoch,
+      'originalFileName': d['name'] ?? '',
       // Prefix 'pm:' signals toDto() to use this as localId → LocalThumbProvider.
       'originalPath': localId != null ? 'pm:$localId' : (d['name'] ?? ''),
       'ownerId': d['owner_id'] ?? _ownerId,
@@ -305,7 +275,7 @@ class SearchHandler {
       'tags': [],
       'thumbhash': d['thumb_hash'],
       'type': _typeStr(typeInt),
-      'updatedAt': _ts(d['updated_at']),
+      'updatedAt': _ts(d['updated_at']) ?? _epoch,
       'visibility': _visibilityStr(visibilityInt),
       'width': d['width'],
     };
@@ -316,7 +286,7 @@ class SearchHandler {
     final typeInt = d['type'] as int? ?? 0;
     final now = DateTime.now().toUtc().toIso8601String();
     return {
-      'checksum': d['checksum'],
+      'checksum': d['checksum'] ?? '',
       'createdAt': _ts(d['created_at']) ?? now,
       'duration': d['duration_ms'],
       'fileCreatedAt': _ts(d['created_at']) ?? now,
@@ -342,39 +312,6 @@ class SearchHandler {
       'updatedAt': _ts(d['updated_at']) ?? now,
       'visibility': 'timeline',
       'width': d['width'],
-    };
-  }
-
-  // Minimal stub for assets only in asset_label_entity (ML ran before Immich scan).
-  Map<String, dynamic> _stubJson(String id) {
-    final now = DateTime.now().toUtc().toIso8601String();
-    return {
-      'checksum': null,
-      'createdAt': now,
-      'duration': null,
-      'fileCreatedAt': now,
-      'fileModifiedAt': now,
-      'hasMetadata': false,
-      'height': null,
-      'id': id,
-      'isArchived': false,
-      'isEdited': false,
-      'isFavorite': false,
-      'isOffline': true,
-      'isTrashed': false,
-      'libraryId': null,
-      'livePhotoVideoId': null,
-      'localDateTime': now,
-      'originalFileName': id,
-      'originalPath': id,
-      'ownerId': _ownerId,
-      'people': [],
-      'tags': [],
-      'thumbhash': null,
-      'type': 'IMAGE',
-      'updatedAt': now,
-      'visibility': 'timeline',
-      'width': null,
     };
   }
 
