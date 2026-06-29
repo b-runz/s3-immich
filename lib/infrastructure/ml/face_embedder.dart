@@ -2,27 +2,43 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:image/image.dart' as img;
+import 'package:logging/logging.dart';
 import 'package:tflite_flutter/tflite_flutter.dart';
 
 class OnDeviceFaceEmbedder {
+  static final _log = Logger('OnDeviceFaceEmbedder');
   Interpreter? _interpreter;
+  IsolateInterpreter? _isolateInterpreter;
   int _embeddingDim = 0;
+  Future<void>? _initFuture;
 
-  bool get isAvailable => _interpreter != null;
+  bool get isAvailable => _isolateInterpreter != null;
 
-  Future<void> init() async {
+  Future<void> init() {
+    _initFuture = _doInit();
+    return _initFuture!;
+  }
+
+  Future<void> _doInit() async {
     try {
-      final interp = await Interpreter.fromAsset('models_bundled/mobilefacenet.tflite');
+      final interp = await Interpreter.fromAsset('assets/models_bundled/mobilefacenet.tflite');
       _embeddingDim = interp.getOutputTensor(0).shape[1];
       _interpreter = interp;
-    } catch (_) {
+      _isolateInterpreter = await IsolateInterpreter.create(address: interp.address);
+      _log.info('mobilefacenet loaded OK, embeddingDim=$_embeddingDim');
+    } catch (e, st) {
       _interpreter = null;
+      _isolateInterpreter = null;
+      _log.warning('mobilefacenet failed to load', e, st);
     }
   }
 
+  /// Waits for [init] to complete. No-op if init was never called.
+  Future<void> ensureReady() => _initFuture ?? Future.value();
+
   Future<Float32List> embed(Uint8List crop256jpeg) async {
-    final interpreter = _interpreter;
-    if (interpreter == null) {
+    final isolateInterpreter = _isolateInterpreter;
+    if (isolateInterpreter == null) {
       return Float32List(0);
     }
 
@@ -50,10 +66,10 @@ class OnDeviceFaceEmbedder {
       ),
     );
 
-    final outputBuffer = [Float32List(_embeddingDim)];
-    interpreter.run(input, outputBuffer);
+    final outputBuffer = [List.filled(_embeddingDim, 0.0)];
+    await isolateInterpreter.run(input, outputBuffer);
 
-    final raw = outputBuffer[0];
+    final raw = Float32List.fromList(outputBuffer[0].cast<double>());
     return _l2Normalize(raw);
   }
 
@@ -72,6 +88,8 @@ class OnDeviceFaceEmbedder {
   }
 
   Future<void> close() async {
+    await _isolateInterpreter?.close();
+    _isolateInterpreter = null;
     _interpreter?.close();
     _interpreter = null;
   }

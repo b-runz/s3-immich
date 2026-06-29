@@ -1,11 +1,36 @@
-import 'dart:math';
-import 'dart:typed_data';
-
 import 'package:drift/drift.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:immich_mobile/infrastructure/ml/face_ml_schema.dart';
 import 'package:immich_mobile/infrastructure/repositories/db.repository.dart';
 import 'package:uuid/uuid.dart';
+
+// Top-level so compute() can send it to a background isolate.
+// args = [List<String> personIds, List<Uint8List> blobs, Float32List query]
+// returns [String? matchedPersonId, double minDistance]
+List<Object?> _nearestNeighbourCompute(List<Object?> args) {
+  final personIds = args[0] as List<String>;
+  final blobs = args[1] as List<Uint8List>;
+  final query = args[2] as Float32List;
+
+  String? matchedPersonId;
+  double minDistance = double.infinity;
+
+  for (int i = 0; i < personIds.length; i++) {
+    final blob = blobs[i];
+    final candidate = Float32List.view(blob.buffer, blob.offsetInBytes, blob.lengthInBytes ~/ 4);
+    double dot = 0.0;
+    for (int j = 0; j < query.length; j++) {
+      dot += query[j] * candidate[j];
+    }
+    final distance = (1.0 - dot).clamp(0.0, 2.0);
+    if (distance < minDistance) {
+      minDistance = distance;
+      matchedPersonId = personIds[i];
+    }
+  }
+  return [matchedPersonId, minDistance];
+}
 
 class AssetFaceMlRepository {
   static const int _coordScale = 10000;
@@ -90,56 +115,51 @@ class AssetFaceMlRepository {
     return rows.isNotEmpty && (rows.first.data['face_processed'] as int? ?? 0) == 1;
   }
 
-  Future<String> assignOrCreatePerson({
+  /// Returns `(personId, created)` where `created` is false if merged into an
+  /// existing person.
+  Future<(String, bool)> assignOrCreatePerson({
     required String faceId,
     required Float32List embedding,
     required String remoteAssetId,
-    String? faceThumbnailKey,
+    required String personId,
     double threshold = 0.40,
   }) async {
     final rows = await _db.customSelect(
       'SELECT person_id, face_embedding FROM asset_face_entity WHERE face_embedding IS NOT NULL AND person_id IS NOT NULL',
     ).get();
 
-    String? matchedPersonId;
-    double minDistance = double.infinity;
-
-    for (final row in rows) {
-      final blob = row.data['face_embedding'] as Uint8List;
-      final candidate = Float32List.view(blob.buffer);
-
-      double dot = 0.0;
-      for (int i = 0; i < embedding.length; i++) {
-        dot += embedding[i] * candidate[i];
-      }
-      final distance = (1.0 - dot).clamp(0.0, 2.0);
-      if (distance < minDistance) {
-        minDistance = distance;
-        matchedPersonId = row.data['person_id'] as String;
-      }
-    }
-
-    final String assignedPersonId;
-    if (minDistance < threshold && matchedPersonId != null) {
-      await _db.customStatement(
-        'UPDATE asset_face_entity SET person_id = ? WHERE id = ?',
-        [matchedPersonId, faceId],
-      );
-      assignedPersonId = matchedPersonId;
-    } else {
-      assignedPersonId = await createPersonForFace(
-        faceId: faceId,
-        remoteAssetId: remoteAssetId,
-        faceThumbnailKey: faceThumbnailKey,
-      );
-    }
+    final personIds = rows.map((r) => r.data['person_id'] as String).toList();
+    final blobs = rows.map((r) => r.data['face_embedding'] as Uint8List).toList();
+    final result = await compute(_nearestNeighbourCompute, [personIds, blobs, embedding]);
+    final matchedPersonId = result[0] as String?;
+    final minDistance = result[1] as double;
 
     await _db.customStatement(
       'UPDATE asset_face_entity SET face_embedding = ? WHERE id = ?',
       [embedding.buffer.asUint8List(), faceId],
     );
 
-    return assignedPersonId;
+    if (minDistance < threshold && matchedPersonId != null) {
+      await _db.customStatement(
+        'UPDATE asset_face_entity SET person_id = ? WHERE id = ?',
+        [matchedPersonId, faceId],
+      );
+      return (matchedPersonId, false);
+    }
+
+    await createPersonForFace(
+      faceId: faceId,
+      remoteAssetId: remoteAssetId,
+      personId: personId,
+    );
+    return (personId, true);
+  }
+
+  Future<void> setPersonThumbnail(String personId, String cropKey) async {
+    await _db.customStatement(
+      'UPDATE person_entity SET face_asset_id = ? WHERE id = ?',
+      [cropKey, personId],
+    );
   }
 
   Future<List<Map<String, dynamic>>> getFacesForAsset(String assetId) async {

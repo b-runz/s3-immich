@@ -7,6 +7,7 @@ import 'package:drift/drift.dart';
 import 'package:flutter/foundation.dart';
 import 'package:image/image.dart' as img;
 import 'package:logging/logging.dart';
+import 'package:immich_mobile/infrastructure/ml/document_classifier.dart';
 import 'package:immich_mobile/infrastructure/ml/face_detector.dart';
 import 'package:immich_mobile/infrastructure/ml/face_embedder.dart';
 import 'package:immich_mobile/infrastructure/ml/image_labeler.dart';
@@ -84,36 +85,51 @@ class MlWorkerService {
     while (_running && queue.isNotEmpty) {
       final (assetId, imageFile) = queue.removeAt(0);
       int facesFound = 0, labelsFound = 0, ocrChars = 0;
+      String? freshOcrText;
 
       try {
         if (!await _faceRepo.isFaceProcessed(assetId)) {
           final remoteId = await _faceRepo.getRemoteIdForLocal(assetId);
           if (remoteId != null) {
             final faces = await _faceDetector.detect(imageFile);
+            await _embedder.ensureReady();
             for (final bbox in faces) {
               final personId = const Uuid().v4();
-              final cropKey = 'faces/$personId.jpg';
-              String? uploadedCropKey;
               Uint8List? cropBytes;
               try {
                 cropBytes = await _cropFace(imageFile, bbox);
-                if (cropBytes != null) {
-                  await _s3.putObject('.thumbs/$cropKey', cropBytes, contentType: 'image/jpeg');
-                  uploadedCropKey = cropKey;
-                }
               } catch (e) {
-                _log.warning('Face crop upload failed for $personId', e);
+                _log.warning('Face crop failed', e);
               }
               final faceId = await _faceRepo.insertFace(assetId: remoteId, normBoundingBox: bbox);
               if (_embedder.isAvailable && cropBytes != null) {
                 final embedding = await _embedder.embed(cropBytes);
-                await _faceRepo.assignOrCreatePerson(
+                final (assignedId, created) = await _faceRepo.assignOrCreatePerson(
                   faceId: faceId,
                   embedding: embedding,
                   remoteAssetId: remoteId,
-                  faceThumbnailKey: uploadedCropKey,
+                  personId: personId,
                 );
+                if (created) {
+                  final cropKey = 'faces/$assignedId.jpg';
+                  try {
+                    await _s3.putObject('.thumbs/$cropKey', cropBytes, contentType: 'image/jpeg');
+                    await _faceRepo.setPersonThumbnail(assignedId, cropKey);
+                  } catch (e) {
+                    _log.warning('Face crop upload failed for $assignedId', e);
+                  }
+                }
               } else {
+                String? uploadedCropKey;
+                if (cropBytes != null) {
+                  final cropKey = 'faces/$personId.jpg';
+                  try {
+                    await _s3.putObject('.thumbs/$cropKey', cropBytes, contentType: 'image/jpeg');
+                    uploadedCropKey = cropKey;
+                  } catch (e) {
+                    _log.warning('Face crop upload failed for $personId', e);
+                  }
+                }
                 await _faceRepo.createPersonForFace(
                   faceId: faceId,
                   remoteAssetId: remoteId,
@@ -134,9 +150,9 @@ class MlWorkerService {
 
       try {
         if (!await _isOcrProcessed(assetId)) {
-          final text = await _textRecognizer.recognize(imageFile);
-          await OcrMlSchema.writeOcrText(_db, assetId, text);
-          ocrChars = text.length;
+          freshOcrText = await _textRecognizer.recognize(imageFile);
+          await OcrMlSchema.writeOcrText(_db, assetId, freshOcrText);
+          ocrChars = freshOcrText.length;
         }
       } catch (e, st) {
         _log.warning('OCR failed for $assetId', e, st);
@@ -144,9 +160,11 @@ class MlWorkerService {
 
       try {
         if (!await _labelRepo.isLabelsProcessed(assetId)) {
-          final labels = await _imageLabeler.label(imageFile);
-          await _labelRepo.replaceLabels(assetId, labels);
-          labelsFound = labels.length;
+          final mlLabels = await _imageLabeler.label(imageFile);
+          final ocrText = freshOcrText ?? await _readOcrText(assetId);
+          final docLabels = DocumentClassifier.classify(ocrText ?? '');
+          await _labelRepo.replaceLabels(assetId, [...mlLabels, ...docLabels]);
+          labelsFound = mlLabels.length + docLabels.length;
         }
       } catch (e, st) {
         _log.warning('Image labeling failed for $assetId', e, st);
@@ -165,55 +183,27 @@ class MlWorkerService {
   /// Crops the image to the face region (with padding) and encodes as JPEG.
   /// Returns null if decoding or encoding fails.
   Future<Uint8List?> _cropFace(File imageFile, ui.Rect normBbox) async {
-    ui.Image? uiImage;
     try {
-      final buffer = await ui.ImmutableBuffer.fromFilePath(imageFile.path);
-      final descriptor = await ui.ImageDescriptor.encoded(buffer);
-      final codec = await descriptor.instantiateCodec();
-      final frame = await codec.getNextFrame();
-      uiImage = frame.image;
-      buffer.dispose();
-      descriptor.dispose();
-      codec.dispose();
+      final bytes = await imageFile.readAsBytes();
+      final full = await compute(img.decodeImage, bytes);
+      if (full == null) return null;
 
-      final iw = uiImage.width.toDouble();
-      final ih = uiImage.height.toDouble();
+      final iw = full.width.toDouble();
+      final ih = full.height.toDouble();
 
-      // Square crop centred on face with 20% padding — avoids aspect distortion
-      // when drawn into the 256×256 output square.
+      // Square crop centred on face with 20% padding
       final cx = (normBbox.left + normBbox.right) / 2;
       final cy = (normBbox.top + normBbox.bottom) / 2;
       final half = max(normBbox.width, normBbox.height) / 2 * 1.4;
-      final src = ui.Rect.fromLTRB(
-        ((cx - half) * iw).clamp(0.0, iw),
-        ((cy - half) * ih).clamp(0.0, ih),
-        ((cx + half) * iw).clamp(0.0, iw),
-        ((cy + half) * ih).clamp(0.0, ih),
-      );
+      final x1 = ((cx - half) * iw).clamp(0.0, iw - 1).round();
+      final y1 = ((cy - half) * ih).clamp(0.0, ih - 1).round();
+      final x2 = ((cx + half) * iw).clamp(0.0, iw).round();
+      final y2 = ((cy + half) * ih).clamp(0.0, ih).round();
 
-      const outSize = 256.0;
-      final recorder = ui.PictureRecorder();
-      ui.Canvas(recorder).drawImageRect(uiImage, src, const ui.Rect.fromLTWH(0, 0, outSize, outSize), ui.Paint());
-      final picture = recorder.endRecording();
-      final cropped = await picture.toImage(256, 256);
-      uiImage.dispose();
-      uiImage = null;
-
-      final rgba = await cropped.toByteData(format: ui.ImageByteFormat.rawRgba);
-      cropped.dispose();
-      if (rgba == null) {
-        return null;
-      }
-
-      final decoded = img.Image.fromBytes(
-        width: 256,
-        height: 256,
-        bytes: rgba.buffer,
-        numChannels: 4,
-      );
-      return Uint8List.fromList(img.encodeJpg(decoded, quality: 85));
+      final cropped = img.copyCrop(full, x: x1, y: y1, width: x2 - x1, height: y2 - y1);
+      final resized = img.copyResize(cropped, width: 256, height: 256);
+      return Uint8List.fromList(img.encodeJpg(resized, quality: 85));
     } catch (e) {
-      uiImage?.dispose();
       _log.warning('Face crop failed', e);
       return null;
     }
@@ -225,6 +215,15 @@ class MlWorkerService {
       variables: [Variable.withString(assetId)],
     ).get();
     return rows.isNotEmpty && (rows.first.data['ocr_processed'] as int) == 1;
+  }
+
+  Future<String?> _readOcrText(String assetId) async {
+    final rows = await _db.customSelect(
+      'SELECT ocr_text FROM local_asset_entity WHERE id = ?',
+      variables: [Variable.withString(assetId)],
+    ).get();
+    if (rows.isEmpty) return null;
+    return rows.first.data['ocr_text'] as String?;
   }
 
   Future<void> dispose() async {
