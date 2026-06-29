@@ -113,6 +113,34 @@ class S3Service {
     );
   }
 
+  /// Stream an S3 object directly to [destPath], avoiding loading it into RAM.
+  Future<void> downloadToFile(String s3Key, String destPath) async {
+    final client = _requireClient();
+    final stream = await client.getObject(_config!.bucket, s3Key);
+    final sink = File(destPath).openWrite();
+    try {
+      await sink.addStream(stream);
+      await sink.flush();
+    } finally {
+      await sink.close();
+    }
+  }
+
+  /// Stream a gzip-compressed S3 object, decompress it, and write to [destPath].
+  /// Never loads the full compressed or decompressed content into RAM.
+  Future<void> downloadAndDecompress(String s3Key, String destPath) async {
+    final client = _requireClient();
+    final compressedStream = await client.getObject(_config!.bucket, s3Key);
+    final decompressedStream = compressedStream.transform(gzip.decoder);
+    final sink = File(destPath).openWrite();
+    try {
+      await sink.addStream(decompressedStream);
+      await sink.flush();
+    } finally {
+      await sink.close();
+    }
+  }
+
   Future<S3ObjectMeta?> headObject(String s3Key) async {
     final client = _requireClient();
     try {

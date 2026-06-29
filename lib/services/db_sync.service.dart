@@ -12,7 +12,7 @@ class DbSyncService {
   final DatabaseConnectionUser? _db;
   DateTime? _lastSyncTime;
 
-  static const _remoteKey = '.meta/s3immich.db';
+  static const _remoteKey = '.meta/s3immich.db.gz';
   static const _statusKey = '.meta/db-status.json';
 
   static DbSyncService? instance;
@@ -34,7 +34,9 @@ class DbSyncService {
     try {
       await pull();
     } catch (_) {}
-    await _s3Service.putFile(_remoteKey, _dbPath);
+    final rawBytes = await File(_dbPath).readAsBytes();
+    final compressed = gzip.encode(rawBytes);
+    await _s3Service.putObject(_remoteKey, compressed);
     final now = DateTime.now().toUtc();
     _lastSyncTime = now;
     // Write locale-independent status file so pull() on any locale can compare
@@ -51,11 +53,10 @@ class DbSyncService {
   }
 
   Future<void> pull() async {
-    if (_isPulling) return;
+    if (_isPulling) { print('[DbSync] pull() skipped — already in progress'); return; }
     _isPulling = true;
+    print('[DbSync] pull() started, configured=${_s3Service.isConfigured}');
     try {
-      // Read the locale-independent status file to compare timestamps.
-      // Falls through gracefully on first run or if the file doesn't exist yet.
       DateTime? remoteModified;
       try {
         final statusBytes = await _s3Service.getObject(_statusKey);
@@ -67,27 +68,34 @@ class DbSyncService {
         if (ms is int) {
           remoteModified = DateTime.fromMillisecondsSinceEpoch(ms, isUtc: true);
         }
-      } catch (_) {}
+        print('[DbSync] remote lastModified=$remoteModified lastSyncTime=$_lastSyncTime');
+      } catch (e) {
+        print('[DbSync] status fetch failed: $e');
+      }
 
       if (remoteModified != null &&
           _lastSyncTime != null &&
           !remoteModified.isAfter(_lastSyncTime!)) {
+        print('[DbSync] already up-to-date, skipping download');
         return;
       }
 
-      final remoteBytes = await _s3Service.getObject(_remoteKey);
+      print('[DbSync] downloading $_remoteKey …');
       if (_db != null) {
         final tempPath = '$_dbPath.remote_tmp';
-        final tempFile = File(tempPath);
-        await tempFile.writeAsBytes(remoteBytes);
+        await _s3Service.downloadAndDecompress(_remoteKey, tempPath);
+        print('[DbSync] download complete, merging …');
         await _mergeRemoteDb(tempPath);
-        await tempFile.delete();
+        await File(tempPath).delete();
+        print('[DbSync] merge complete');
       }
       _lastSyncTime = remoteModified ?? DateTime.now().toUtc();
     } catch (e, st) {
+      print('[DbSync] pull() FAILED: $e\n$st');
       rethrow;
     } finally {
       _isPulling = false;
+      print('[DbSync] pull() finished');
     }
   }
 
