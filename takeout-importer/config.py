@@ -19,7 +19,7 @@ class TakeoutConfig:
     upload_workers: int = 8
     face_backend: str = "mediapipe"   # mediapipe | insightface | none
     ocr_backend: str = "easyocr"      # easyocr | pytesseract | none
-    label_backend: str = "clip"       # clip | none
+    label_backend: str = "gcv"        # gcv | clip | ram | none
     ocr_languages: list[str] = field(default_factory=lambda: ["en"])
     label_threshold: float = 0.20
 
@@ -59,7 +59,7 @@ class TakeoutConfig:
             upload_workers=int(os.getenv("UPLOAD_WORKERS", "8")),
             face_backend=os.getenv("FACE_BACKEND", "mediapipe"),
             ocr_backend=os.getenv("OCR_BACKEND", "easyocr"),
-            label_backend=os.getenv("LABEL_BACKEND", "clip"),
+            label_backend=os.getenv("LABEL_BACKEND", "gcv"),
             ocr_languages=os.getenv("OCR_LANGUAGES", "en").split(","),
             label_threshold=float(os.getenv("LABEL_THRESHOLD", "0.20")),
         )

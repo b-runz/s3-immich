@@ -15,7 +15,8 @@ scikit-learn>=1.4
 # pytesseract>=0.3
 
 # Image labeling — install ONE of:
-# torch>=2.1; torchvision>=0.16; open-clip-torch>=2.24   # CLIP zero-shot (19 labels)
+google-cloud-vision>=3.7                                  # default (LABEL_BACKEND=gcv), no local model
+# torch>=2.1; torchvision>=0.16; open-clip-torch>=2.24   # CLIP zero-shot (19 labels), local
 # imageai>=3.0                                            # simpler but older
 
 # RAM+ open-vocabulary labeling (6400+ tags) — recommended over CLIP:
