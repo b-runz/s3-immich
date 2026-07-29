@@ -182,6 +182,15 @@ class S3Service {
     await putObject(s3Key, bytes, contentType: contentType);
   }
 
+  /// Stream-gzip a local file directly to S3, never holding the full
+  /// (uncompressed or compressed) content in memory. Use for files that may
+  /// grow large, e.g. the local SQLite DB backup.
+  Future<void> uploadFileGzipped(String s3Key, String filePath) async {
+    final client = _requireClient();
+    final compressedStream = File(filePath).openRead().transform(gzip.encoder).map(Uint8List.fromList);
+    await client.putObject(_config!.bucket, s3Key, compressedStream);
+  }
+
   Future<void> deleteObject(String s3Key) async {
     final client = _requireClient();
     await client.removeObject(_config!.bucket, s3Key);

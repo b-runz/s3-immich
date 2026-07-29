@@ -25,6 +25,27 @@ class LabelMlSchema {
       'CREATE INDEX IF NOT EXISTS idx_asset_label_label ON asset_label_entity(label)',
     );
 
+    // One-time cleanup: earlier versions of the remote-DB merge had no
+    // uniqueness constraint here, so repeat merges silently duplicated every
+    // label row. Dedupe before adding the index — SQLite refuses to create a
+    // UNIQUE index over data that already violates it.
+    final hasDedupIndex = await db.customSelect(
+      "SELECT 1 FROM sqlite_master WHERE type='index' AND name='idx_asset_label_dedup'",
+    ).get();
+    if (hasDedupIndex.isEmpty) {
+      await db.customStatement('''
+        DELETE FROM asset_label_entity
+        WHERE id NOT IN (
+          SELECT MIN(id) FROM asset_label_entity
+          GROUP BY asset_id, label, source, confidence
+        )
+      ''');
+      await db.customStatement(
+        'CREATE UNIQUE INDEX IF NOT EXISTS idx_asset_label_dedup '
+        'ON asset_label_entity(asset_id, label, source, confidence)',
+      );
+    }
+
     final cols = await db.customSelect('PRAGMA table_info(local_asset_entity)').get();
     final colNames = cols.map((r) => r.data['name'] as String).toSet();
     if (!colNames.contains('labels_processed')) {

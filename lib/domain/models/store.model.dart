@@ -18,6 +18,7 @@ enum StoreKey<T> {
 
   syncMigrationStatus<String>._(1013),
   s3ConfigJson<String>._(2000),
+  dbLastSyncTime<String>._(2001),
 
   // Legacy keys that have been migrated to the new metadata store
   legacyBackupRequireCharging<bool>._(7),

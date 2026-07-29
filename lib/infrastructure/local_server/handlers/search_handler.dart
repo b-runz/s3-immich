@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:drift/drift.dart';
 import 'package:http/http.dart' as http;
@@ -21,6 +22,14 @@ class SearchHandler {
   static const _pageSize = 100;
   static const _ownerId = 'local-user';
   static const _epoch = '1970-01-01T00:00:00.000Z';
+
+  // Nominatim is a third-party network call with unpredictable latency; it
+  // must never be allowed to dominate search response time. Cap how long we
+  // wait for it, and cache results so repeat/typo-corrected searches for the
+  // same term don't keep re-paying the network cost.
+  static const _bboxTimeout = Duration(seconds: 3);
+  static const _bboxCacheTtl = Duration(minutes: 10);
+  static final _bboxCache = <String, (List<Map<String, dynamic>>, DateTime)>{};
 
   Future<http.Response> handle(String route, String method, Object? body) async {
     if (route.startsWith('/search/suggestions') || route.startsWith('/search/explore')) {
@@ -157,9 +166,15 @@ class SearchHandler {
     }
 
     // Merge place-based GPS results, skipping IDs already found by text search.
-    for (final item in await bboxFuture) {
-      final id = item['id'] as String;
-      if (seenIds.add(id)) items.add(item);
+    // Bounded wait: Nominatim is a third-party network call and must not be
+    // allowed to stall results the local DB already has ready.
+    try {
+      for (final item in await bboxFuture.timeout(_bboxTimeout)) {
+        final id = item['id'] as String;
+        if (seenIds.add(id)) items.add(item);
+      }
+    } on TimeoutException {
+      _log.info('Place bbox lookup for "$query" exceeded ${_bboxTimeout.inSeconds}s, returning without it');
     }
 
     final result = items.take(_pageSize).toList();
@@ -170,6 +185,17 @@ class SearchHandler {
   // ── Place / bounding-box search ───────────────────────────────────────────
 
   Future<List<Map<String, dynamic>>> _searchByBbox(String query) async {
+    final cached = _bboxCache[query];
+    if (cached != null && DateTime.now().difference(cached.$2) < _bboxCacheTtl) {
+      return cached.$1;
+    }
+
+    final result = await _searchByBboxUncached(query);
+    _bboxCache[query] = (result, DateTime.now());
+    return result;
+  }
+
+  Future<List<Map<String, dynamic>>> _searchByBboxUncached(String query) async {
     try {
       final places = await searchNominatim(query);
       if (places.isEmpty) return [];

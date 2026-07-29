@@ -1,6 +1,10 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
+import 'package:logging/logging.dart';
+
+final _log = Logger('Nominatim');
 
 class NominatimPlace {
   const NominatimPlace({
@@ -47,10 +51,12 @@ Future<List<NominatimPlace>> searchNominatim(
       '/search',
       {'q': query, 'format': 'json', 'limit': '5'},
     );
-    final response = await c.get(
-      uri,
-      headers: {'User-Agent': 'immich-mobile/1.0 (https://github.com/immich-app/immich)'},
-    );
+    final response = await c
+        .get(
+          uri,
+          headers: {'User-Agent': 'immich-mobile/1.0 (https://github.com/immich-app/immich)'},
+        )
+        .timeout(const Duration(seconds: 10));
     if (response.statusCode != 200) return [];
     final body = jsonDecode(response.body);
     if (body is! List) return [];
@@ -58,6 +64,9 @@ Future<List<NominatimPlace>> searchNominatim(
         .whereType<Map<String, dynamic>>()
         .map(NominatimPlace.fromJson)
         .toList();
+  } on TimeoutException {
+    _log.warning('Nominatim request timed out for query "$query"');
+    return [];
   } finally {
     if (ownClient) c.close();
   }

@@ -4,13 +4,13 @@ import 'dart:typed_data';
 
 import 'package:drift/drift.dart';
 import 'package:immich_mobile/domain/models/store.model.dart';
+import 'package:immich_mobile/entities/store.entity.dart';
 import 'package:immich_mobile/services/s3/s3_service.dart';
 
 class DbSyncService {
   final S3Service _s3Service;
   final String _dbPath;
   final DatabaseConnectionUser? _db;
-  DateTime? _lastSyncTime;
 
   static const _remoteKey = '.meta/s3immich.db.gz';
   static const _statusKey = '.meta/db-status.json';
@@ -27,18 +27,14 @@ class DbSyncService {
         _dbPath = dbPath,
         _db = db;
 
-  void setLastSyncTime(DateTime t) => _lastSyncTime = t;
-
   Future<void> push() async {
     // Always merge remote rows first so we never overwrite S3 with a subset.
     try {
       await pull();
     } catch (_) {}
-    final rawBytes = await File(_dbPath).readAsBytes();
-    final compressed = gzip.encode(rawBytes);
-    await _s3Service.putObject(_remoteKey, compressed);
+    await _s3Service.uploadFileGzipped(_remoteKey, _dbPath);
     final now = DateTime.now().toUtc();
-    _lastSyncTime = now;
+    await Store.put(StoreKey.dbLastSyncTime, now.toIso8601String());
     // Write locale-independent status file so pull() on any locale can compare
     // timestamps without relying on the minio Last-Modified DateFormat parser.
     try {
@@ -57,6 +53,9 @@ class DbSyncService {
     _isPulling = true;
     print('[DbSync] pull() started, configured=${_s3Service.isConfigured}');
     try {
+      final lastSyncStr = Store.tryGet(StoreKey.dbLastSyncTime);
+      final lastSyncTime = lastSyncStr != null ? DateTime.parse(lastSyncStr) : null;
+
       DateTime? remoteModified;
       try {
         final statusBytes = await _s3Service.getObject(_statusKey);
@@ -68,14 +67,14 @@ class DbSyncService {
         if (ms is int) {
           remoteModified = DateTime.fromMillisecondsSinceEpoch(ms, isUtc: true);
         }
-        print('[DbSync] remote lastModified=$remoteModified lastSyncTime=$_lastSyncTime');
+        print('[DbSync] remote lastModified=$remoteModified lastSyncTime=$lastSyncTime');
       } catch (e) {
         print('[DbSync] status fetch failed: $e');
       }
 
       if (remoteModified != null &&
-          _lastSyncTime != null &&
-          !remoteModified.isAfter(_lastSyncTime!)) {
+          lastSyncTime != null &&
+          !remoteModified.isAfter(lastSyncTime)) {
         print('[DbSync] already up-to-date, skipping download');
         return;
       }
@@ -89,7 +88,8 @@ class DbSyncService {
         await File(tempPath).delete();
         print('[DbSync] merge complete');
       }
-      _lastSyncTime = remoteModified ?? DateTime.now().toUtc();
+      final newSyncTime = remoteModified ?? DateTime.now().toUtc();
+      await Store.put(StoreKey.dbLastSyncTime, newSyncTime.toIso8601String());
     } catch (e, st) {
       print('[DbSync] pull() FAILED: $e\n$st');
       rethrow;
@@ -102,6 +102,7 @@ class DbSyncService {
   Future<void> _mergeRemoteDb(String remotePath) async {
     final db = _db;
     if (db == null) return;
+
     // FK enforcement would cascade-delete asset_face_entity rows when
     // INSERT OR REPLACE on remote_asset_entity replaces a parent row.
     await db.customStatement('PRAGMA foreign_keys = OFF');
@@ -209,6 +210,27 @@ class DbSyncService {
           bbox_h     REAL
         )
       ''');
+      // One-time cleanup: earlier versions of this merge had no uniqueness
+      // constraint on asset_label_entity, so every repeat merge (e.g. from an
+      // app restart re-syncing an unchanged remote DB) silently duplicated
+      // every label row. Dedupe before adding the index — SQLite refuses to
+      // create a UNIQUE index over data that already violates it.
+      final hasDedupIndex = await db.customSelect(
+        "SELECT 1 FROM sqlite_master WHERE type='index' AND name='idx_asset_label_dedup'",
+      ).get();
+      if (hasDedupIndex.isEmpty) {
+        await db.customStatement('''
+          DELETE FROM asset_label_entity
+          WHERE id NOT IN (
+            SELECT MIN(id) FROM asset_label_entity
+            GROUP BY asset_id, label, source, confidence
+          )
+        ''');
+        await db.customStatement(
+          'CREATE UNIQUE INDEX IF NOT EXISTS idx_asset_label_dedup '
+          'ON asset_label_entity(asset_id, label, source, confidence)',
+        );
+      }
       // FTS: delete+insert so updated OCR/labels replace stale entries.
       try {
         await db.customStatement(
