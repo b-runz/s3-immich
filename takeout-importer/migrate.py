@@ -96,6 +96,13 @@ def main():
                 os.remove(f)
                 print(f"Removed {f}")
 
+    if args.limit is not None and not args.dry_run and args.no_upload is None:
+        raise SystemExit(
+            "--limit is set without --dry-run or --no-upload DIR: this would upload "
+            "a truncated DB and overwrite the authoritative remote database. "
+            "Add --dry-run or --no-upload DIR when using --limit."
+        )
+
     no_upload = args.no_upload
     cfg = TakeoutConfig.from_env(args.env, require_s3=(no_upload is None))
     progress = ProgressTracker(args.progress)
