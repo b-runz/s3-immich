@@ -21,6 +21,7 @@ Options:
 """
 
 import argparse
+import gzip
 import json as _json
 import os
 import sys
@@ -301,11 +302,12 @@ def main():
 
     # ── Phase 7: Write DB ──────────────────────────────────────────────────
     db.close()
-    print("Writing database …")
+    print("Compressing and writing database …")
     with open(args.db_path, "rb") as f:
         db_bytes = f.read()
-    write_all(sink, [(".meta/s3immich.db", db_bytes, "application/octet-stream")])
-    print(f"Done. Database → {sink_label}/.meta/s3immich.db")
+    db_gz_bytes = gzip.compress(db_bytes)
+    write_all(sink, [(".meta/s3immich.db.gz", db_gz_bytes, "application/octet-stream")])
+    print(f"Done. Database → {sink_label}/.meta/s3immich.db.gz")
 
     # Write locale-independent status file so the Dart app can compare timestamps
     # without relying on minio's locale-sensitive Last-Modified date parser.
