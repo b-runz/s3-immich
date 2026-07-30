@@ -1,10 +1,13 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math';
+import 'dart:typed_data';
 import 'package:drift/drift.dart';
 import 'package:http/http.dart' as http;
 import 'package:logging/logging.dart';
 import 'package:openapi/api.dart';
 import 'package:immich_mobile/infrastructure/repositories/db.repository.dart';
+import 'package:immich_mobile/services/gcv/gcv_config.dart';
 import 'package:immich_mobile/utils/nominatim.dart';
 
 /// Handles /search/* routes entirely from local SQLite — no Immich server needed.
@@ -16,8 +19,9 @@ import 'package:immich_mobile/utils/nominatim.dart';
 /// background-sync (which writes local_asset_entity).
 class SearchHandler {
   final Drift _db;
+  final http.Client _http;
   final Logger _log = Logger('SearchHandler');
-  SearchHandler(this._db);
+  SearchHandler(this._db, {http.Client? httpClient}) : _http = httpClient ?? http.Client();
 
   static const _pageSize = 100;
   static const _ownerId = 'local-user';
@@ -60,6 +64,10 @@ class SearchHandler {
     final localIds = <String>{};   // local_asset_entity.id (filename match)
     final remoteIds = <String>{};  // remote_asset_entity.id (S3 keys)
 
+    // Start semantic label matching (Gemini embed + cosine) concurrently with
+    // the DB text searches below.
+    final semanticFuture = _searchBySemanticLabel(query);
+
     // ML labels (PC-side) — asset_label_entity.asset_id is an S3 key.
     try {
       final rows = await _db.customSelect(
@@ -95,6 +103,17 @@ class SearchHandler {
       localIds.addAll(rows.map((r) => r.data['id'] as String));
     } catch (e, st) {
       _log.warning('Local name search failed', e, st);
+    }
+
+    // Semantic label match (embed query, cosine-match against cached label
+    // embeddings). Bounded wait: a slow or failing Gemini call must never
+    // stall or break the rest of search.
+    try {
+      remoteIds.addAll(await semanticFuture.timeout(_semanticTimeout));
+    } on TimeoutException {
+      _log.info('Semantic label search for "$query" exceeded ${_semanticTimeout.inSeconds}s, returning without it');
+    } catch (e, st) {
+      _log.warning('Semantic label search failed', e, st);
     }
 
     final items = <Map<String, dynamic>>[];
@@ -180,6 +199,78 @@ class SearchHandler {
     final result = items.take(_pageSize).toList();
     _log.info('Search "$query": remoteIds=${remoteIds.length} localIds=${localIds.length} items=${result.length}');
     return _assetResult(result, null);
+  }
+
+  // ── Semantic label search ─────────────────────────────────────────────────
+  //
+  // Embeds the user's typed query via the Gemini embedding API and cosine-
+  // matches it against the cached label_embedding_entity rows (populated
+  // PC-side, synced through the DB merge). This lets a query like "hund"
+  // match a "dog" label even though the strings never LIKE-match.
+
+  static const _semanticTimeout = Duration(seconds: 3);
+  static const _semanticThreshold = 0.6;
+
+  Future<Set<String>> _searchBySemanticLabel(String query) async {
+    final config = await GcvConfig.load();
+    if (config == null) return {};
+
+    List<double> queryVec;
+    try {
+      final resp = await _http.post(
+        Uri.parse(
+          'https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-001:embedContent?key=${config.apiKey}',
+        ),
+        headers: {'content-type': 'application/json'},
+        body: jsonEncode({
+          'content': {'parts': [{'text': query}]},
+          'outputDimensionality': 768,
+        }),
+      );
+      if (resp.statusCode != 200) return {};
+      queryVec = (jsonDecode(resp.body)['embedding']['values'] as List)
+          .cast<num>()
+          .map((v) => v.toDouble())
+          .toList();
+    } catch (e, st) {
+      _log.warning('Semantic query embed failed', e, st);
+      return {};
+    }
+
+    final rows = await _db.customSelect('SELECT label, embedding FROM label_embedding_entity').get();
+    final scored = <(String, double)>[];
+    for (final r in rows) {
+      final bytes = r.data['embedding'] as Uint8List;
+      final vec = Float32List.view(bytes.buffer, bytes.offsetInBytes, bytes.length ~/ 4);
+      scored.add((r.data['label'] as String, _cosine(queryVec, vec)));
+    }
+    scored.sort((a, b) => b.$2.compareTo(a.$2));
+    final matchedLabels = scored
+        .where((s) => s.$2 >= _semanticThreshold)
+        .take(20)
+        .map((s) => s.$1)
+        .toList();
+    if (matchedLabels.isEmpty) return {};
+
+    final ph = matchedLabels.map((_) => '?').join(',');
+    final assetRows = await _db.customSelect(
+      '''SELECT DISTINCT ale.asset_id FROM asset_label_entity ale
+         JOIN remote_asset_entity r ON r.id = ale.asset_id
+         WHERE LOWER(ale.label) IN ($ph) AND r.deleted_at IS NULL''',
+      variables: matchedLabels.map(Variable.withString).toList(),
+    ).get();
+    return assetRows.map((r) => r.data['asset_id'] as String).toSet();
+  }
+
+  double _cosine(List<double> a, List<double> b) {
+    double dot = 0, na = 0, nb = 0;
+    for (var i = 0; i < a.length; i++) {
+      dot += a[i] * b[i];
+      na += a[i] * a[i];
+      nb += b[i] * b[i];
+    }
+    if (na == 0 || nb == 0) return 0;
+    return dot / (sqrt(na) * sqrt(nb));
   }
 
   // ── Place / bounding-box search ───────────────────────────────────────────
