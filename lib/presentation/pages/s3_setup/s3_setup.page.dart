@@ -31,6 +31,33 @@ class _S3SetupPageState extends ConsumerState<S3SetupPage> {
   String? _error;
 
   @override
+  void initState() {
+    super.initState();
+    unawaited(_prefill());
+  }
+
+  Future<void> _prefill() async {
+    final s3 = await S3Config.load();
+    final gcv = await GcvConfig.load();
+    if (!mounted) {
+      return;
+    }
+    setState(() {
+      if (s3 != null) {
+        _endpointCtrl.text = s3.endpoint;
+        _bucketCtrl.text = s3.bucket;
+        _regionCtrl.text = s3.region;
+        _accessKeyCtrl.text = s3.accessKey;
+        _secretKeyCtrl.text = s3.secretKey;
+        _prefixCtrl.text = s3.prefix ?? '';
+      }
+      if (gcv != null) {
+        _gcvApiKeyCtrl.text = gcv.apiKey;
+      }
+    });
+  }
+
+  @override
   void dispose() {
     for (final c in [
       _endpointCtrl,
