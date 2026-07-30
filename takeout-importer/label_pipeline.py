@@ -6,8 +6,13 @@ IMAGENET_LABELS = [
 
 
 def load_labeler(backend: str, threshold: float = 0.20):
+    if backend == "gcv":
+        return GoogleVisionLabeler(threshold)
     if backend == "clip":
         return CLIPLabeler(threshold)
+    if backend == "ram":
+        from ram_label_pipeline import RAMLabeler
+        return RAMLabeler()
     return None
 
 
@@ -45,4 +50,34 @@ class CLIPLabeler:
             (IMAGENET_LABELS[i], float(probs[i]))
             for i in range(len(IMAGENET_LABELS))
             if float(probs[i]) >= self._threshold
+        ]
+
+
+class GoogleVisionLabeler:
+    """Label detection via Google Cloud Vision API."""
+
+    def __init__(self, threshold: float = 0.20, max_results: int = 10):
+        from google.cloud import vision
+
+        self._client = vision.ImageAnnotatorClient()
+        self._vision = vision
+        self._threshold = threshold
+        self._max_results = max_results
+
+    def label(self, img_path: str) -> list[tuple[str, float]]:
+        """Returns list of (label, confidence) pairs above threshold."""
+        with open(img_path, "rb") as f:
+            content = f.read()
+
+        image = self._vision.Image(content=content)
+        response = self._client.label_detection(
+            image=image, max_results=self._max_results
+        )
+        if response.error.message:
+            raise RuntimeError(response.error.message)
+
+        return [
+            (ann.description, float(ann.score))
+            for ann in response.label_annotations
+            if float(ann.score) >= self._threshold
         ]

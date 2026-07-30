@@ -1,19 +1,11 @@
 """
 RAMLabeler — wraps Recognize Anything Model Plus for open-vocabulary tagging.
 
-Replaces CLIPLabeler in label_pipeline.py; load via load_labeler("ram").
+Selected via label_pipeline.load_labeler("ram", ...); this module only
+defines the class, label_pipeline.py owns backend dispatch.
 """
 
 from __future__ import annotations
-
-
-def load_labeler(backend: str, threshold: float = 0.20):
-    if backend == "ram":
-        return RAMLabeler()
-    if backend == "clip":
-        from label_pipeline import CLIPLabeler
-        return CLIPLabeler(threshold)
-    return None
 
 
 class RAMLabeler:

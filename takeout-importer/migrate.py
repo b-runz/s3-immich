@@ -68,6 +68,9 @@ def main():
     parser.add_argument("--skip-faces", action="store_true")
     parser.add_argument("--skip-ocr", action="store_true")
     parser.add_argument("--skip-labels", action="store_true")
+    parser.add_argument("--limit", type=int, default=None, metavar="N",
+                        help="Process only the first N assets (for quick testing "
+                             "before a full-library rollout)")
     parser.add_argument("--include-trashed", action="store_true")
     parser.add_argument("--include-archived", action="store_true", default=True)
     parser.add_argument("--include-videos", action="store_true", default=True)
@@ -92,6 +95,13 @@ def main():
             if os.path.exists(f):
                 os.remove(f)
                 print(f"Removed {f}")
+
+    if args.limit is not None and not args.dry_run and args.no_upload is None:
+        raise SystemExit(
+            "--limit is set without --dry-run or --no-upload DIR: this would upload "
+            "a truncated DB and overwrite the authoritative remote database. "
+            "Add --dry-run or --no-upload DIR when using --limit."
+        )
 
     no_upload = args.no_upload
     cfg = TakeoutConfig.from_env(args.env, require_s3=(no_upload is None))
@@ -118,6 +128,8 @@ def main():
                 album_names=[],
             )
             asset_list.append((asset_id, stub))
+        if args.limit is not None:
+            asset_list = asset_list[:args.limit]
         album_map: dict[str, str] = {}
         print(f"Resumed: {len(asset_list)} assets from progress file.")
     else:
@@ -129,6 +141,8 @@ def main():
         if not args.include_videos:
             photos = [p for p in photos if not p.is_video]
         print(f"Found {len(photos)} media files.")
+        if args.limit is not None:
+            photos = photos[:args.limit]
 
         # ── Phase 2: Assign IDs + checksums ───────────────────────────────
         db = DbBuilder(args.db_path)
