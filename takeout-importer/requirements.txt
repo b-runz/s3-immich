@@ -5,6 +5,7 @@ python-dotenv>=1.0
 numpy>=1.26
 ai-edge-litert>=1.0  # Python 3.12+; use tflite-runtime>=2.14 on Python <=3.11
 scikit-learn>=1.4
+requests>=2.31
 
 # Face detection — install ONE of:
 # mediapipe>=0.10          # recommended; pure-Python wheels on Linux/macOS/Windows

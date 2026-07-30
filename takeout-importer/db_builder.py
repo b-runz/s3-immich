@@ -525,6 +525,8 @@ class DbBuilder:
             INSERT INTO asset_label_entity (asset_id, label, source, confidence)
             VALUES (?, ?, 'imageLabeler', ?)
         """, (asset_id, label, confidence))
+        import label_embedder
+        label_embedder.resolve(self._conn, [label])
 
     def insert_album(self, album_id: str, name: str, owner_id: str) -> None:
         now_ms = int(datetime.now(tz=timezone.utc).timestamp() * 1000)
