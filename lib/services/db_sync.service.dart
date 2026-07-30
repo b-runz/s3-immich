@@ -249,6 +249,19 @@ class DbSyncService {
           'FROM remote.asset_label_entity',
         );
       } catch (_) {}
+      try {
+        await db.customStatement('''
+          CREATE TABLE IF NOT EXISTS label_embedding_entity (
+            label       TEXT PRIMARY KEY,
+            embedding   BLOB NOT NULL,
+            model       TEXT NOT NULL,
+            resolved_at INTEGER NOT NULL
+          )
+        ''');
+        await db.customStatement(
+          'INSERT OR IGNORE INTO label_embedding_entity SELECT * FROM remote.label_embedding_entity',
+        );
+      } catch (_) {}
       // Sync face/person data from remote DB so the People tab is populated.
       // person_entity first because asset_face_entity references it.
       try {
