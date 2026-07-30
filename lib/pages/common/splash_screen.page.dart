@@ -16,6 +16,7 @@ import 'package:immich_mobile/infrastructure/repositories/settings.repository.da
 import 'package:immich_mobile/providers/auth.provider.dart';
 import 'package:immich_mobile/domain/utils/background_sync.dart';
 import 'package:immich_mobile/providers/background_sync.provider.dart';
+import 'package:immich_mobile/services/gcv/gcv_config.dart';
 import 'package:immich_mobile/services/s3/s3_service_provider.dart';
 import 'package:immich_mobile/providers/backup/drift_backup.provider.dart';
 import 'package:immich_mobile/providers/server_info.provider.dart';
@@ -295,10 +296,18 @@ class SplashScreenPageState extends ConsumerState<SplashScreenPage> {
     WidgetsBinding.instance.addPostFrameCallback((_) => resumeSession());
   }
 
-  void resumeSession() {
+  void resumeSession() async {
     final s3 = ref.read(s3ServiceProvider);
     if (!s3.isConfigured) {
       context.replaceRoute(const S3SetupRoute());
+      return;
+    }
+
+    final gcvConfig = await GcvConfig.load();
+    if (gcvConfig == null) {
+      if (mounted) {
+        context.replaceRoute(const S3SetupRoute());
+      }
       return;
     }
 

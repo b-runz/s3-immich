@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:immich_mobile/providers/background_sync.provider.dart';
 import 'package:immich_mobile/services/db_sync.service.dart';
+import 'package:immich_mobile/services/gcv/gcv_config.dart';
 import 'package:immich_mobile/services/s3/s3_config.dart';
 import 'package:immich_mobile/services/s3/s3_service_provider.dart';
 import 'package:immich_mobile/routing/router.dart';
@@ -25,6 +26,7 @@ class _S3SetupPageState extends ConsumerState<S3SetupPage> {
   final _accessKeyCtrl = TextEditingController();
   final _secretKeyCtrl = TextEditingController();
   final _prefixCtrl = TextEditingController();
+  final _gcvApiKeyCtrl = TextEditingController();
   bool _saving = false;
   String? _error;
 
@@ -37,6 +39,7 @@ class _S3SetupPageState extends ConsumerState<S3SetupPage> {
       _accessKeyCtrl,
       _secretKeyCtrl,
       _prefixCtrl,
+      _gcvApiKeyCtrl,
     ]) {
       c.dispose();
     }
@@ -68,6 +71,7 @@ class _S3SetupPageState extends ConsumerState<S3SetupPage> {
         useSSL: true,
       );
       await ref.read(s3ServiceProvider).configure(config);
+      await GcvConfig(apiKey: _gcvApiKeyCtrl.text.trim()).save();
       unawaited(DbSyncService.instance?.pull());
       if (mounted) {
         unawaited(context.router.replaceAll([const TabShellRoute()]));
@@ -111,6 +115,12 @@ class _S3SetupPageState extends ConsumerState<S3SetupPage> {
               obscure: true,
             ),
             _field('Prefix (optional)', _prefixCtrl),
+            _field(
+              'Google Cloud Vision API Key',
+              _gcvApiKeyCtrl,
+              required: true,
+              obscure: true,
+            ),
             if (_error != null) ...[
               const SizedBox(height: 8),
               Text(
