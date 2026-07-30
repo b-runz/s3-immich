@@ -8,6 +8,7 @@ import 'package:http/testing.dart';
 import 'package:image/image.dart' as img;
 import 'package:immich_mobile/infrastructure/ml/gcv_image_labeler.dart';
 import 'package:immich_mobile/infrastructure/ml/image_labeler.dart';
+import 'package:immich_mobile/services/gcv/gcv_config.dart';
 
 Uint8List _jpegBytes(int width, int height) {
   final image = img.Image(width: width, height: height);
@@ -31,9 +32,9 @@ void main() {
       final file = File('${tempDir.path}/small.jpg')..writeAsBytesSync(_jpegBytes(200, 100));
 
       final labeler = GcvImageLabeler(
-        apiKey: 'test-key',
+        loadConfig: () async => const GcvConfig(apiKey: 'test-key'),
         httpClient: MockClient((request) async {
-          expect(request.url.toString(), contains('key=test-key'));
+          expect(request.headers['X-Goog-Api-Key'], 'test-key');
           expect(request.url.toString(), contains('images:annotate'));
           final body = jsonDecode(request.body) as Map<String, dynamic>;
           final requests = body['requests'] as List;
@@ -70,7 +71,7 @@ void main() {
       final file = File('${tempDir.path}/small.jpg')..writeAsBytesSync(_jpegBytes(200, 100));
 
       final labeler = GcvImageLabeler(
-        apiKey: 'bad-key',
+        loadConfig: () async => const GcvConfig(apiKey: 'bad-key'),
         httpClient: MockClient((_) async => http.Response('Forbidden', 403)),
       );
 
@@ -81,7 +82,7 @@ void main() {
       final file = File('${tempDir.path}/small.jpg')..writeAsBytesSync(_jpegBytes(200, 100));
 
       final labeler = GcvImageLabeler(
-        apiKey: 'test-key',
+        loadConfig: () async => const GcvConfig(apiKey: 'test-key'),
         httpClient: MockClient((_) async => http.Response(
               jsonEncode({
                 'responses': [
@@ -102,7 +103,7 @@ void main() {
       Uint8List? sentContentBytes;
 
       final labeler = GcvImageLabeler(
-        apiKey: 'test-key',
+        loadConfig: () async => const GcvConfig(apiKey: 'test-key'),
         httpClient: MockClient((request) async {
           final body = jsonDecode(request.body) as Map<String, dynamic>;
           final requests = body['requests'] as List;
@@ -124,7 +125,7 @@ void main() {
       Uint8List? sentContentBytes;
 
       final labeler = GcvImageLabeler(
-        apiKey: 'test-key',
+        loadConfig: () async => const GcvConfig(apiKey: 'test-key'),
         httpClient: MockClient((request) async {
           final body = jsonDecode(request.body) as Map<String, dynamic>;
           final requests = body['requests'] as List;
@@ -139,6 +140,57 @@ void main() {
       final decoded = img.decodeImage(sentContentBytes!)!;
       expect(decoded.width, 200);
       expect(decoded.height, 100);
+    });
+
+    test('caches the resolved API key across multiple label() calls', () async {
+      final file = File('${tempDir.path}/small.jpg')..writeAsBytesSync(_jpegBytes(200, 100));
+      int loadCalls = 0;
+
+      final labeler = GcvImageLabeler(
+        loadConfig: () async {
+          loadCalls++;
+          return const GcvConfig(apiKey: 'cached-key');
+        },
+        httpClient: MockClient((request) async {
+          expect(request.headers['X-Goog-Api-Key'], 'cached-key');
+          return http.Response(jsonEncode({'responses': [{'labelAnnotations': []}]}), 200);
+        }),
+      );
+
+      await labeler.label(file);
+      await labeler.label(file);
+
+      expect(loadCalls, 1);
+    });
+
+    test('throws without reading the file when it exceeds the size ceiling', () async {
+      final file = File('${tempDir.path}/huge.bin');
+      // 26 MB of zeros — larger than the 25 MB ceiling, cheap to write in a test.
+      file.writeAsBytesSync(Uint8List(26 * 1024 * 1024));
+      bool networkHit = false;
+
+      final labeler = GcvImageLabeler(
+        loadConfig: () async => const GcvConfig(apiKey: 'test-key'),
+        httpClient: MockClient((_) async {
+          networkHit = true;
+          return http.Response(jsonEncode({'responses': [{'labelAnnotations': []}]}), 200);
+        }),
+      );
+
+      await expectLater(labeler.label(file), throwsA(isA<UnsupportedError>()));
+      expect(networkHit, isFalse);
+    });
+
+    test('throws on undecodable content instead of forwarding raw bytes', () async {
+      final file = File('${tempDir.path}/not_an_image.bin')
+        ..writeAsBytesSync(Uint8List.fromList([1, 2, 3, 4, 5]));
+
+      final labeler = GcvImageLabeler(
+        loadConfig: () async => const GcvConfig(apiKey: 'test-key'),
+        httpClient: MockClient((_) async => throw Exception('should not hit network')),
+      );
+
+      await expectLater(labeler.label(file), throwsA(isA<FormatException>()));
     });
   });
 }

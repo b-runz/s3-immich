@@ -32,8 +32,6 @@ import 'package:immich_mobile/providers/routes.provider.dart';
 import 'package:immich_mobile/providers/theme.provider.dart';
 import 'package:immich_mobile/routing/app_navigation_observer.dart';
 import 'package:immich_mobile/routing/router.dart';
-import 'package:immich_mobile/services/gcv/gcv_config.dart';
-import 'package:immich_mobile/services/gcv/gcv_config_provider.dart';
 import 'package:immich_mobile/models/auth/auth_state.model.dart';
 import 'package:immich_mobile/providers/auth.provider.dart';
 import 'package:immich_mobile/domain/models/store.model.dart';
@@ -96,9 +94,6 @@ void main() async {
     await s3Service.loadFromStorage();
     S3Service.global = s3Service;
 
-    final gcvConfig = await GcvConfig.load();
-    final gcvApiKey = gcvConfig?.apiKey ?? '';
-
     final documentsDir = await getApplicationDocumentsDirectory();
     ThumbnailCacheService.instance = ThumbnailCacheService(
       cacheDir: Directory(p.join(documentsDir.path, 'thumbcache')),
@@ -121,7 +116,6 @@ void main() async {
       overrides: [
         driftProvider.overrideWith(driftOverride(drift)),
         s3ServiceProvider.overrideWithValue(s3Service),
-        gcvApiKeyProvider.overrideWithValue(gcvApiKey),
       ],
       child: const MainWidget(),
     ));
