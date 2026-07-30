@@ -54,6 +54,13 @@ class AssetLabelRepository {
     await LabelMlSchema.writeLabels(_db, assetId, labelText);
   }
 
+  Future<List<String>> getUnlabeledAssetIds() async {
+    final rows = await _db.customSelect(
+      'SELECT id FROM local_asset_entity WHERE labels_processed = 0',
+    ).get();
+    return rows.map((r) => r.data['id'] as String).toList();
+  }
+
   Future<bool> isLabelsProcessed(String assetId) async {
     final rows = await _db.customSelect(
       'SELECT labels_processed FROM local_asset_entity WHERE id = ?',

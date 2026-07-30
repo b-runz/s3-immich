@@ -5,16 +5,18 @@ import 'package:flutter/services.dart';
 import 'package:logging/logging.dart';
 import 'package:photo_manager/photo_manager.dart';
 import 'package:immich_mobile/infrastructure/ml/ml_worker.service.dart';
+import 'package:immich_mobile/infrastructure/repositories/asset_label.repository.dart';
 
 class LocalPhotoWatcherService {
   final MlWorkerService _mlWorker;
+  final AssetLabelRepository _labelRepo;
   final Logger _log = Logger('LocalPhotoWatcherService');
 
   final DateTime? _initialCutoff;
   DateTime? _lastChecked;
   bool _watching = false;
 
-  LocalPhotoWatcherService(this._mlWorker, {DateTime? initialCutoff})
+  LocalPhotoWatcherService(this._mlWorker, this._labelRepo, {DateTime? initialCutoff})
       : _initialCutoff = initialCutoff;
 
   void start() {
@@ -34,6 +36,33 @@ class LocalPhotoWatcherService {
     _watching = false;
     PhotoManager.removeChangeCallback(_onGalleryChange);
     PhotoManager.stopChangeNotify();
+  }
+
+  /// Re-enqueues any backed-up local asset whose label pass never completed
+  /// (e.g. a prior GCV call failed) — the gallery-change watcher below only
+  /// ever sees assets created after it started, so without this sweep a
+  /// failed label call is never retried.
+  Future<void> sweepUnlabeledAssets() async {
+    List<String> ids;
+    try {
+      ids = await _labelRepo.getUnlabeledAssetIds();
+    } catch (e, st) {
+      _log.warning('Failed to query unlabeled assets', e, st);
+      return;
+    }
+    for (final id in ids) {
+      AssetEntity? entity;
+      try {
+        entity = await AssetEntity.fromId(id);
+      } catch (e, st) {
+        _log.warning('Failed to resolve asset $id for label sweep', e, st);
+        continue;
+      }
+      if (entity == null) {
+        continue;
+      }
+      await _handleNewAsset(entity);
+    }
   }
 
   Future<void> _onGalleryChange(MethodCall call) async {
