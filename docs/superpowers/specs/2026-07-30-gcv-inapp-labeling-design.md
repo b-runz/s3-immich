@@ -72,16 +72,31 @@ free id after the existing `s3ConfigJson<String>._(2000)` and
 
 **`GcvImageLabeler`** (new, `lib/infrastructure/ml/gcv_image_labeler.dart`)
 — same public shape as `OnDeviceImageLabeler`:
-`Future<List<AssetLabel>> label(File imageFile)`. Reads the file, base64
-encodes it, POSTs to
+`Future<List<AssetLabel>> label(File imageFile)`. Before sending, downscales
+the image if it's larger than the target size: decode via
+`compute(img.decodeImage, bytes)` (same off-main-isolate pattern
+`MlWorkerService._cropFace` already uses for the `image` package, which is
+already a dependency — no new package needed), and if the long edge exceeds
+1024px, `img.copyResize` down to a 1024px long edge (never upscale smaller
+images), re-encoding as JPEG at quality 85 — matching the quality already
+used for face-crop thumbnails in the same file. This is purely a
+bandwidth/latency optimization: **Cloud Vision pricing is per-image-call,
+not per-pixel or per-byte**, so this does not reduce GCV API cost, only
+network usage and request time. 1024px is Vision API's own documented
+sweet spot for label/object detection — larger images don't improve label
+quality for this feature (unlike OCR/text detection, which needs more
+resolution to keep small text legible; OCR stays on-device and out of
+scope here).
+
+The (possibly downscaled) JPEG bytes are then base64-encoded and POSTed to
 `https://vision.googleapis.com/v1/images:annotate?key=<apiKey>` (via the
-already-a-dependency `http` package — no new package needed) with a
-`LABEL_DETECTION` feature request capped at `maxResults: 10` (matching the
-offline tool's cap), and maps the response's `labelAnnotations` into
-`AssetLabel(label: description, confidence: score, source:
-LabelSource.imageLabeler)`. Throws on a non-200 response or a Vision API
-error payload — the caller (`MlWorkerService`) already tolerates this via
-its existing try/catch.
+already-a-dependency `http` package) with a `LABEL_DETECTION` feature
+request capped at `maxResults: 10` (matching the offline tool's cap), and
+the response's `labelAnnotations` are mapped into `AssetLabel(label:
+description, confidence: score, source: LabelSource.imageLabeler)`. Throws
+on a non-200 response, a Vision API error payload, or a decode failure —
+the caller (`MlWorkerService`) already tolerates this via its existing
+try/catch.
 
 **`MlWorkerService`** — `_imageLabeler` field's type changes from
 `OnDeviceImageLabeler` to `GcvImageLabeler`; no other change to
@@ -125,8 +140,10 @@ keep using that copy.
 1. Photo backed up → `foreground_upload.service.dart` calls
    `_mlWorker.enqueue(assetId, file)` → `MlWorkerService._drain()`.
 2. Face detection and OCR run unchanged.
-3. Labeling: `GcvImageLabeler.label(imageFile)` — read file bytes, base64
-   encode, POST to Vision API, parse `labelAnnotations` (list of
+3. Labeling: `GcvImageLabeler.label(imageFile)` — read file bytes, decode
+   and downscale to a 1024px long edge if larger (bandwidth/latency only,
+   does not affect GCV cost — see Architecture), re-encode as JPEG quality
+   85, base64 encode, POST to Vision API, parse `labelAnnotations` (list of
    `{description, score}`) into `AssetLabel`s, no client-side confidence
    threshold (matches the offline tool: Vision's own result set at
    `maxResults: 10` is the limiter, not a separate threshold knob).
@@ -158,7 +175,11 @@ established approach in this project. Verification:
    API JSON response, and confirm `GcvImageLabeler.label()` parses it into
    the expected `AssetLabel` list, respecting `maxResults: 10` and not
    applying any extra threshold filtering.
-2. **Real on-device check**: with a real API key configured via the app's
+2. **Downscale check** (not committed): feed a real photo larger than
+   1024px on its long edge through `GcvImageLabeler`'s resize step directly
+   and confirm the output's long edge is exactly 1024px, smaller inputs are
+   left untouched, and the resized JPEG still decodes correctly.
+3. **Real on-device check**: with a real API key configured via the app's
    setup screen, take or import a photo, confirm the app successfully backs
    it up, and confirm a label with `source='imageLabeler'` and Vision-style
    text (e.g. an object/scene description, not an ML-Kit-specific label)
