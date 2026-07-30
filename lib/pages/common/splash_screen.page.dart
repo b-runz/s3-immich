@@ -304,10 +304,11 @@ class SplashScreenPageState extends ConsumerState<SplashScreenPage> {
     }
 
     final gcvConfig = await GcvConfig.load();
+    if (!mounted) {
+      return;
+    }
     if (gcvConfig == null) {
-      if (mounted) {
-        context.replaceRoute(const S3SetupRoute());
-      }
+      context.replaceRoute(const S3SetupRoute());
       return;
     }
 
