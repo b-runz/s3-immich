@@ -53,6 +53,18 @@ class LabelMlSchema {
         'ALTER TABLE local_asset_entity ADD COLUMN labels_processed INTEGER NOT NULL DEFAULT 0',
       );
     }
+
+    await db.customStatement('''
+      CREATE TABLE IF NOT EXISTS label_embedding_entity (
+        label       TEXT PRIMARY KEY,
+        embedding   BLOB NOT NULL,
+        model       TEXT NOT NULL,
+        resolved_at INTEGER NOT NULL
+      )
+    ''');
+    await db.customStatement(
+      'CREATE INDEX IF NOT EXISTS idx_asset_label_label_lower ON asset_label_entity(LOWER(label))',
+    );
   }
 
   static Future<void> writeLabels(Drift db, String assetId, String labelText) async {
