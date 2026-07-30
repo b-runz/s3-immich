@@ -11,6 +11,7 @@ import 'package:immich_mobile/infrastructure/ml/document_classifier.dart';
 import 'package:immich_mobile/infrastructure/ml/face_detector.dart';
 import 'package:immich_mobile/infrastructure/ml/face_embedder.dart';
 import 'package:immich_mobile/infrastructure/ml/image_labeler.dart';
+import 'package:immich_mobile/infrastructure/ml/label_embedder.dart';
 import 'package:immich_mobile/infrastructure/ml/ocr_ml_schema.dart';
 import 'package:immich_mobile/infrastructure/ml/text_recognizer.dart';
 import 'package:immich_mobile/infrastructure/repositories/asset_face_ml.repository.dart';
@@ -41,6 +42,7 @@ class MlWorkerService {
   final OnDeviceTextRecognizer _textRecognizer;
   final OnDeviceImageLabeler _imageLabeler;
   final AssetLabelRepository _labelRepo;
+  final LabelEmbedder _labelEmbedder;
   final Drift _db;
   final S3Service _s3;
   final Logger _log = Logger('MlWorkerService');
@@ -58,6 +60,7 @@ class MlWorkerService {
     this._textRecognizer,
     this._imageLabeler,
     this._labelRepo,
+    this._labelEmbedder,
     this._db,
     this._s3,
   );
@@ -163,8 +166,10 @@ class MlWorkerService {
           final mlLabels = await _imageLabeler.label(imageFile);
           final ocrText = freshOcrText ?? await _readOcrText(assetId);
           final docLabels = DocumentClassifier.classify(ocrText ?? '');
-          await _labelRepo.replaceLabels(assetId, [...mlLabels, ...docLabels]);
-          labelsFound = mlLabels.length + docLabels.length;
+          final allLabels = [...mlLabels, ...docLabels];
+          await _labelRepo.replaceLabels(assetId, allLabels);
+          labelsFound = allLabels.length;
+          unawaited(_labelEmbedder.resolve(allLabels.map((l) => l.label)));
         }
       } catch (e, st) {
         _log.warning('Image labeling failed for $assetId', e, st);

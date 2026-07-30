@@ -1,7 +1,9 @@
 import 'package:hooks_riverpod/hooks_riverpod.dart';
+import 'package:http/http.dart' as http;
 import 'package:immich_mobile/infrastructure/ml/face_detector.dart';
 import 'package:immich_mobile/infrastructure/ml/face_embedder.dart';
 import 'package:immich_mobile/infrastructure/ml/image_labeler.dart';
+import 'package:immich_mobile/infrastructure/ml/label_embedder.dart';
 import 'package:immich_mobile/infrastructure/ml/ml_worker.service.dart';
 import 'package:immich_mobile/infrastructure/ml/ocr_ml_schema.dart';
 import 'package:immich_mobile/infrastructure/ml/text_recognizer.dart';
@@ -15,6 +17,7 @@ final mlWorkerServiceProvider = Provider<MlWorkerService>((ref) {
   final s3 = ref.watch(s3ServiceProvider);
   final faceRepo = AssetFaceMlRepository(db);
   final labelRepo = AssetLabelRepository(db);
+  final labelEmbedder = LabelEmbedder(db, http.Client());
   // ignore: discarded_futures
   OcrMlSchema.ensureSchema(db);
   final embedder = OnDeviceFaceEmbedder();
@@ -27,6 +30,7 @@ final mlWorkerServiceProvider = Provider<MlWorkerService>((ref) {
     OnDeviceTextRecognizer(),
     OnDeviceImageLabeler(),
     labelRepo,
+    labelEmbedder,
     db,
     s3,
   );
