@@ -248,7 +248,23 @@ class DbSyncService {
           'SELECT asset_id, label, source, confidence, bbox_x, bbox_y, bbox_w, bbox_h '
           'FROM remote.asset_label_entity',
         );
-      } catch (_) {}
+        // Mark local assets labels_processed so on-device GCV labeling skips
+        // assets an offline bulk-tagging tool has already handled — same
+        // pattern as face_processed below.
+        await db.customStatement('''
+          UPDATE local_asset_entity SET labels_processed = 1
+          WHERE labels_processed = 0
+            AND id IN (
+              SELECT l.id FROM local_asset_entity l
+              JOIN remote_asset_entity r ON r.checksum = l.checksum
+              WHERE EXISTS (
+                SELECT 1 FROM asset_label_entity a WHERE a.asset_id = r.id
+              )
+            )
+        ''');
+      } catch (e, st) {
+        print('[DbSync] label merge block failed: $e\n$st');
+      }
       // Sync face/person data from remote DB so the People tab is populated.
       // person_entity first because asset_face_entity references it.
       try {
@@ -284,7 +300,9 @@ class DbSyncService {
               )
             )
         ''');
-      } catch (_) {}
+      } catch (e, st) {
+        print('[DbSync] face merge block failed: $e\n$st');
+      }
     } finally {
       await db.customStatement('DETACH DATABASE remote');
       await db.customStatement('PRAGMA foreign_keys = ON');
