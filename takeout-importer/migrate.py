@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Google Takeout → S3/SQLite migration tool for server-free Immich fork.
+Google Takeout -> S3/SQLite migration tool for server-free Immich fork.
 
 Usage:
     python migrate.py [options]
@@ -135,7 +135,7 @@ def main():
         print(f"Resumed: {len(asset_list)} assets from progress file.")
     else:
         # ── Phase 1: Scan ──────────────────────────────────────────────────
-        print(f"Scanning {cfg.takeout_dir} …")
+        print(f"Scanning {cfg.takeout_dir} ...")
         photos = scan_takeout(cfg.takeout_dir)
         if not args.include_trashed:
             photos = [p for p in photos if not (p.sidecar and p.sidecar.trashed)]
@@ -153,7 +153,7 @@ def main():
         seen_checksums: set[str] = set()
         album_map: dict[str, str] = {}
 
-        print("Computing checksums …")
+        print("Computing checksums ...")
         for photo in photos:
             cached_id = progress.get_asset_id(photo.local_path)
             if cached_id:
@@ -200,7 +200,7 @@ def main():
         labeler = None if args.skip_labels else load_labeler(cfg.label_backend,
                                                               cfg.label_threshold)
 
-        print(f"Running ML on {len(asset_list)} assets …")
+        print(f"Running ML on {len(asset_list)} assets ...")
         for i, (asset_id, photo) in enumerate(asset_list):
             if photo.is_video:
                 continue
@@ -262,7 +262,7 @@ def main():
         print("Skipping file ingestion (--skip-ingestion).")
     else:
         # ── Phase 4: Write originals ───────────────────────────────────────
-        print(f"\nWriting originals → {sink_label} (workers={cfg.upload_workers}) …")
+        print(f"\nWriting originals -> {sink_label} (workers={cfg.upload_workers}) ...")
         for asset_id, photo in asset_list:
             if progress.is_original_done(asset_id):
                 continue
@@ -275,7 +275,7 @@ def main():
         print("Originals done.")
 
         # ── Phase 5: Write thumbnails ──────────────────────────────────────
-        print("Generating and writing thumbnails …")
+        print("Generating and writing thumbnails ...")
         thumb_items = []
         for asset_id, photo in asset_list:
             if progress.is_thumb_done(asset_id):
@@ -295,19 +295,19 @@ def main():
 
         # ── Phase 6: Write face crops ──────────────────────────────────────
         if face_crops:
-            print(f"Writing {len(face_crops)} face crops …")
+            print(f"Writing {len(face_crops)} face crops ...")
             write_all(sink, [(k, b, "image/jpeg") for k, b in face_crops],
                       cfg.upload_workers)
             print("Face crops done.")
 
     # ── Phase 7: Write DB ──────────────────────────────────────────────────
     db.close()
-    print("Compressing and writing database …")
+    print("Compressing and writing database ...")
     with open(args.db_path, "rb") as f:
         db_bytes = f.read()
     db_gz_bytes = gzip.compress(db_bytes)
     write_all(sink, [(".meta/s3immich.db.gz", db_gz_bytes, "application/octet-stream")])
-    print(f"Done. Database → {sink_label}/.meta/s3immich.db.gz")
+    print(f"Done. Database -> {sink_label}/.meta/s3immich.db.gz")
 
     # Write locale-independent status file so the Dart app can compare timestamps
     # without relying on minio's locale-sensitive Last-Modified date parser.
