@@ -44,7 +44,7 @@ class FaceMlSchema {
     final alreadyAttached = attached.any((r) => r.data['name'] == 'vectors');
     if (!alreadyAttached) {
       final path = vectorsDbPath ?? p.join((await getApplicationDocumentsDirectory()).path, 'face_vectors.sqlite');
-      await db.customStatement("ATTACH DATABASE '$path' AS vectors");
+      await db.customStatement('ATTACH DATABASE ? AS vectors', [path]);
     }
     await db.customStatement('''
       CREATE TABLE IF NOT EXISTS vectors.face_vectors (

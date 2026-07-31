@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:drift/drift.dart' as drift;
@@ -5,6 +6,7 @@ import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:immich_mobile/infrastructure/ml/face_ml_schema.dart';
 import 'package:immich_mobile/infrastructure/repositories/db.repository.dart';
+import 'package:path/path.dart' as p;
 
 Future<void> _insertLegacyFace(Drift db, {required String id, required Float32List embedding}) async {
   await db.customStatement('''
@@ -77,6 +79,38 @@ void main() {
           'SELECT face_embedding FROM asset_face_entity WHERE face_embedding IS NOT NULL',
         ).get();
         expect(leftover, isEmpty);
+      }
+    });
+  });
+
+  group('FaceMlSchema.ensureVectorsAttached', () {
+    test('handles a vectors db path containing a single quote', () async {
+      // Regression test for the SQL injection anti-pattern fixed in the
+      // sibling Python module (commit bc5cca55): ATTACH DATABASE must use
+      // parameter binding, not raw string interpolation, or a path segment
+      // containing a single quote breaks (or worse, injects into) the SQL.
+      final tempDir = Directory.systemTemp.createTempSync('face_ml_schema_test_');
+      final quotedDir = Directory(p.join(tempDir.path, "o'brien"))..createSync(recursive: true);
+      final vectorsDbPath = p.join(quotedDir.path, 'face_vectors.sqlite');
+
+      try {
+        await FaceMlSchema.ensureVectorsAttached(db, vectorsDbPath: vectorsDbPath);
+
+        await db.customStatement(
+          'INSERT INTO vectors.face_vectors (face_id, embedding) VALUES (?, ?)',
+          ['face-quote-test', Uint8List.fromList([1, 2, 3, 4])],
+        );
+
+        final row = await db.customSelect(
+          'SELECT embedding FROM vectors.face_vectors WHERE face_id = ?',
+          variables: [drift.Variable.withString('face-quote-test')],
+        ).getSingle();
+        expect(row.data['embedding'], equals(Uint8List.fromList([1, 2, 3, 4])));
+      } finally {
+        await db.customStatement('DETACH DATABASE vectors');
+        if (tempDir.existsSync()) {
+          tempDir.deleteSync(recursive: true);
+        }
       }
     });
   });
