@@ -120,14 +120,14 @@ def main() -> None:
         processed += 1
         if processed % 100 == 0 or processed == total - skipped:
             print(f"  embedded {processed}/{total - skipped} faces "
-                  f"(skipped {skipped})…")
+                  f"(skipped {skipped})...")
 
     conn.commit()
     conn.close()
     embedder.close()
 
     print(f"embed_existing_faces: {processed} faces embedded, {skipped} skipped.")
-    print("embed_existing_faces: running clustering…")
+    print("embed_existing_faces: running clustering...")
 
     cluster_faces(args.db, threshold=args.threshold)
 

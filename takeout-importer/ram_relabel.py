@@ -57,7 +57,7 @@ def _load_model(device: str):
     from ram.models import ram_plus
     from ram import get_transform
     from huggingface_hub import hf_hub_download
-    print("Loading RAM+ model (downloads ~1.5 GB on first run)…", flush=True)
+    print("Loading RAM+ model (downloads ~1.5 GB on first run)...", flush=True)
     weights_path = hf_hub_download(
         repo_id="xinyu1205/recognize-anything-plus-model",
         filename="ram_plus_swin_large_14m.pth",
