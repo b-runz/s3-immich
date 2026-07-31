@@ -90,6 +90,18 @@ class MlWorkerService {
       int facesFound = 0, labelsFound = 0, ocrChars = 0;
       String? freshOcrText;
 
+      // The local file can vanish between enqueue and drain (e.g. freed from
+      // device storage after backup). Retrying forever would just re-log the
+      // same failure on every app start, so mark it done with no results.
+      if (!await imageFile.exists()) {
+        _log.warning('Local file for $assetId no longer exists; marking ML processed with no results');
+        await _faceRepo.markFaceProcessed(assetId);
+        await OcrMlSchema.writeOcrText(_db, assetId, '');
+        await _labelRepo.replaceLabels(assetId, []);
+        _progressController.add(MlProgress(assetId: assetId, facesFound: 0, labelsFound: 0, ocrChars: 0));
+        continue;
+      }
+
       try {
         if (!await _faceRepo.isFaceProcessed(assetId)) {
           final remoteId = await _faceRepo.getRemoteIdForLocal(assetId);

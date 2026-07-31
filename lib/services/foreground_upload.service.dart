@@ -371,8 +371,11 @@ class ForegroundUploadService {
         EventStream.shared.emit(const MapMarkerReloadEvent());
       }
       // Enqueue for on-device ML (labels, faces, OCR) while the file is still on disk.
-      _mlWorker.enqueue(asset.localId!, file);
-      unawaited(_mlWorker.start());
+      // ML Kit's detectors are image-only; videos would just fail every attempt.
+      if (asset.isImage) {
+        _mlWorker.enqueue(asset.localId!, file);
+        unawaited(_mlWorker.start());
+      }
       callbacks.onSuccess?.call(asset.localId!, s3Key);
     } catch (error, stackTrace) {
       _logger.severe(() => "Error backup asset: ${error.toString()}", stackTrace);
