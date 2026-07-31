@@ -20,6 +20,9 @@ import os
 import sqlite3
 import sys
 
+from face_sidecar import attach_vector_store, build_sidecar_json, default_vectors_path, store_embedding
+from local_writer import LocalWriter
+
 _DEFAULT_MODEL = os.path.join(os.path.dirname(__file__), "mobilefacenet.tflite")
 
 
@@ -60,22 +63,45 @@ def main() -> None:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode = WAL")
 
-    # Add face_embedding column if the DB pre-dates the schema change.
+    # Add has_embedding column if the DB pre-dates the sidecar-vector change.
     cols = {r[1] for r in conn.execute("PRAGMA table_info(asset_face_entity)").fetchall()}
-    if "face_embedding" not in cols:
-        conn.execute("ALTER TABLE asset_face_entity ADD COLUMN face_embedding BLOB")
+    if "has_embedding" not in cols:
+        conn.execute(
+            "ALTER TABLE asset_face_entity ADD COLUMN has_embedding "
+            "INTEGER NOT NULL DEFAULT 0 CHECK (has_embedding IN (0,1))"
+        )
         conn.commit()
-        print("embed_existing_faces: added face_embedding column to asset_face_entity.")
+        print("embed_existing_faces: added has_embedding column to asset_face_entity.")
+    attach_vector_store(conn, default_vectors_path(args.db))
+
+    # One-time migration: this DB may already have face_embedding data from a
+    # prior run of this same script, before the sidecar-vector change. Move it
+    # into the local vector store, flip the flag, then drop the dead column.
+    if "face_embedding" in cols:
+        legacy_rows = conn.execute(
+            "SELECT id, face_embedding FROM asset_face_entity WHERE face_embedding IS NOT NULL"
+        ).fetchall()
+        for legacy_row in legacy_rows:
+            store_embedding(conn, legacy_row["id"], legacy_row["face_embedding"])
+        conn.execute("UPDATE asset_face_entity SET face_embedding = NULL")
+        try:
+            conn.execute("ALTER TABLE asset_face_entity DROP COLUMN face_embedding")
+        except sqlite3.OperationalError:
+            pass  # bundled sqlite3 predates DROP COLUMN — leaving it NULL is safe.
+        conn.commit()
+        print(f"embed_existing_faces: migrated {len(legacy_rows)} legacy embeddings "
+              "to the local vector store.")
 
     # Fetch all faces without embeddings, joining person_entity for face_asset_id.
     # face_asset_id in person_entity is stored as "faces/{person_id}.jpg".
     rows = conn.execute(
         """
         SELECT afe.id AS face_id,
+               afe.asset_id AS asset_id,
                pe.face_asset_id AS face_asset_id
         FROM   asset_face_entity afe
         JOIN   person_entity pe ON pe.id = afe.person_id
-        WHERE  afe.face_embedding IS NULL
+        WHERE  afe.has_embedding = 0
           AND  pe.face_asset_id IS NOT NULL
         """
     ).fetchall()
@@ -93,8 +119,11 @@ def main() -> None:
     processed = 0
     skipped = 0
 
+    touched_assets: set[str] = set()
+
     for row in rows:
-        face_id      = row["face_id"]
+        face_id       = row["face_id"]
+        asset_id      = row["asset_id"]
         face_asset_id = row["face_asset_id"]  # e.g. "faces/<uuid>.jpg"
 
         thumb_path = os.path.join(args.thumbs_root, ".thumbs", face_asset_id)
@@ -108,10 +137,8 @@ def main() -> None:
             with open(thumb_path, "rb") as fh:
                 jpeg_bytes = fh.read()
             embedding = embedder.embed(jpeg_bytes)
-            conn.execute(
-                "UPDATE asset_face_entity SET face_embedding = ? WHERE id = ?",
-                (embedding.tobytes(), face_id),
-            )
+            store_embedding(conn, face_id, embedding.tobytes())
+            touched_assets.add(asset_id)
         except Exception as exc:
             print(f"  WARN: failed to embed face {face_id}: {exc}", file=sys.stderr)
             skipped += 1
@@ -123,6 +150,15 @@ def main() -> None:
                   f"(skipped {skipped})...")
 
     conn.commit()
+
+    if touched_assets:
+        print(f"embed_existing_faces: writing {len(touched_assets)} face sidecar files...")
+        sink = LocalWriter(args.thumbs_root)
+        for asset_id in touched_assets:
+            gz = build_sidecar_json(conn, asset_id)
+            if gz is not None:
+                sink.put(f".faces/{asset_id}.json.gz", gz, "application/json")
+
     conn.close()
     embedder.close()
 
