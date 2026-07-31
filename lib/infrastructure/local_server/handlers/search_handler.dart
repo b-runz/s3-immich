@@ -441,7 +441,8 @@ class SearchHandler {
     try {
       final places = await searchNominatim(query);
       if (places.isEmpty) return [];
-      final bbox = places.first.boundingBox;
+      final place = places.first;
+      final bbox = place.boundingBox;
       if (bbox == null || bbox.length < 4) return [];
 
       final southLat = bbox[0];
@@ -451,16 +452,32 @@ class SearchHandler {
 
       final items = <Map<String, dynamic>>[];
 
+      // The bbox SQL filter is a coarse pre-filter only, not the final
+      // answer: for a place whose territory crosses the antimeridian (e.g.
+      // Russia, Fiji), Nominatim reports the bbox longitude range as the
+      // full -180..180, since the shape touches both edges of the map. Once
+      // there's polygon geometry to test against (below), that's what
+      // actually decides membership — the bbox just keeps the SQL query
+      // from scanning every row.
+      //
+      // No LIMIT here, deliberately: `idx_lat_lng` makes SQLite scan this
+      // range in ascending-latitude order, so a hard cap would silently
+      // drop real matches sitting at the high-latitude end of a wide bbox
+      // in favor of unrelated low-latitude rows it happens to reach first
+      // (e.g. a bbox this wide but with an actual polygon shape further
+      // north gets crowded out by every low-latitude asset that merely
+      // passes the coarse pre-filter). Same class of bug as the "train"
+      // search truncation noted below — filter before you cap, not after.
+
       // Remote assets that have EXIF GPS within the bounding box.
       try {
         final rows = await _db
             .customSelect(
-              '''SELECT r.* FROM remote_asset_entity r
+              '''SELECT r.*, e.latitude AS __lat, e.longitude AS __lon FROM remote_asset_entity r
              JOIN remote_exif_entity e ON e.asset_id = r.id
              WHERE e.latitude BETWEEN ? AND ?
                AND e.longitude BETWEEN ? AND ?
-               AND r.deleted_at IS NULL
-             LIMIT 100''',
+               AND r.deleted_at IS NULL''',
               variables: [
                 Variable.withReal(southLat),
                 Variable.withReal(northLat),
@@ -470,6 +487,7 @@ class SearchHandler {
             )
             .get();
         for (final r in rows) {
+          if (_excludedByPolygon(place, r.data['__lat'], r.data['__lon'])) continue;
           items.add(_remoteRowToJson(r));
         }
       } catch (e, st) {
@@ -492,6 +510,7 @@ class SearchHandler {
             )
             .get();
         for (final r in rows) {
+          if (_excludedByPolygon(place, r.data['latitude'], r.data['longitude'])) continue;
           items.add(_localRowToJson(r));
         }
       } catch (e, st) {
@@ -503,6 +522,15 @@ class SearchHandler {
       _log.warning('Place bbox search failed', e, st);
       return [];
     }
+  }
+
+  /// Whether a point should be dropped from bbox results because it falls
+  /// outside [place]'s actual polygon boundary. False (never exclude) when
+  /// there's no usable lat/lon or no polygon geometry to test against —
+  /// callers then fall back to the bbox pre-filter alone.
+  bool _excludedByPolygon(NominatimPlace place, dynamic rawLat, dynamic rawLon) {
+    if (rawLat is! num || rawLon is! num) return false;
+    return place.containsPoint(rawLat.toDouble(), rawLon.toDouble()) == false;
   }
 
   // ── Body parsing ─────────────────────────────────────────────────────────

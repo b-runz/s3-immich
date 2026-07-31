@@ -12,6 +12,7 @@ class NominatimPlace {
     required this.lat,
     required this.lon,
     this.boundingBox,
+    this.geojson,
   });
 
   factory NominatimPlace.fromJson(Map<String, dynamic> json) {
@@ -25,6 +26,7 @@ class NominatimPlace {
       lat: double.parse(json['lat'] as String),
       lon: double.parse(json['lon'] as String),
       boundingBox: bbox,
+      geojson: json['geojson'] as Map<String, dynamic>?,
     );
   }
 
@@ -34,6 +36,81 @@ class NominatimPlace {
 
   // [southLat, northLat, westLon, eastLon]
   final List<double>? boundingBox;
+
+  // Raw GeoJSON Polygon/MultiPolygon geometry, when Nominatim was asked for
+  // polygon_geojson=1 and the place has an area (rather than being a bare
+  // point, e.g. a POI or a place with no known boundary).
+  final Map<String, dynamic>? geojson;
+
+  /// Whether ([lat], [lon]) falls within this place's polygon boundary.
+  ///
+  /// Returns null when there's no polygon geometry to test against (a
+  /// point-like result, or [geojson] wasn't requested/available) — callers
+  /// should fall back to [boundingBox] in that case.
+  ///
+  /// A plain rectangular [boundingBox] check breaks down for countries whose
+  /// territory crosses the antimeridian (Russia, Fiji, USA w/ Alaska, ...):
+  /// Nominatim reports the bbox longitude range as the full -180..180, since
+  /// the shape touches both edges of the map. That turns "search for Russia"
+  /// into "any longitude, latitude 41-82", which happens to cover most of
+  /// populated Canada too. Testing against the actual polygon rings (which
+  /// Nominatim splits at the antimeridian into separate pieces) doesn't have
+  /// that failure mode.
+  bool? containsPoint(double lat, double lon) {
+    final gj = geojson;
+    if (gj == null) return null;
+
+    final coordinates = gj['coordinates'];
+    switch (gj['type']) {
+      case 'Polygon':
+        if (coordinates is! List) return null;
+        return _pointInPolygonRings(lat, lon, coordinates);
+      case 'MultiPolygon':
+        if (coordinates is! List) return null;
+        for (final polygon in coordinates) {
+          if (polygon is List && _pointInPolygonRings(lat, lon, polygon)) {
+            return true;
+          }
+        }
+        return false;
+      default:
+        // Point, LineString, etc. — no area to test containment against.
+        return null;
+    }
+  }
+
+  static bool _pointInPolygonRings(double lat, double lon, List<dynamic> rings) {
+    if (rings.isEmpty || rings.first is! List) return false;
+    if (!_pointInRing(lat, lon, rings.first as List)) return false;
+    // Remaining rings are holes: inside any of them means outside the polygon.
+    for (var i = 1; i < rings.length; i++) {
+      final hole = rings[i];
+      if (hole is List && _pointInRing(lat, lon, hole)) return false;
+    }
+    return true;
+  }
+
+  /// Ray-casting point-in-polygon test. [ring] is a list of [lon, lat] pairs.
+  /// Assumes the ring doesn't itself cross the antimeridian — true for
+  /// Nominatim's output, which splits multi-part shapes into separate rings
+  /// exactly to avoid that.
+  static bool _pointInRing(double lat, double lon, List<dynamic> ring) {
+    var inside = false;
+    for (var i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+      final pi = ring[i] as List;
+      final pj = ring[j] as List;
+      final xi = (pi[0] as num).toDouble();
+      final yi = (pi[1] as num).toDouble();
+      final xj = (pj[0] as num).toDouble();
+      final yj = (pj[1] as num).toDouble();
+
+      final crosses = (yi > lat) != (yj > lat);
+      if (crosses && lon < (xj - xi) * (lat - yi) / (yj - yi) + xi) {
+        inside = !inside;
+      }
+    }
+    return inside;
+  }
 }
 
 /// Searches Nominatim (OpenStreetMap) for places matching [query].
@@ -49,7 +126,18 @@ Future<List<NominatimPlace>> searchNominatim(
     final uri = Uri.https(
       'nominatim.openstreetmap.org',
       '/search',
-      {'q': query, 'format': 'json', 'limit': '5'},
+      {
+        'q': query,
+        'format': 'json',
+        'limit': '5',
+        'polygon_geojson': '1',
+        // Simplification tolerance in degrees (~1.1km at the equator). Large
+        // countries can otherwise return tens of thousands of polygon
+        // points, which is both a slow parse and overkill for "is this
+        // photo's GPS point in this country" — a ~1km border fuzz is a
+        // non-issue for that.
+        'polygon_threshold': '0.01',
+      },
     );
     final response = await c
         .get(
