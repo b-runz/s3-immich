@@ -18,10 +18,16 @@ import 'package:immich_mobile/utils/nominatim.dart';
 /// (which writes asset_label_entity with photo_manager IDs) and the Immich
 /// background-sync (which writes local_asset_entity).
 class SearchHandler {
+  // local_api_client.dart builds a fresh SearchHandler for every /search/* call
+  // (i.e. every debounced keystroke), so the default client must be shared —
+  // otherwise each search allocates its own connection pool with no keep-alive
+  // reuse. Tests still inject via the `httpClient` parameter.
+  static final _sharedHttp = http.Client();
+
   final Drift _db;
   final http.Client _http;
   final Logger _log = Logger('SearchHandler');
-  SearchHandler(this._db, {http.Client? httpClient}) : _http = httpClient ?? http.Client();
+  SearchHandler(this._db, {http.Client? httpClient}) : _http = httpClient ?? _sharedHttp;
 
   static const _pageSize = 100;
   static const _ownerId = 'local-user';
@@ -105,17 +111,6 @@ class SearchHandler {
       _log.warning('Local name search failed', e, st);
     }
 
-    // Semantic label match (embed query, cosine-match against cached label
-    // embeddings). Bounded wait: a slow or failing Gemini call must never
-    // stall or break the rest of search.
-    try {
-      remoteIds.addAll(await semanticFuture.timeout(_semanticTimeout));
-    } on TimeoutException {
-      _log.info('Semantic label search for "$query" exceeded ${_semanticTimeout.inSeconds}s, returning without it');
-    } catch (e, st) {
-      _log.warning('Semantic label search failed', e, st);
-    }
-
     final items = <Map<String, dynamic>>[];
     final seenIds = <String>{};
 
@@ -196,8 +191,51 @@ class SearchHandler {
       _log.info('Place bbox lookup for "$query" exceeded ${_bboxTimeout.inSeconds}s, returning without it');
     }
 
+    // ── Step 5: semantic label matches, appended last ─────────────────────────
+    //
+    // Deliberately NOT folded into `remoteIds` above. Two reasons:
+    //  1. A high-frequency label ("person", "sky") can match semantically and
+    //     drag in thousands of asset ids; feeding those into step 2's
+    //     `id IN (...)` batch fetch can blow past SQLite's variable limit and
+    //     throw, and that throw would discard the entire remote result set —
+    //     including the plain substring matches that worked before this feature.
+    //  2. Semantic matching is fuzzy. Appending after the substring/filename and
+    //     place results means a semantic false positive can only ever fill a
+    //     slot those exact matches didn't already claim, never displace one from
+    //     the `_pageSize` page.
+    // Bounded wait: a slow or failing Gemini call must never stall the rest.
+    var semanticIds = const <String>{};
+    try {
+      semanticIds = await semanticFuture.timeout(_semanticTimeout);
+    } on TimeoutException {
+      _log.info('Semantic label search for "$query" exceeded ${_semanticTimeout.inSeconds}s, returning without it');
+    } catch (e, st) {
+      // Log the type, not `e` — see the note in _embedQuery about API keys.
+      _log.warning('Semantic label search failed: ${e.runtimeType}', null, st);
+    }
+
+    final newSemanticIds = semanticIds.where((id) => !seenIds.contains(id)).toList();
+    if (newSemanticIds.isNotEmpty && items.length < _pageSize) {
+      try {
+        final ph = newSemanticIds.map((_) => '?').join(',');
+        final rows = await _db.customSelect(
+          'SELECT * FROM remote_asset_entity WHERE id IN ($ph) AND deleted_at IS NULL',
+          variables: newSemanticIds.map(Variable.withString).toList(),
+        ).get();
+        for (final r in rows) {
+          final id = r.data['id'] as String;
+          if (seenIds.add(id)) items.add(_remoteRowToJson(r, localId: remoteToLocalId[id]));
+        }
+      } catch (e, st) {
+        _log.warning('Semantic batch fetch failed', e, st);
+      }
+    }
+
     final result = items.take(_pageSize).toList();
-    _log.info('Search "$query": remoteIds=${remoteIds.length} localIds=${localIds.length} items=${result.length}');
+    _log.info(
+      'Search "$query": remoteIds=${remoteIds.length} localIds=${localIds.length} '
+      'semanticIds=${semanticIds.length} items=${result.length}',
+    );
     return _assetResult(result, null);
   }
 
@@ -211,37 +249,40 @@ class SearchHandler {
   static const _semanticTimeout = Duration(seconds: 3);
   static const _semanticThreshold = 0.6;
 
+  /// Only rows written by this exact model are comparable with the query vector
+  /// produced below — that's what the `model` column exists for.
+  static const _embeddingModel = 'gemini-embedding-001';
+
+  /// Cap the semantic asset lookup. A single high-frequency label ("person",
+  /// "sky") can be attached to tens of thousands of assets on a real library;
+  /// results are capped to [_pageSize] anyway, and semantic matches only fill
+  /// leftover slots, so a few hundred is comfortably more than can ever be used.
+  static const _semanticAssetLimit = 500;
+
+  // Cache the query's embedding vector so repeat/typo-corrected searches for the
+  // same term don't keep re-paying the Gemini call (mirrors _bboxCache).
+  static const _queryEmbedCacheTtl = Duration(minutes: 10);
+  static final _queryEmbedCache = <String, (List<double>, DateTime)>{};
+
   Future<Set<String>> _searchBySemanticLabel(String query) async {
     final config = await GcvConfig.load();
     if (config == null) return {};
 
-    List<double> queryVec;
-    try {
-      final resp = await _http.post(
-        Uri.parse(
-          'https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-001:embedContent?key=${config.apiKey}',
-        ),
-        headers: {'content-type': 'application/json'},
-        body: jsonEncode({
-          'content': {'parts': [{'text': query}]},
-          'outputDimensionality': 768,
-        }),
-      );
-      if (resp.statusCode != 200) return {};
-      queryVec = (jsonDecode(resp.body)['embedding']['values'] as List)
-          .cast<num>()
-          .map((v) => v.toDouble())
-          .toList();
-    } catch (e, st) {
-      _log.warning('Semantic query embed failed', e, st);
-      return {};
-    }
+    final queryVec = await _embedQuery(query, config.apiKey);
+    if (queryVec == null) return {};
 
-    final rows = await _db.customSelect('SELECT label, embedding FROM label_embedding_entity').get();
+    final rows = await _db.customSelect(
+      'SELECT label, embedding FROM label_embedding_entity WHERE model = ?',
+      variables: [Variable.withString(_embeddingModel)],
+    ).get();
     final scored = <(String, double)>[];
     for (final r in rows) {
       final bytes = r.data['embedding'] as Uint8List;
       final vec = Float32List.view(bytes.buffer, bytes.offsetInBytes, bytes.length ~/ 4);
+      // Belt-and-braces against a row of a different dimensionality slipping
+      // past the model filter: skip the row rather than let _cosine index out of
+      // bounds, which would abort the whole semantic step for this query.
+      if (vec.length != queryVec.length) continue;
       scored.add((r.data['label'] as String, _cosine(queryVec, vec)));
     }
     scored.sort((a, b) => b.$2.compareTo(a.$2));
@@ -256,10 +297,59 @@ class SearchHandler {
     final assetRows = await _db.customSelect(
       '''SELECT DISTINCT ale.asset_id FROM asset_label_entity ale
          JOIN remote_asset_entity r ON r.id = ale.asset_id
-         WHERE LOWER(ale.label) IN ($ph) AND r.deleted_at IS NULL''',
+         WHERE LOWER(ale.label) IN ($ph) AND r.deleted_at IS NULL
+         LIMIT $_semanticAssetLimit''',
       variables: matchedLabels.map(Variable.withString).toList(),
     ).get();
     return assetRows.map((r) => r.data['asset_id'] as String).toSet();
+  }
+
+  /// Embeds [query] via Gemini, memoised for [_queryEmbedCacheTtl].
+  /// Returns null (never throws) if the embedding can't be obtained.
+  Future<List<double>?> _embedQuery(String query, String apiKey) async {
+    final cacheKey = query.toLowerCase();
+    final cached = _queryEmbedCache[cacheKey];
+    if (cached != null && DateTime.now().difference(cached.$2) < _queryEmbedCacheTtl) {
+      return cached.$1;
+    }
+
+    final http.Response resp;
+    try {
+      resp = await _http.post(
+        Uri.parse(
+          'https://generativelanguage.googleapis.com/v1beta/models/$_embeddingModel:embedContent?key=$apiKey',
+        ),
+        headers: {'content-type': 'application/json'},
+        body: jsonEncode({
+          'content': {'parts': [{'text': query}]},
+          'outputDimensionality': 768,
+        }),
+      );
+    } catch (e, st) {
+      // Never log `e` itself: http.ClientException.toString() embeds the request
+      // URI, which carries `?key=<apiKey>`, and LogService persists
+      // error.toString() into a Drift table that syncs to S3. The type and the
+      // stack trace are safe; the exception's string form is not.
+      _log.warning('Semantic query embed request failed: ${e.runtimeType}', null, st);
+      return null;
+    }
+    if (resp.statusCode != 200) {
+      _log.warning('Semantic query embed returned HTTP ${resp.statusCode}');
+      return null;
+    }
+
+    try {
+      final values = (jsonDecode(resp.body)['embedding']['values'] as List)
+          .cast<num>()
+          .map((v) => v.toDouble())
+          .toList();
+      _queryEmbedCache[cacheKey] = (values, DateTime.now());
+      return values;
+    } catch (e, st) {
+      // Parse failures carry no URL, so the exception itself is safe to log.
+      _log.warning('Semantic query embed parse failed', e, st);
+      return null;
+    }
   }
 
   double _cosine(List<double> a, List<double> b) {
