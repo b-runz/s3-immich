@@ -35,9 +35,8 @@ List<Object?> _nearestNeighbourCompute(List<Object?> args) {
 class AssetFaceMlRepository {
   static const int _coordScale = 10000;
   final Drift _db;
-  final String? _vectorsDbPath;
 
-  AssetFaceMlRepository(this._db, {String? vectorsDbPath}) : _vectorsDbPath = vectorsDbPath {
+  AssetFaceMlRepository(this._db, {String? vectorsDbPath}) {
     // ignore: discarded_futures
     FaceMlSchema.ensureColumns(_db, vectorsDbPath: vectorsDbPath);
   }
