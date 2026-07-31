@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 import 'dart:ui' as ui;
@@ -136,6 +137,17 @@ class MlWorkerService {
                   faceThumbnailKey: uploadedCropKey,
                   personId: personId,
                 );
+              }
+            }
+            if (_embedder.isAvailable && faces.isNotEmpty) {
+              try {
+                final sidecarFaces = await _faceRepo.getEmbeddingsForSidecar(remoteId);
+                if (sidecarFaces.isNotEmpty) {
+                  final gzipped = gzip.encode(utf8.encode(jsonEncode(sidecarFaces)));
+                  await _s3.putObject('.faces/$remoteId.json.gz', gzipped, contentType: 'application/json');
+                }
+              } catch (e) {
+                _log.warning('Face sidecar upload failed for $remoteId', e);
               }
             }
             await _faceRepo.markFaceProcessed(assetId);
