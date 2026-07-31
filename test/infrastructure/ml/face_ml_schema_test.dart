@@ -1,0 +1,83 @@
+import 'dart:typed_data';
+
+import 'package:drift/drift.dart' as drift;
+import 'package:drift/native.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:immich_mobile/infrastructure/ml/face_ml_schema.dart';
+import 'package:immich_mobile/infrastructure/repositories/db.repository.dart';
+
+Future<void> _insertLegacyFace(Drift db, {required String id, required Float32List embedding}) async {
+  await db.customStatement('''
+    INSERT INTO asset_face_entity
+      (id, asset_id, person_id, image_width, image_height,
+       bounding_box_x1, bounding_box_y1, bounding_box_x2, bounding_box_y2,
+       source_type, is_visible, face_embedding)
+    VALUES (?, 'asset-1', NULL, 10000, 10000, 0, 0, 100, 100, 'ml_kit', 1, ?)
+  ''', [id, embedding.buffer.asUint8List()]);
+}
+
+void main() {
+  late Drift db;
+
+  setUp(() async {
+    db = Drift(drift.DatabaseConnection(NativeDatabase.memory()));
+    await db.customStatement('PRAGMA foreign_keys = OFF');
+  });
+
+  tearDown(() async {
+    await db.close();
+  });
+
+  group('FaceMlSchema.ensureColumns', () {
+    test('adds has_embedding to asset_face_entity and face_processed to local_asset_entity', () async {
+      await FaceMlSchema.ensureColumns(db, vectorsDbPath: ':memory:');
+
+      final faceCols = await db.customSelect('PRAGMA table_info(asset_face_entity)').get();
+      expect(faceCols.map((r) => r.data['name'] as String), contains('has_embedding'));
+
+      final assetCols = await db.customSelect('PRAGMA table_info(local_asset_entity)').get();
+      expect(assetCols.map((r) => r.data['name'] as String), contains('face_processed'));
+    });
+
+    test('is idempotent when called twice on the same connection', () async {
+      await FaceMlSchema.ensureColumns(db, vectorsDbPath: ':memory:');
+      await FaceMlSchema.ensureColumns(db, vectorsDbPath: ':memory:');
+      // Reaching here without throwing proves the ATTACH and ALTER TABLE
+      // guards both held on the second call.
+    });
+
+    test('migrates existing face_embedding BLOB data into the local vector store', () async {
+      // Simulate a device upgrading from the pre-sidecar schema: face_embedding
+      // already has data, has_embedding does not exist yet.
+      await db.customStatement('ALTER TABLE asset_face_entity ADD COLUMN face_embedding BLOB');
+      await _insertLegacyFace(db, id: 'face-1', embedding: Float32List.fromList([1.0, 2.0]));
+
+      await FaceMlSchema.ensureColumns(db, vectorsDbPath: ':memory:');
+
+      final flagRow = await db.customSelect(
+        'SELECT has_embedding FROM asset_face_entity WHERE id = ?',
+        variables: [drift.Variable.withString('face-1')],
+      ).getSingle();
+      expect(flagRow.data['has_embedding'], 1);
+
+      final vectorRow = await db.customSelect(
+        'SELECT embedding FROM vectors.face_vectors WHERE face_id = ?',
+        variables: [drift.Variable.withString('face-1')],
+      ).getSingle();
+      final blob = vectorRow.data['embedding'] as Uint8List;
+      final floats = Float32List.view(blob.buffer, blob.offsetInBytes, blob.lengthInBytes ~/ 4);
+      expect(floats, equals([1.0, 2.0]));
+
+      final remainingCols = await db.customSelect('PRAGMA table_info(asset_face_entity)').get();
+      final remainingNames = remainingCols.map((r) => r.data['name'] as String).toSet();
+      if (remainingNames.contains('face_embedding')) {
+        // DROP COLUMN unsupported by the bundled sqlite3 — acceptable, but
+        // the leftover column must be NULLed out, never left with data.
+        final leftover = await db.customSelect(
+          'SELECT face_embedding FROM asset_face_entity WHERE face_embedding IS NOT NULL',
+        ).get();
+        expect(leftover, isEmpty);
+      }
+    });
+  });
+}
