@@ -19,7 +19,6 @@ class SearchHandler {
   final Logger _log = Logger('SearchHandler');
   SearchHandler(this._db);
 
-  static const _pageSize = 100;
   static const _ownerId = 'local-user';
   static const _epoch = '1970-01-01T00:00:00.000Z';
 
@@ -49,6 +48,11 @@ class SearchHandler {
     final bboxFuture = _searchByBbox(query);
 
     final q = '%${query.toLowerCase()}%';
+    // Labels are space-delimited phrases (e.g. "train track", "passenger train").
+    // Padding both sides with a space and requiring the padded query as a
+    // substring gives a whole-word match — "train" no longer matches inside
+    // "strainer" the way a plain "%train%" substring search would.
+    final wordQuery = '% ${query.toLowerCase()} %';
 
     // ── Step 1: collect matching IDs ─────────────────────────────────────────
     //
@@ -66,9 +70,9 @@ class SearchHandler {
         '''SELECT DISTINCT ale.asset_id
            FROM asset_label_entity ale
            JOIN remote_asset_entity r ON r.id = ale.asset_id
-           WHERE LOWER(ale.label) LIKE ?
+           WHERE (' ' || LOWER(ale.label) || ' ') LIKE ?
              AND r.deleted_at IS NULL''',
-        variables: [Variable.withString(q)],
+        variables: [Variable.withString(wordQuery)],
       ).get();
       remoteIds.addAll(rows.map((r) => r.data['asset_id'] as String));
     } catch (e, st) {
@@ -177,9 +181,12 @@ class SearchHandler {
       _log.info('Place bbox lookup for "$query" exceeded ${_bboxTimeout.inSeconds}s, returning without it');
     }
 
-    final result = items.take(_pageSize).toList();
-    _log.info('Search "$query": remoteIds=${remoteIds.length} localIds=${localIds.length} items=${result.length}');
-    return _assetResult(result, null);
+    // No page cap here: the app's search UI has no "load more" affordance, so
+    // truncating this list would silently hide genuine matches with no way
+    // for the user to reach them (see the "train" search investigation where
+    // a match ranked outside a fixed 100-item cutoff simply vanished).
+    _log.info('Search "$query": remoteIds=${remoteIds.length} localIds=${localIds.length} items=${items.length}');
+    return _assetResult(items, null);
   }
 
   // ── Place / bounding-box search ───────────────────────────────────────────

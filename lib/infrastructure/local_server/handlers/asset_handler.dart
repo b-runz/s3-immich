@@ -74,7 +74,40 @@ class AssetHandler {
     ]);
   }
 
+  // Deletes person rows (and their S3 face crops) that would become orphaned when
+  // assetId is removed. Must be called BEFORE deleting from remote_asset_entity so
+  // that face rows still exist for the orphan check.
+  Future<void> _cleanupOrphanedPersons(String assetId) async {
+    final rows = await _db.customSelect(
+      '''
+      SELECT p.id, p.face_asset_id
+      FROM person_entity p
+      WHERE p.id IN (
+        SELECT DISTINCT f.person_id
+        FROM asset_face_entity f
+        WHERE f.asset_id = ? AND f.person_id IS NOT NULL
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM asset_face_entity f2
+        WHERE f2.person_id = p.id AND f2.asset_id != ?
+      )
+      ''',
+      variables: [Variable.withString(assetId), Variable.withString(assetId)],
+    ).get();
+
+    for (final row in rows) {
+      final personId = row.data['id'] as String;
+      final faceAssetId = row.data['face_asset_id'] as String?;
+      // faceAssetId is 'faces/{personId}.jpg' for a dedicated crop; a full asset S3 key otherwise
+      if (_s3.isConfigured && faceAssetId != null && faceAssetId.startsWith('faces/')) {
+        await _s3.deleteObject('.thumbs/$faceAssetId').catchError((_) {});
+      }
+      await _db.customStatement('DELETE FROM person_entity WHERE id = ?', [personId]);
+    }
+  }
+
   Future<http.Response> _deleteAsset(String id) async {
+    await _cleanupOrphanedPersons(id);
     await _deleteS3Objects(id);
     await (_db.remoteAssetEntity.delete()
           ..where((t) => t.id.equals(id)))
@@ -86,6 +119,7 @@ class AssetHandler {
     if (body is Map) {
       final ids = (body['ids'] as List?)?.cast<String>() ?? <String>[];
       for (final id in ids) {
+        await _cleanupOrphanedPersons(id);
         await _deleteS3Objects(id);
         await (_db.remoteAssetEntity.delete()
               ..where((t) => t.id.equals(id)))
