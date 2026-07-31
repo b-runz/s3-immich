@@ -437,11 +437,33 @@ class SearchHandler {
     return result;
   }
 
+  // Nominatim matches on word prefixes, so anything shorter than this is too
+  // likely to spuriously prefix-match a real place name (e.g. "cat" ->
+  // "Catalunya") to be worth even sending — skip the network call entirely.
+  static const _minPlaceQueryLength = 3;
+
   Future<List<Map<String, dynamic>>> _searchByBboxUncached(String query) async {
+    final trimmedQuery = query.trim();
+    if (trimmedQuery.length < _minPlaceQueryLength) return [];
+
     try {
-      final places = await searchNominatim(query);
+      final places = await searchNominatim(query, client: _http);
       if (places.isEmpty) return [];
-      final place = places.first;
+
+      // Require the query to name the place exactly — Nominatim's prefix
+      // matching means a short/partial query like "cat" resolves to
+      // "Catalunya" even though the user never searched for a place.
+      // Without this, any photo geotagged inside Catalunya (e.g. a
+      // cathedral in Barcelona) would incorrectly surface for "cat".
+      NominatimPlace? place;
+      for (final candidate in places) {
+        if (candidate.matchesExactName(trimmedQuery)) {
+          place = candidate;
+          break;
+        }
+      }
+      if (place == null) return [];
+
       final bbox = place.boundingBox;
       if (bbox == null || bbox.length < 4) return [];
 

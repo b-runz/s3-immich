@@ -11,6 +11,9 @@ class NominatimPlace {
     required this.displayName,
     required this.lat,
     required this.lon,
+    this.name,
+    this.nameEn,
+    this.nameDa,
     this.boundingBox,
     this.geojson,
   });
@@ -21,8 +24,12 @@ class NominatimPlace {
     if (raw is List && raw.length == 4) {
       bbox = raw.map((e) => double.parse(e.toString())).toList();
     }
+    final namedetails = json['namedetails'] as Map<String, dynamic>?;
     return NominatimPlace(
       displayName: json['display_name'] as String,
+      name: json['name'] as String?,
+      nameEn: namedetails?['name:en'] as String?,
+      nameDa: namedetails?['name:da'] as String?,
       lat: double.parse(json['lat'] as String),
       lon: double.parse(json['lon'] as String),
       boundingBox: bbox,
@@ -31,6 +38,35 @@ class NominatimPlace {
   }
 
   final String displayName;
+
+  // The place's own name in whatever language Nominatim's index considers
+  // its native/default name (e.g. "Россия" for Russia, without an explicit
+  // accept-language request) — distinct from [displayName], which appends
+  // administrative context (e.g. "Catalunya, España").
+  final String? name;
+
+  // English/Danish names from Nominatim's `namedetails` (requires
+  // `namedetails=1` on the request), matching this app's bilingual scope —
+  // see `_translateSourceLanguage` in search_handler.dart. [name] alone isn't
+  // enough to recognise a query as "the user searched for this place": it's
+  // typically in the place's native script/language regardless of what
+  // language the user typed in (e.g. "russia" would need to match against
+  // "Россия"), so an English or Danish query needs these instead.
+  final String? nameEn;
+  final String? nameDa;
+
+  /// Whether [query] (trimmed, case-insensitive) names this place exactly —
+  /// in its native name or its English/Danish name — as opposed to merely
+  /// prefix-matching it the way Nominatim's own search does (e.g. "cat"
+  /// prefix-matches "Catalonia"/"Catalonien" but doesn't name it exactly).
+  bool matchesExactName(String query) {
+    final normalized = query.trim().toLowerCase();
+    for (final candidate in [name, nameEn, nameDa]) {
+      if (candidate != null && candidate.trim().toLowerCase() == normalized) return true;
+    }
+    return false;
+  }
+
   final double lat;
   final double lon;
 
@@ -131,6 +167,11 @@ Future<List<NominatimPlace>> searchNominatim(
         'format': 'json',
         'limit': '5',
         'polygon_geojson': '1',
+        // Fetches per-language name variants (name:en, name:da, ...) so
+        // callers can recognise a query as exactly naming a place regardless
+        // of which of this app's two languages the user typed it in — see
+        // [NominatimPlace.matchesExactName].
+        'namedetails': '1',
         // Simplification tolerance in degrees (~1.1km at the equator). Large
         // countries can otherwise return tens of thousands of polygon
         // points, which is both a slow parse and overkill for "is this
