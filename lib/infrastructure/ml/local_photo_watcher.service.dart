@@ -6,17 +6,19 @@ import 'package:logging/logging.dart';
 import 'package:photo_manager/photo_manager.dart';
 import 'package:immich_mobile/infrastructure/ml/ml_worker.service.dart';
 import 'package:immich_mobile/infrastructure/repositories/asset_label.repository.dart';
+import 'package:immich_mobile/infrastructure/repositories/local_album.repository.dart';
 
 class LocalPhotoWatcherService {
   final MlWorkerService _mlWorker;
   final AssetLabelRepository _labelRepo;
+  final DriftLocalAlbumRepository _albumRepo;
   final Logger _log = Logger('LocalPhotoWatcherService');
 
   final DateTime? _initialCutoff;
   DateTime? _lastChecked;
   bool _watching = false;
 
-  LocalPhotoWatcherService(this._mlWorker, this._labelRepo, {DateTime? initialCutoff})
+  LocalPhotoWatcherService(this._mlWorker, this._labelRepo, this._albumRepo, {DateTime? initialCutoff})
       : _initialCutoff = initialCutoff;
 
   void start() {
@@ -73,6 +75,21 @@ class LocalPhotoWatcherService {
     final since = _lastChecked ?? DateTime.now().subtract(const Duration(minutes: 5));
     _lastChecked = DateTime.now();
 
+    // Only ever consider albums you've selected for backup — an asset in
+    // some other album is never going to be uploaded, so there's nothing
+    // for GCV labeling to attach to.
+    Set<String> backupAlbumIds;
+    try {
+      final backupAlbums = await _albumRepo.getBackupAlbums();
+      backupAlbumIds = backupAlbums.map((a) => a.id).toSet();
+    } catch (e, st) {
+      _log.warning('Failed to load backup album selection', e, st);
+      return;
+    }
+    if (backupAlbumIds.isEmpty) {
+      return;
+    }
+
     List<AssetPathEntity> albums;
     try {
       albums = await PhotoManager.getAssetPathList(type: RequestType.image);
@@ -82,6 +99,9 @@ class LocalPhotoWatcherService {
     }
 
     for (final album in albums) {
+      if (!backupAlbumIds.contains(album.id)) {
+        continue;
+      }
       final count = await album.assetCountAsync;
       if (count == 0) {
         continue;
