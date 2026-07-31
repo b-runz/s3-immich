@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:drift/drift.dart';
 import 'package:immich_mobile/domain/models/store.model.dart';
 import 'package:immich_mobile/entities/store.entity.dart';
+import 'package:immich_mobile/infrastructure/ml/face_ml_schema.dart';
 import 'package:immich_mobile/services/s3/s3_service.dart';
 
 class DbSyncService {
@@ -280,10 +281,10 @@ class DbSyncService {
           INSERT OR REPLACE INTO asset_face_entity
             (id, asset_id, person_id, image_width, image_height,
              bounding_box_x1, bounding_box_y1, bounding_box_x2, bounding_box_y2,
-             source_type, is_visible, deleted_at)
+             source_type, is_visible, deleted_at, has_embedding)
           SELECT f.id, f.asset_id, f.person_id, f.image_width, f.image_height,
              f.bounding_box_x1, f.bounding_box_y1, f.bounding_box_x2, f.bounding_box_y2,
-             f.source_type, f.is_visible, f.deleted_at
+             f.source_type, f.is_visible, f.deleted_at, f.has_embedding
           FROM remote.asset_face_entity f
           WHERE f.asset_id IN (SELECT id FROM remote_asset_entity)
         ''');
@@ -302,6 +303,39 @@ class DbSyncService {
         ''');
       } catch (e, st) {
         print('[DbSync] face merge block failed: $e\n$st');
+      }
+      // Rehydrate face vectors: any face pulled from another device with
+      // has_embedding=1 but no local vector yet needs its sidecar fetched.
+      try {
+        await FaceMlSchema.ensureVectorsAttached(db);
+        final missing = await db.customSelect('''
+          SELECT DISTINCT f.asset_id AS asset_id
+          FROM asset_face_entity f
+          LEFT JOIN vectors.face_vectors v ON v.face_id = f.id
+          WHERE f.has_embedding = 1 AND v.face_id IS NULL
+        ''').get();
+        for (final row in missing) {
+          final assetId = row.data['asset_id'] as String;
+          try {
+            final gzBytes = await _s3Service.getObject('.faces/$assetId.json.gz');
+            final jsonBytes = gzip.decode(gzBytes is Uint8List ? gzBytes : Uint8List.fromList(gzBytes));
+            final faces = jsonDecode(utf8.decode(jsonBytes)) as List<dynamic>;
+            for (final face in faces) {
+              final map = face as Map<String, dynamic>;
+              final faceId = map['faceId'] as String;
+              final values = (map['embedding'] as List<dynamic>).cast<num>();
+              final floats = Float32List.fromList(values.map((n) => n.toDouble()).toList());
+              await db.customStatement(
+                'INSERT OR IGNORE INTO vectors.face_vectors (face_id, embedding) VALUES (?, ?)',
+                [faceId, floats.buffer.asUint8List()],
+              );
+            }
+          } catch (e) {
+            print('[DbSync] face sidecar rehydration failed for $assetId: $e');
+          }
+        }
+      } catch (e, st) {
+        print('[DbSync] face vector rehydration failed: $e\n$st');
       }
     } finally {
       await db.customStatement('DETACH DATABASE remote');

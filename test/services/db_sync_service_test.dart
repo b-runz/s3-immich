@@ -1,4 +1,6 @@
 import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:drift/drift.dart' as drift;
 import 'package:drift/native.dart';
@@ -8,6 +10,7 @@ import 'package:mocktail/mocktail.dart';
 import 'package:immich_mobile/domain/models/store.model.dart';
 import 'package:immich_mobile/domain/services/store.service.dart';
 import 'package:immich_mobile/entities/store.entity.dart';
+import 'package:immich_mobile/infrastructure/ml/face_ml_schema.dart';
 import 'package:immich_mobile/infrastructure/repositories/db.repository.dart';
 import 'package:immich_mobile/infrastructure/repositories/store.repository.dart';
 import 'package:immich_mobile/services/db_sync.service.dart';
@@ -100,6 +103,73 @@ void main() {
       // complete cleanly and advance the local sync time rather than crash.
       expect(Store.tryGet(StoreKey.dbLastSyncTime), isNotNull);
       verifyNever(() => s3.downloadAndDecompress(any(), any()));
+    });
+
+    test('pull merges has_embedding and rehydrates missing vectors from the S3 sidecar', () async {
+      final tempDir = await Directory.systemTemp.createTemp('db_sync_face_test');
+      final remoteDbPath = '${tempDir.path}/remote.sqlite';
+      addTearDown(() => tempDir.delete(recursive: true));
+
+      // Build a "remote" DB using the app's real schema so every table the
+      // unconditional merge statements reference already exists.
+      final remoteDb = Drift(drift.DatabaseConnection(NativeDatabase(File(remoteDbPath))));
+      await FaceMlSchema.ensureColumns(remoteDb, vectorsDbPath: ':memory:');
+      await remoteDb.customStatement(
+        "INSERT INTO user_entity (id, name, email) VALUES ('owner-1', 'Test', 't@example.com')",
+      );
+      await remoteDb.customStatement('''
+        INSERT INTO remote_asset_entity (id, name, type, checksum, owner_id, visibility)
+        VALUES ('asset-1', 'a.jpg', 1, 'sum', 'owner-1', 0)
+      ''');
+      await remoteDb.customStatement('''
+        INSERT INTO person_entity (id, owner_id, name, is_favorite, is_hidden)
+        VALUES ('person-1', 'owner-1', '', 0, 0)
+      ''');
+      await remoteDb.customStatement('''
+        INSERT INTO asset_face_entity
+          (id, asset_id, person_id, image_width, image_height,
+           bounding_box_x1, bounding_box_y1, bounding_box_x2, bounding_box_y2,
+           source_type, is_visible, has_embedding)
+        VALUES ('face-1', 'asset-1', 'person-1', 10000, 10000, 0, 0, 100, 100, 'ml_kit', 1, 1)
+      ''');
+      await remoteDb.close();
+
+      final localDb = Drift(drift.DatabaseConnection(NativeDatabase.memory()));
+      await FaceMlSchema.ensureColumns(localDb, vectorsDbPath: ':memory:');
+      final localSvc = DbSyncService(s3Service: s3, dbPath: '/tmp/test.db', db: localDb);
+
+      final sidecarJson = utf8.encode(jsonEncode([
+        {
+          'faceId': 'face-1',
+          'embedding': [1.0, 0.0],
+        },
+      ]));
+      final sidecarGz = gzip.encode(sidecarJson);
+
+      when(() => s3.getObject('.meta/db-status.json')).thenThrow(Exception('NoSuchKey'));
+      when(() => s3.downloadAndDecompress('.meta/s3immich.db.gz', any())).thenAnswer((invocation) async {
+        final destPath = invocation.positionalArguments[1] as String;
+        await File(remoteDbPath).copy(destPath);
+      });
+      when(() => s3.getObject('.faces/asset-1.json.gz')).thenAnswer((_) async => sidecarGz);
+
+      await localSvc.pull();
+
+      final mergedFlag = await localDb.customSelect(
+        'SELECT has_embedding FROM asset_face_entity WHERE id = ?',
+        variables: [drift.Variable.withString('face-1')],
+      ).getSingle();
+      expect(mergedFlag.data['has_embedding'], 1);
+
+      final rehydrated = await localDb.customSelect(
+        'SELECT embedding FROM vectors.face_vectors WHERE face_id = ?',
+        variables: [drift.Variable.withString('face-1')],
+      ).getSingle();
+      final blob = rehydrated.data['embedding'] as Uint8List;
+      final floats = Float32List.view(blob.buffer, blob.offsetInBytes, blob.lengthInBytes ~/ 4);
+      expect(floats, equals([1.0, 0.0]));
+
+      await localDb.close();
     });
   });
 }
