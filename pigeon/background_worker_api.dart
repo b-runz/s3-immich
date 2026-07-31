@@ -14,8 +14,13 @@ import 'package:pigeon/pigeon.dart';
 class BackgroundWorkerSettings {
   final bool requiresCharging;
   final int minimumDelaySeconds;
+  final bool requiresUnmeteredNetwork;
 
-  const BackgroundWorkerSettings({required this.requiresCharging, required this.minimumDelaySeconds});
+  const BackgroundWorkerSettings({
+    required this.requiresCharging,
+    required this.minimumDelaySeconds,
+    required this.requiresUnmeteredNetwork,
+  });
 }
 
 @HostApi()

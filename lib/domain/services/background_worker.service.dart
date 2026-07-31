@@ -46,6 +46,7 @@ class BackgroundWorkerFgService {
       BackgroundWorkerSettings(
         minimumDelaySeconds: minimumDelaySeconds ?? backup.triggerDelay,
         requiresCharging: requireCharging ?? backup.requireCharging,
+        requiresUnmeteredNetwork: !backup.useCellularForPhotos && !backup.useCellularForVideos,
       ),
     );
   }

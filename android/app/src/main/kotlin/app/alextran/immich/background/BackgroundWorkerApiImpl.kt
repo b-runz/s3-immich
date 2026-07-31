@@ -7,6 +7,7 @@ import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
+import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
@@ -31,6 +32,13 @@ class BackgroundWorkerApiImpl(context: Context) : BackgroundWorkerFgHostApi {
     BackgroundWorkerPreferences(ctx).updateSettings(settings)
     enqueueMediaObserver(ctx)
     enqueuePeriodicWorker(ctx)
+    // Re-enqueue the background worker with updated constraints so a queued
+    // UNMETERED worker is immediately replaced when the user enables cellular.
+    // Skip if already running to avoid interrupting an active upload.
+    if (!isBackgroundWorkerRunning()) {
+      WorkManager.getInstance(ctx).cancelUniqueWork(BACKGROUND_WORKER_NAME)
+      enqueueBackgroundWorker(ctx)
+    }
   }
 
   override fun disable() {
@@ -51,6 +59,7 @@ class BackgroundWorkerApiImpl(context: Context) : BackgroundWorkerFgHostApi {
 
     fun enqueueMediaObserver(ctx: Context) {
       val settings = BackgroundWorkerPreferences(ctx).getSettings()
+      val networkType = if (settings.requiresUnmeteredNetwork) NetworkType.UNMETERED else NetworkType.CONNECTED
       val constraints = Constraints.Builder().apply {
         addContentUriTrigger(MediaStore.Images.Media.INTERNAL_CONTENT_URI, true)
         addContentUriTrigger(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, true)
@@ -59,6 +68,7 @@ class BackgroundWorkerApiImpl(context: Context) : BackgroundWorkerFgHostApi {
         setTriggerContentUpdateDelay(settings.minimumDelaySeconds, TimeUnit.SECONDS)
         setTriggerContentMaxDelay(settings.minimumDelaySeconds * 10, TimeUnit.SECONDS)
         setRequiresCharging(settings.requiresCharging)
+        setRequiredNetworkType(networkType)
       }.build()
 
       val work = OneTimeWorkRequestBuilder<MediaObserver>()
@@ -75,8 +85,10 @@ class BackgroundWorkerApiImpl(context: Context) : BackgroundWorkerFgHostApi {
 
     fun enqueuePeriodicWorker(ctx: Context) {
       val settings = BackgroundWorkerPreferences(ctx).getSettings()
+      val networkType = if (settings.requiresUnmeteredNetwork) NetworkType.UNMETERED else NetworkType.CONNECTED
       val constraints = Constraints.Builder().apply {
         setRequiresCharging(settings.requiresCharging)
+        setRequiredNetworkType(networkType)
       }.build()
 
       val work =
@@ -95,7 +107,12 @@ class BackgroundWorkerApiImpl(context: Context) : BackgroundWorkerFgHostApi {
     }
 
     fun enqueueBackgroundWorker(ctx: Context) {
-      val constraints = Constraints.Builder().setRequiresBatteryNotLow(true).build()
+      val settings = BackgroundWorkerPreferences(ctx).getSettings()
+      val networkType = if (settings.requiresUnmeteredNetwork) NetworkType.UNMETERED else NetworkType.CONNECTED
+      val constraints = Constraints.Builder()
+        .setRequiresBatteryNotLow(true)
+        .setRequiredNetworkType(networkType)
+        .build()
       val work = OneTimeWorkRequestBuilder<BackgroundWorker>()
         .setConstraints(constraints)
         .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 1, TimeUnit.MINUTES)

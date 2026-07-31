@@ -164,35 +164,40 @@ func deepHashBackgroundWorker(value: Any?, hasher: inout Hasher) {
 struct BackgroundWorkerSettings: Hashable {
   var requiresCharging: Bool
   var minimumDelaySeconds: Int64
+  var requiresUnmeteredNetwork: Bool
 
 
   // swift-format-ignore: AlwaysUseLowerCamelCase
   static func fromList(_ pigeonVar_list: [Any?]) -> BackgroundWorkerSettings? {
     let requiresCharging = pigeonVar_list[0] as! Bool
     let minimumDelaySeconds = pigeonVar_list[1] as! Int64
+    let requiresUnmeteredNetwork = pigeonVar_list[2] as! Bool
 
     return BackgroundWorkerSettings(
       requiresCharging: requiresCharging,
-      minimumDelaySeconds: minimumDelaySeconds
+      minimumDelaySeconds: minimumDelaySeconds,
+      requiresUnmeteredNetwork: requiresUnmeteredNetwork
     )
   }
   func toList() -> [Any?] {
     return [
       requiresCharging,
       minimumDelaySeconds,
+      requiresUnmeteredNetwork,
     ]
   }
   static func == (lhs: BackgroundWorkerSettings, rhs: BackgroundWorkerSettings) -> Bool {
     if Swift.type(of: lhs) != Swift.type(of: rhs) {
       return false
     }
-    return deepEqualsBackgroundWorker(lhs.requiresCharging, rhs.requiresCharging) && deepEqualsBackgroundWorker(lhs.minimumDelaySeconds, rhs.minimumDelaySeconds)
+    return deepEqualsBackgroundWorker(lhs.requiresCharging, rhs.requiresCharging) && deepEqualsBackgroundWorker(lhs.minimumDelaySeconds, rhs.minimumDelaySeconds) && deepEqualsBackgroundWorker(lhs.requiresUnmeteredNetwork, rhs.requiresUnmeteredNetwork)
   }
 
   func hash(into hasher: inout Hasher) {
     hasher.combine("BackgroundWorkerSettings")
     deepHashBackgroundWorker(value: requiresCharging, hasher: &hasher)
     deepHashBackgroundWorker(value: minimumDelaySeconds, hasher: &hasher)
+    deepHashBackgroundWorker(value: requiresUnmeteredNetwork, hasher: &hasher)
   }
 }
 

@@ -198,20 +198,23 @@ class FlutterError (
 /** Generated class from Pigeon that represents data sent in messages. */
 data class BackgroundWorkerSettings (
   val requiresCharging: Boolean,
-  val minimumDelaySeconds: Long
+  val minimumDelaySeconds: Long,
+  val requiresUnmeteredNetwork: Boolean
 )
  {
   companion object {
     fun fromList(pigeonVar_list: List<Any?>): BackgroundWorkerSettings {
       val requiresCharging = pigeonVar_list[0] as Boolean
       val minimumDelaySeconds = pigeonVar_list[1] as Long
-      return BackgroundWorkerSettings(requiresCharging, minimumDelaySeconds)
+      val requiresUnmeteredNetwork = pigeonVar_list[2] as Boolean
+      return BackgroundWorkerSettings(requiresCharging, minimumDelaySeconds, requiresUnmeteredNetwork)
     }
   }
   fun toList(): List<Any?> {
     return listOf(
       requiresCharging,
       minimumDelaySeconds,
+      requiresUnmeteredNetwork,
     )
   }
   override fun equals(other: Any?): Boolean {
@@ -222,13 +225,14 @@ data class BackgroundWorkerSettings (
       return true
     }
     val other = other as BackgroundWorkerSettings
-    return BackgroundWorkerPigeonUtils.deepEquals(this.requiresCharging, other.requiresCharging) && BackgroundWorkerPigeonUtils.deepEquals(this.minimumDelaySeconds, other.minimumDelaySeconds)
+    return BackgroundWorkerPigeonUtils.deepEquals(this.requiresCharging, other.requiresCharging) && BackgroundWorkerPigeonUtils.deepEquals(this.minimumDelaySeconds, other.minimumDelaySeconds) && BackgroundWorkerPigeonUtils.deepEquals(this.requiresUnmeteredNetwork, other.requiresUnmeteredNetwork)
   }
 
   override fun hashCode(): Int {
     var result = javaClass.hashCode()
     result = 31 * result + BackgroundWorkerPigeonUtils.deepHash(this.requiresCharging)
     result = 31 * result + BackgroundWorkerPigeonUtils.deepHash(this.minimumDelaySeconds)
+    result = 31 * result + BackgroundWorkerPigeonUtils.deepHash(this.requiresUnmeteredNetwork)
     return result
   }
 }

@@ -284,6 +284,7 @@ class ImmichAppState extends ConsumerState<ImmichApp> with WidgetsBindingObserve
     WidgetsBinding.instance.addPostFrameCallback((_) {
       // needs to be delayed so that EasyLocalization is working
       ref.read(backgroundWorkerFgServiceProvider).enable();
+      ref.read(backgroundWorkerFgServiceProvider).configure();
       if (Platform.isAndroid) {
         ref
             .read(backgroundWorkerFgServiceProvider)
