@@ -184,7 +184,7 @@ CREATE TABLE IF NOT EXISTS asset_face_entity (
   source_type TEXT NOT NULL DEFAULT 'ml_kit',
   is_visible INTEGER NOT NULL DEFAULT 1 CHECK (is_visible IN (0, 1)),
   deleted_at INTEGER,
-  face_embedding BLOB,
+  has_embedding INTEGER NOT NULL DEFAULT 0 CHECK (has_embedding IN (0, 1)),
   PRIMARY KEY (id)
 ) WITHOUT ROWID, STRICT;
 """
@@ -402,7 +402,7 @@ def apply_pragmas(conn: sqlite3.Connection) -> None:
     conn.execute("PRAGMA temp_store = MEMORY")
 
 
-def set_schema_version(conn: sqlite3.Connection, version: int = 28) -> None:
+def set_schema_version(conn: sqlite3.Connection, version: int = 29) -> None:
     conn.execute(f"PRAGMA user_version = {version}")
 
 
@@ -428,7 +428,7 @@ class DbBuilder:
         apply_pragmas(self._conn)
         if create:
             self._create_schema()
-            set_schema_version(self._conn, 28)
+            set_schema_version(self._conn, 29)
 
     def _create_schema(self):
         for stmt in _ALL_TABLES:
@@ -486,18 +486,16 @@ class DbBuilder:
               sidecar.description if sidecar else None,
               os.path.getsize(photo.local_path)))
 
-    def insert_face(self, face_id: str, asset_id: str, person_id: str,
-                    bbox, face_embedding: bytes | None = None) -> None:
+    def insert_face(self, face_id: str, asset_id: str, person_id: str, bbox) -> None:
         def sc(v): return round(v * 10000)
         self._conn.execute("""
             INSERT OR IGNORE INTO asset_face_entity
               (id, asset_id, person_id, image_width, image_height,
                bounding_box_x1, bounding_box_y1, bounding_box_x2, bounding_box_y2,
-               source_type, is_visible, face_embedding)
-            VALUES (?, ?, ?, 10000, 10000, ?, ?, ?, ?, 'ml_kit', 1, ?)
+               source_type, is_visible, has_embedding)
+            VALUES (?, ?, ?, 10000, 10000, ?, ?, ?, ?, 'ml_kit', 1, 0)
         """, (face_id, asset_id, person_id,
-              sc(bbox.left), sc(bbox.top), sc(bbox.right), sc(bbox.bottom),
-              face_embedding))
+              sc(bbox.left), sc(bbox.top), sc(bbox.right), sc(bbox.bottom)))
 
     def insert_person(self, person_id: str, owner_id: str,
                       face_asset_key: str | None) -> None:
