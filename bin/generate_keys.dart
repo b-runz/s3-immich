@@ -190,8 +190,27 @@ class Translations extends _BaseTranslations {
   _generateClassMembers(buffer, root, '  ');
   buffer.writeln('}');
   _generateNestedClasses(buffer, root);
+  _generateLocaleKeysClass(buffer, root);
 
   await output.writeAsString(buffer.toString());
+}
+
+// Backward-compat shim for call sites still using the pre-typed-keys
+// `LocaleKeys.foo.tr()` pattern (easy_localization's String.tr() extension)
+// instead of the newer `context.t.foo` API. Only covers root-level leaf
+// keys, since that's the only shape still referenced in the codebase.
+void _generateLocaleKeysClass(StringBuffer buffer, TranslationNode root) {
+  buffer.writeln();
+  buffer.writeln('class LocaleKeys {');
+  buffer.writeln('  LocaleKeys._();');
+  final sortedKeys = root.children.keys.toList()..sort();
+  for (final key in sortedKeys) {
+    final child = root.children[key]!;
+    if (!child.isLeaf) continue;
+    final dartName = _escapeName(key);
+    buffer.writeln("  static const $dartName = '$key';");
+  }
+  buffer.writeln('}');
 }
 
 TranslationNode _buildTranslationTree(String key, dynamic value) {
