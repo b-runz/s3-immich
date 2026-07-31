@@ -365,6 +365,57 @@ in favor of ephemeral mocked checks + real manual verification).
    process documented in `memory/project_gotchas.md` that
    `label_embedding_entity` is actually populating.
 
+## Open questions / follow-up (blocked on network access)
+
+Section 2's PC-side `label_embedder.py` as specced calls `embedContent` once
+per label, in a loop — for a full backfill of an existing takeout library's
+label vocabulary (up to ~2,000 distinct labels per the Section 1 sizing
+estimate), that's ~2,000 individual HTTP round-trips. Gemini's API has a
+batch endpoint that should replace this for the one-time backfill case:
+
+```
+POST https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-001:batchEmbedContents
+{"requests": [{"model": "models/gemini-embedding-001", "content": {"parts":[{"text": "..."}]}}, ...]}
+```
+
+(shape confirmed via Google's own cookbook example, retrieved via web search
+— see Sources below.) There's also reportedly a separate async Batch API for
+embeddings (submit-and-poll, typically at a cost discount vs. synchronous
+calls) that may be a better fit for a large one-time backfill than
+`batchEmbedContents`.
+
+**This machine can't verify the details** — `ai.google.dev` and
+`generativelanguage.googleapis.com` are both blocked by this device's
+Microsoft Defender for Endpoint policy (it's Azure AD/Intune-managed,
+tamper-protected, and the block persists across networks since it's
+enforced on the device/identity, not the wifi). Before implementing, verify
+from an unrestricted machine:
+
+1. Exact request/response shape and field names for `batchEmbedContents`
+   (the shape above is unconfirmed beyond a cookbook snippet).
+2. Max texts per `batchEmbedContents` call and any per-call token limit —
+   determines the chunking loop size for a 2,000-label backfill.
+3. Whether the async Batch API supports embeddings, what discount (if any)
+   it offers over synchronous calls, and its submit/poll mechanics.
+4. Current price per token for `gemini-embedding-001` and whether the free
+   tier quota fully covers this project's volume (one-time backfill of
+   ~2,000 short labels, plus on the order of 1 query/month thereafter) —
+   needed to decide if the cost/complexity of batching is even worth it
+   before optimizing.
+
+Once verified: update `label_embedder.py`'s `resolve()` (PC) to batch the
+backfill call(s) via whichever endpoint wins, chunked to the confirmed
+per-call limit. The mobile-side `LabelEmbedder.resolve()` can stay
+one-at-a-time — it only ever resolves the handful of new labels attached to
+whatever asset was just processed, not a full-library backfill, so batching
+there isn't worth the added complexity.
+
+Sources:
+- [Embeddings | Gemini API | Google AI for Developers](https://ai.google.dev/api/embeddings)
+- [Batch API | Gemini API | Google AI for Developers](https://ai.google.dev/api/batch-api)
+- [Gemini Batch API now supports Embeddings and OpenAI Compatibility - Google Developers Blog](https://developers.googleblog.com/gemini-batch-api-now-supports-embeddings-and-openai-compatibility/)
+- [cookbook/quickstarts/rest/Embeddings_REST.ipynb](https://github.com/google-gemini/cookbook/blob/main/quickstarts/rest/Embeddings_REST.ipynb)
+
 ## Out of scope
 
 - Which labeler produces label text (Cloud Vision vs. ML Kit vs. CLIP/RAM) —
