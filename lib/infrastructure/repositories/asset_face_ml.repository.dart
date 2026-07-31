@@ -35,10 +35,11 @@ List<Object?> _nearestNeighbourCompute(List<Object?> args) {
 class AssetFaceMlRepository {
   static const int _coordScale = 10000;
   final Drift _db;
+  final String? _vectorsDbPath;
 
-  AssetFaceMlRepository(this._db) {
+  AssetFaceMlRepository(this._db, {String? vectorsDbPath}) : _vectorsDbPath = vectorsDbPath {
     // ignore: discarded_futures
-    FaceMlSchema.ensureColumns(_db);
+    FaceMlSchema.ensureColumns(_db, vectorsDbPath: vectorsDbPath);
   }
 
   /// Resolves a local photo_manager ID to the S3 key in remote_asset_entity.
@@ -124,19 +125,26 @@ class AssetFaceMlRepository {
     required String personId,
     double threshold = 0.40,
   }) async {
-    final rows = await _db.customSelect(
-      'SELECT person_id, face_embedding FROM asset_face_entity WHERE face_embedding IS NOT NULL AND person_id IS NOT NULL',
-    ).get();
+    final rows = await _db.customSelect('''
+      SELECT f.person_id, v.embedding
+      FROM asset_face_entity f
+      JOIN vectors.face_vectors v ON v.face_id = f.id
+      WHERE f.person_id IS NOT NULL
+    ''').get();
 
     final personIds = rows.map((r) => r.data['person_id'] as String).toList();
-    final blobs = rows.map((r) => r.data['face_embedding'] as Uint8List).toList();
+    final blobs = rows.map((r) => r.data['embedding'] as Uint8List).toList();
     final result = await compute(_nearestNeighbourCompute, [personIds, blobs, embedding]);
     final matchedPersonId = result[0] as String?;
     final minDistance = result[1] as double;
 
     await _db.customStatement(
-      'UPDATE asset_face_entity SET face_embedding = ? WHERE id = ?',
-      [embedding.buffer.asUint8List(), faceId],
+      'INSERT OR REPLACE INTO vectors.face_vectors (face_id, embedding) VALUES (?, ?)',
+      [faceId, embedding.buffer.asUint8List()],
+    );
+    await _db.customStatement(
+      'UPDATE asset_face_entity SET has_embedding = 1 WHERE id = ?',
+      [faceId],
     );
 
     if (minDistance < threshold && matchedPersonId != null) {
@@ -174,5 +182,22 @@ class AssetFaceMlRepository {
       variables: [Variable.withString(assetId)],
     ).get();
     return rows.map((r) => r.data).toList();
+  }
+
+  /// Every embedded face detected in [assetId], for building that image's
+  /// `.faces/{assetId}.json.gz` sidecar.
+  Future<List<Map<String, dynamic>>> getEmbeddingsForSidecar(String assetId) async {
+    final rows = await _db.customSelect(
+      '''SELECT f.id AS face_id, v.embedding AS embedding
+         FROM asset_face_entity f
+         JOIN vectors.face_vectors v ON v.face_id = f.id
+         WHERE f.asset_id = ?''',
+      variables: [Variable.withString(assetId)],
+    ).get();
+    return rows.map((r) {
+      final blob = r.data['embedding'] as Uint8List;
+      final floats = Float32List.view(blob.buffer, blob.offsetInBytes, blob.lengthInBytes ~/ 4);
+      return {'faceId': r.data['face_id'] as String, 'embedding': floats.toList()};
+    }).toList();
   }
 }
