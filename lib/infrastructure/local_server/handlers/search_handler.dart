@@ -249,16 +249,26 @@ class SearchHandler {
   // silently blended into search results.
 
   static const _translateTimeout = Duration(seconds: 3);
-  static const _translationModel = 'gemini-flash-lite-latest';
+
+  // Hardcoded to the app's bilingual scope (English/Danish) rather than
+  // auto-detected: Cloud Translation's language auto-detect is unreliable on
+  // short, context-free single words (e.g. "kat" without a source hint comes
+  // back "at", "bil" comes back "was") since it has no sentence context to
+  // disambiguate. Forcing source=da fixes those, at the cost of occasionally
+  // mistranslating an already-English query as if it were Danish (e.g. "tent"
+  // -> "lit") — low-impact, since it rarely coincides with a real label and
+  // the primary substring match against the untranslated query already
+  // covers the English case regardless.
+  static const _translateSourceLanguage = 'da';
 
   // Cache translations so repeat/typo-corrected searches for the same term
-  // don't keep re-paying the Gemini call (mirrors _bboxCache).
+  // don't keep re-paying the Translation API call (mirrors _bboxCache).
   static const _translateCacheTtl = Duration(minutes: 10);
   static final _translateCache = <String, (String, DateTime)>{};
 
-  /// Translates [query] to English via Gemini, memoised for [_translateCacheTtl].
-  /// Returns the lowercased translation, or null (never throws) if it can't be
-  /// obtained or there's no configured API key.
+  /// Translates [query] to English via Cloud Translation API, memoised for
+  /// [_translateCacheTtl]. Returns the lowercased translation, or null (never
+  /// throws) if it can't be obtained or there's no configured API key.
   Future<String?> _translateQuery(String query) async {
     final cacheKey = query.toLowerCase();
     final cached = _translateCache[cacheKey];
@@ -269,30 +279,12 @@ class SearchHandler {
     final config = await GcvConfig.load();
     if (config == null) return null;
 
-    final prompt =
-        'You are translating a short photo-search query that is in English or Danish, to English. '
-        'The query names an everyday object, scene, animal, or place that might appear in a photo. '
-        'Reply with ONLY the English translation, lowercase, no punctuation, no explanation. '
-        'If it is already English, reply with it unchanged (lowercased). '
-        'Query: $query';
-
     final http.Response resp;
     try {
       resp = await _http.post(
-        Uri.parse(
-          'https://generativelanguage.googleapis.com/v1beta/models/$_translationModel:generateContent?key=${config.apiKey}',
-        ),
-        headers: {'content-type': 'application/json'},
-        body: jsonEncode({
-          'contents': [
-            {
-              'parts': [
-                {'text': prompt},
-              ],
-            },
-          ],
-          'generationConfig': {'temperature': 0},
-        }),
+        Uri.parse('https://translation.googleapis.com/language/translate/v2?key=${config.apiKey}'),
+        headers: {'content-type': 'application/x-www-form-urlencoded'},
+        body: {'q': query, 'source': _translateSourceLanguage, 'target': 'en'},
       );
     } catch (e, st) {
       // Never log `e` itself: see the note in _embedQuery about API keys.
@@ -305,7 +297,7 @@ class SearchHandler {
     }
 
     try {
-      final text = (jsonDecode(resp.body)['candidates'] as List)[0]['content']['parts'][0]['text'] as String;
+      final text = (jsonDecode(resp.body)['data']['translations'] as List)[0]['translatedText'] as String;
       final translated = text.trim().toLowerCase();
       _translateCache[cacheKey] = (translated, DateTime.now());
       return translated;
