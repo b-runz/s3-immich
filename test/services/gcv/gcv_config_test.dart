@@ -13,5 +13,18 @@ void main() {
       const config = GcvConfig(apiKey: 'some-key');
       expect(config.toJson(), {'apiKey': 'some-key'});
     });
+
+    test('equality and hashCode work', () {
+      const a = GcvConfig(apiKey: 'same-key');
+      const b = GcvConfig(apiKey: 'same-key');
+      expect(a, equals(b));
+      expect(a.hashCode, b.hashCode);
+    });
+
+    test('different keys are not equal', () {
+      const a = GcvConfig(apiKey: 'key-a');
+      const b = GcvConfig(apiKey: 'key-b');
+      expect(a, isNot(equals(b)));
+    });
   });
 }

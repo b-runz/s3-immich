@@ -330,6 +330,16 @@ CREATE TABLE IF NOT EXISTS asset_label_entity (
 );
 """
 
+_CREATE_LABEL_EMBEDDING_ENTITY = """
+CREATE TABLE IF NOT EXISTS label_embedding_entity (
+  label TEXT NOT NULL,
+  embedding BLOB NOT NULL,
+  model TEXT NOT NULL,
+  resolved_at INTEGER NOT NULL,
+  PRIMARY KEY (label)
+);
+"""
+
 _CREATE_ASSET_FTS = """
 CREATE VIRTUAL TABLE IF NOT EXISTS asset_fts USING fts5(
   asset_id UNINDEXED,
@@ -390,6 +400,7 @@ _ALL_TABLES = [
     _CREATE_ASSET_EDIT_ENTITY,
     _CREATE_SETTINGS_ENTITY,
     _CREATE_ASSET_LABEL_ENTITY,
+    _CREATE_LABEL_EMBEDDING_ENTITY,
     _CREATE_ASSET_FTS,
 ]
 
@@ -514,6 +525,15 @@ class DbBuilder:
             INSERT INTO asset_label_entity (asset_id, label, source, confidence)
             VALUES (?, ?, 'imageLabeler', ?)
         """, (asset_id, label, confidence))
+        # Best-effort, fully isolated: an import error (e.g. `requests` not
+        # installed because requirements.txt wasn't reinstalled) or any other
+        # failure must never escape insert_label, or migrate.py's per-asset
+        # handler would swallow the whole rest of that asset's label loop.
+        try:
+            import label_embedder
+            label_embedder.resolve(self._conn, [label])
+        except Exception:
+            pass
 
     def insert_album(self, album_id: str, name: str, owner_id: str) -> None:
         now_ms = int(datetime.now(tz=timezone.utc).timestamp() * 1000)

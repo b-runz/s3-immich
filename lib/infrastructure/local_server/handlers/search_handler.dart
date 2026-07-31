@@ -1,10 +1,13 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math';
+import 'dart:typed_data';
 import 'package:drift/drift.dart';
 import 'package:http/http.dart' as http;
 import 'package:logging/logging.dart';
 import 'package:openapi/api.dart';
 import 'package:immich_mobile/infrastructure/repositories/db.repository.dart';
+import 'package:immich_mobile/services/gcv/gcv_config.dart';
 import 'package:immich_mobile/utils/nominatim.dart';
 
 /// Handles /search/* routes entirely from local SQLite — no Immich server needed.
@@ -15,9 +18,16 @@ import 'package:immich_mobile/utils/nominatim.dart';
 /// (which writes asset_label_entity with photo_manager IDs) and the Immich
 /// background-sync (which writes local_asset_entity).
 class SearchHandler {
+  // local_api_client.dart builds a fresh SearchHandler for every /search/* call
+  // (i.e. every debounced keystroke), so the default client must be shared —
+  // otherwise each search allocates its own connection pool with no keep-alive
+  // reuse. Tests still inject via the `httpClient` parameter.
+  static final _sharedHttp = http.Client();
+
   final Drift _db;
+  final http.Client _http;
   final Logger _log = Logger('SearchHandler');
-  SearchHandler(this._db);
+  SearchHandler(this._db, {http.Client? httpClient}) : _http = httpClient ?? _sharedHttp;
 
   static const _ownerId = 'local-user';
   static const _epoch = '1970-01-01T00:00:00.000Z';
@@ -61,30 +71,65 @@ class SearchHandler {
     // are only searchable by filename; timestamp and location are handled by the
     // bbox path below.
 
-    final localIds = <String>{};   // local_asset_entity.id (filename match)
-    final remoteIds = <String>{};  // remote_asset_entity.id (S3 keys)
+    final localIds = <String>{}; // local_asset_entity.id (filename match)
+    final remoteIds = <String>{}; // remote_asset_entity.id (S3 keys)
+
+    // Start query translation concurrently with the DB text searches below —
+    // this is what makes label search bilingual (e.g. "tog" -> "train")
+    // without relying on fuzzy/non-deterministic embedding similarity.
+    final translateFuture = _translateQuery(query);
 
     // ML labels (PC-side) — asset_label_entity.asset_id is an S3 key.
     try {
-      final rows = await _db.customSelect(
-        '''SELECT DISTINCT ale.asset_id
+      final rows = await _db
+          .customSelect(
+            '''SELECT DISTINCT ale.asset_id
            FROM asset_label_entity ale
            JOIN remote_asset_entity r ON r.id = ale.asset_id
            WHERE (' ' || LOWER(ale.label) || ' ') LIKE ?
              AND r.deleted_at IS NULL''',
-        variables: [Variable.withString(wordQuery)],
-      ).get();
+            variables: [Variable.withString(wordQuery)],
+          )
+          .get();
       remoteIds.addAll(rows.map((r) => r.data['asset_id'] as String));
     } catch (e, st) {
       _log.warning('Label search failed', e, st);
     }
 
+    // Translated-term label match — same exact/substring query as above, just
+    // against the English translation of the query. Deterministic: either the
+    // translated term appears in a label or it doesn't, no similarity scoring.
+    try {
+      final translated = await translateFuture.timeout(_translateTimeout);
+      if (translated != null && translated.isNotEmpty && translated != query.toLowerCase()) {
+        final translatedWordQuery = '% $translated %';
+        final rows = await _db
+            .customSelect(
+              '''SELECT DISTINCT ale.asset_id
+             FROM asset_label_entity ale
+             JOIN remote_asset_entity r ON r.id = ale.asset_id
+             WHERE (' ' || LOWER(ale.label) || ' ') LIKE ?
+               AND r.deleted_at IS NULL''',
+              variables: [Variable.withString(translatedWordQuery)],
+            )
+            .get();
+        remoteIds.addAll(rows.map((r) => r.data['asset_id'] as String));
+      }
+    } on TimeoutException {
+      _log.info('Query translation for "$query" exceeded ${_translateTimeout.inSeconds}s, returning without it');
+    } catch (e, st) {
+      // Log the type, not `e` — see the note in _embedQuery about API keys.
+      _log.warning('Query translation failed: ${e.runtimeType}', null, st);
+    }
+
     // Remote filename.
     try {
-      final rows = await _db.customSelect(
-        'SELECT id FROM remote_asset_entity WHERE LOWER(name) LIKE ? AND deleted_at IS NULL',
-        variables: [Variable.withString(q)],
-      ).get();
+      final rows = await _db
+          .customSelect(
+            'SELECT id FROM remote_asset_entity WHERE LOWER(name) LIKE ? AND deleted_at IS NULL',
+            variables: [Variable.withString(q)],
+          )
+          .get();
       remoteIds.addAll(rows.map((r) => r.data['id'] as String));
     } catch (e, st) {
       _log.warning('Remote name search failed', e, st);
@@ -92,10 +137,12 @@ class SearchHandler {
 
     // Local filename — for assets not yet uploaded.
     try {
-      final rows = await _db.customSelect(
-        'SELECT id FROM local_asset_entity WHERE LOWER(name) LIKE ?',
-        variables: [Variable.withString(q)],
-      ).get();
+      final rows = await _db
+          .customSelect(
+            'SELECT id FROM local_asset_entity WHERE LOWER(name) LIKE ?',
+            variables: [Variable.withString(q)],
+          )
+          .get();
       localIds.addAll(rows.map((r) => r.data['id'] as String));
     } catch (e, st) {
       _log.warning('Local name search failed', e, st);
@@ -116,15 +163,12 @@ class SearchHandler {
     if (localIds.isNotEmpty) {
       try {
         final ph = localIds.map((_) => '?').join(',');
-        final rows = await _db.customSelect(
-          '''SELECT l.id AS local_id, r.id AS remote_id
+        final rows = await _db.customSelect('''SELECT l.id AS local_id, r.id AS remote_id
              FROM remote_asset_entity r
              JOIN local_asset_entity l ON l.checksum = r.checksum
              WHERE l.id IN ($ph)
                AND r.deleted_at IS NULL
-               AND l.checksum IS NOT NULL''',
-          variables: localIds.map(Variable.withString).toList(),
-        ).get();
+               AND l.checksum IS NOT NULL''', variables: localIds.map(Variable.withString).toList()).get();
         for (final row in rows) {
           final localId = row.data['local_id'] as String;
           final remoteId = row.data['remote_id'] as String;
@@ -138,10 +182,12 @@ class SearchHandler {
     if (allRemoteIds.isNotEmpty) {
       try {
         final ph = allRemoteIds.map((_) => '?').join(',');
-        final rows = await _db.customSelect(
-          'SELECT * FROM remote_asset_entity WHERE id IN ($ph) AND deleted_at IS NULL',
-          variables: allRemoteIds.map(Variable.withString).toList(),
-        ).get();
+        final rows = await _db
+            .customSelect(
+              'SELECT * FROM remote_asset_entity WHERE id IN ($ph) AND deleted_at IS NULL',
+              variables: allRemoteIds.map(Variable.withString).toList(),
+            )
+            .get();
         for (final r in rows) {
           final id = r.data['id'] as String;
           if (seenIds.add(id)) items.add(_remoteRowToJson(r, localId: remoteToLocalId[id]));
@@ -156,10 +202,12 @@ class SearchHandler {
     if (unresolvedLocalIds.isNotEmpty) {
       try {
         final ph = unresolvedLocalIds.map((_) => '?').join(',');
-        final rows = await _db.customSelect(
-          'SELECT * FROM local_asset_entity WHERE id IN ($ph)',
-          variables: unresolvedLocalIds.map(Variable.withString).toList(),
-        ).get();
+        final rows = await _db
+            .customSelect(
+              'SELECT * FROM local_asset_entity WHERE id IN ($ph)',
+              variables: unresolvedLocalIds.map(Variable.withString).toList(),
+            )
+            .get();
         for (final r in rows) {
           final id = r.data['id'] as String;
           if (seenIds.add(id)) items.add(_localRowToJson(r));
@@ -187,6 +235,201 @@ class SearchHandler {
     // a match ranked outside a fixed 100-item cutoff simply vanished).
     _log.info('Search "$query": remoteIds=${remoteIds.length} localIds=${localIds.length} items=${items.length}');
     return _assetResult(items, null);
+  }
+
+  // ── Bilingual label search ────────────────────────────────────────────────
+  //
+  // Translating the query to English and re-running the exact/substring label
+  // match (above, in `_search()`) is what makes search bilingual — it's
+  // deterministic, unlike embedding similarity, which we found ranks
+  // lexically-similar-but-unrelated words above the actual translation for
+  // some short/rare tokens (e.g. Danish "telt" ranking "elk" and "telephone"
+  // above "tent"). Embeddings are kept only for `semanticSuggestions` below,
+  // an opt-in "did you mean" list the user resolves by picking, never
+  // silently blended into search results.
+
+  static const _translateTimeout = Duration(seconds: 3);
+  static const _translationModel = 'gemini-flash-lite-latest';
+
+  // Cache translations so repeat/typo-corrected searches for the same term
+  // don't keep re-paying the Gemini call (mirrors _bboxCache).
+  static const _translateCacheTtl = Duration(minutes: 10);
+  static final _translateCache = <String, (String, DateTime)>{};
+
+  /// Translates [query] to English via Gemini, memoised for [_translateCacheTtl].
+  /// Returns the lowercased translation, or null (never throws) if it can't be
+  /// obtained or there's no configured API key.
+  Future<String?> _translateQuery(String query) async {
+    final cacheKey = query.toLowerCase();
+    final cached = _translateCache[cacheKey];
+    if (cached != null && DateTime.now().difference(cached.$2) < _translateCacheTtl) {
+      return cached.$1;
+    }
+
+    final config = await GcvConfig.load();
+    if (config == null) return null;
+
+    final prompt =
+        'You are translating a short photo-search query that is in English or Danish, to English. '
+        'The query names an everyday object, scene, animal, or place that might appear in a photo. '
+        'Reply with ONLY the English translation, lowercase, no punctuation, no explanation. '
+        'If it is already English, reply with it unchanged (lowercased). '
+        'Query: $query';
+
+    final http.Response resp;
+    try {
+      resp = await _http.post(
+        Uri.parse(
+          'https://generativelanguage.googleapis.com/v1beta/models/$_translationModel:generateContent?key=${config.apiKey}',
+        ),
+        headers: {'content-type': 'application/json'},
+        body: jsonEncode({
+          'contents': [
+            {
+              'parts': [
+                {'text': prompt},
+              ],
+            },
+          ],
+          'generationConfig': {'temperature': 0},
+        }),
+      );
+    } catch (e, st) {
+      // Never log `e` itself: see the note in _embedQuery about API keys.
+      _log.warning('Query translation request failed: ${e.runtimeType}', null, st);
+      return null;
+    }
+    if (resp.statusCode != 200) {
+      _log.warning('Query translation returned HTTP ${resp.statusCode}');
+      return null;
+    }
+
+    try {
+      final text = (jsonDecode(resp.body)['candidates'] as List)[0]['content']['parts'][0]['text'] as String;
+      final translated = text.trim().toLowerCase();
+      _translateCache[cacheKey] = (translated, DateTime.now());
+      return translated;
+    } catch (e, st) {
+      _log.warning('Query translation parse failed', e, st);
+      return null;
+    }
+  }
+
+  // ── Semantic suggestions ("did you mean") ─────────────────────────────────
+  //
+  // Embeds the user's typed query via the Gemini embedding API and cosine-
+  // matches it against the cached label_embedding_entity rows (populated
+  // PC-side, synced through the DB merge). Advisory only: returns candidate
+  // LABEL STRINGS, not assets — the caller shows them as suggestions and the
+  // user picks one, which then re-searches via the deterministic exact/
+  // translated-term path above. Never silently injected into search results.
+
+  static const _suggestionThreshold = 0.5;
+  static const _suggestionLimit = 5;
+
+  /// Only rows written by this exact model are comparable with the query vector
+  /// produced below — that's what the `model` column exists for.
+  static const _embeddingModel = 'gemini-embedding-001';
+
+  // Cache the query's embedding vector so repeat/typo-corrected searches for the
+  // same term don't keep re-paying the Gemini call (mirrors _bboxCache).
+  static const _queryEmbedCacheTtl = Duration(minutes: 10);
+  static final _queryEmbedCache = <String, (List<double>, DateTime)>{};
+
+  /// Top candidate labels (by cosine similarity) for [query], for use as
+  /// "did you mean" suggestions when the deterministic search above finds
+  /// little or nothing. Never throws; returns an empty list on any failure.
+  Future<List<String>> semanticSuggestions(String query) async {
+    try {
+      final config = await GcvConfig.load();
+      if (config == null) return [];
+
+      final queryVec = await _embedQuery(query, config.apiKey);
+      if (queryVec == null) return [];
+
+      final rows = await _db
+          .customSelect(
+            'SELECT label, embedding FROM label_embedding_entity WHERE model = ?',
+            variables: [Variable.withString(_embeddingModel)],
+          )
+          .get();
+      final scored = <(String, double)>[];
+      for (final r in rows) {
+        final bytes = r.data['embedding'] as Uint8List;
+        final vec = Float32List.view(bytes.buffer, bytes.offsetInBytes, bytes.length ~/ 4);
+        // Belt-and-braces against a row of a different dimensionality slipping
+        // past the model filter: skip the row rather than let _cosine index out
+        // of bounds, which would abort suggestions for this query.
+        if (vec.length != queryVec.length) continue;
+        scored.add((r.data['label'] as String, _cosine(queryVec, vec)));
+      }
+      scored.sort((a, b) => b.$2.compareTo(a.$2));
+      return scored.where((s) => s.$2 >= _suggestionThreshold).take(_suggestionLimit).map((s) => s.$1).toList();
+    } catch (e, st) {
+      _log.warning('Semantic suggestions failed: ${e.runtimeType}', null, st);
+      return [];
+    }
+  }
+
+  /// Embeds [query] via Gemini, memoised for [_queryEmbedCacheTtl].
+  /// Returns null (never throws) if the embedding can't be obtained.
+  Future<List<double>?> _embedQuery(String query, String apiKey) async {
+    final cacheKey = query.toLowerCase();
+    final cached = _queryEmbedCache[cacheKey];
+    if (cached != null && DateTime.now().difference(cached.$2) < _queryEmbedCacheTtl) {
+      return cached.$1;
+    }
+
+    final http.Response resp;
+    try {
+      resp = await _http.post(
+        Uri.parse('https://generativelanguage.googleapis.com/v1beta/models/$_embeddingModel:embedContent?key=$apiKey'),
+        headers: {'content-type': 'application/json'},
+        body: jsonEncode({
+          'content': {
+            'parts': [
+              {'text': query},
+            ],
+          },
+          'outputDimensionality': 768,
+        }),
+      );
+    } catch (e, st) {
+      // Never log `e` itself: http.ClientException.toString() embeds the request
+      // URI, which carries `?key=<apiKey>`, and LogService persists
+      // error.toString() into a Drift table that syncs to S3. The type and the
+      // stack trace are safe; the exception's string form is not.
+      _log.warning('Semantic query embed request failed: ${e.runtimeType}', null, st);
+      return null;
+    }
+    if (resp.statusCode != 200) {
+      _log.warning('Semantic query embed returned HTTP ${resp.statusCode}');
+      return null;
+    }
+
+    try {
+      final values = (jsonDecode(resp.body)['embedding']['values'] as List)
+          .cast<num>()
+          .map((v) => v.toDouble())
+          .toList();
+      _queryEmbedCache[cacheKey] = (values, DateTime.now());
+      return values;
+    } catch (e, st) {
+      // Parse failures carry no URL, so the exception itself is safe to log.
+      _log.warning('Semantic query embed parse failed', e, st);
+      return null;
+    }
+  }
+
+  double _cosine(List<double> a, List<double> b) {
+    double dot = 0, na = 0, nb = 0;
+    for (var i = 0; i < a.length; i++) {
+      dot += a[i] * b[i];
+      na += a[i] * a[i];
+      nb += b[i] * b[i];
+    }
+    if (na == 0 || nb == 0) return 0;
+    return dot / (sqrt(na) * sqrt(nb));
   }
 
   // ── Place / bounding-box search ───────────────────────────────────────────
@@ -218,20 +461,22 @@ class SearchHandler {
 
       // Remote assets that have EXIF GPS within the bounding box.
       try {
-        final rows = await _db.customSelect(
-          '''SELECT r.* FROM remote_asset_entity r
+        final rows = await _db
+            .customSelect(
+              '''SELECT r.* FROM remote_asset_entity r
              JOIN remote_exif_entity e ON e.asset_id = r.id
              WHERE e.latitude BETWEEN ? AND ?
                AND e.longitude BETWEEN ? AND ?
                AND r.deleted_at IS NULL
              LIMIT 100''',
-          variables: [
-            Variable.withReal(southLat),
-            Variable.withReal(northLat),
-            Variable.withReal(westLon),
-            Variable.withReal(eastLon),
-          ],
-        ).get();
+              variables: [
+                Variable.withReal(southLat),
+                Variable.withReal(northLat),
+                Variable.withReal(westLon),
+                Variable.withReal(eastLon),
+              ],
+            )
+            .get();
         for (final r in rows) {
           items.add(_remoteRowToJson(r));
         }
@@ -241,17 +486,19 @@ class SearchHandler {
 
       // Local assets that have GPS within the bounding box.
       try {
-        final rows = await _db.customSelect(
-          '''SELECT * FROM local_asset_entity
+        final rows = await _db
+            .customSelect(
+              '''SELECT * FROM local_asset_entity
              WHERE latitude BETWEEN ? AND ?
                AND longitude BETWEEN ? AND ?''',
-          variables: [
-            Variable.withReal(southLat),
-            Variable.withReal(northLat),
-            Variable.withReal(westLon),
-            Variable.withReal(eastLon),
-          ],
-        ).get();
+              variables: [
+                Variable.withReal(southLat),
+                Variable.withReal(northLat),
+                Variable.withReal(westLon),
+                Variable.withReal(eastLon),
+              ],
+            )
+            .get();
         for (final r in rows) {
           items.add(_localRowToJson(r));
         }
@@ -379,9 +626,6 @@ class SearchHandler {
 
   http.Response _emptyResult() => _assetResult([], null);
 
-  http.Response _json(Object data) => http.Response(
-    jsonEncode(data),
-    200,
-    headers: {'content-type': 'application/json'},
-  );
+  http.Response _json(Object data) =>
+      http.Response(jsonEncode(data), 200, headers: {'content-type': 'application/json'});
 }

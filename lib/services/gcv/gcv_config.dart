@@ -13,6 +13,12 @@ class GcvConfig {
   factory GcvConfig.fromJson(Map<String, dynamic> json) =>
       GcvConfig(apiKey: json['apiKey'] as String);
 
+  @override
+  bool operator ==(Object other) => other is GcvConfig && other.apiKey == apiKey;
+
+  @override
+  int get hashCode => apiKey.hashCode;
+
   static const _storageKey = 'gcv_config_v1';
 
   // Same rationale as S3Config: encryptedSharedPreferences avoids per-entry

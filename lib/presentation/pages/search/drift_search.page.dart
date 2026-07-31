@@ -15,11 +15,13 @@ import 'package:immich_mobile/domain/services/timeline.service.dart';
 import 'package:immich_mobile/extensions/build_context_extensions.dart';
 import 'package:immich_mobile/extensions/translate_extensions.dart';
 import 'package:immich_mobile/generated/translations.g.dart';
+import 'package:immich_mobile/infrastructure/local_server/handlers/search_handler.dart';
 import 'package:immich_mobile/models/search/search_filter.model.dart';
 import 'package:immich_mobile/presentation/pages/search/paginated_search.provider.dart';
 import 'package:immich_mobile/presentation/widgets/bottom_sheet/general_bottom_sheet.widget.dart';
 import 'package:immich_mobile/presentation/widgets/search/quick_date_picker.dart';
 import 'package:immich_mobile/presentation/widgets/timeline/timeline.widget.dart';
+import 'package:immich_mobile/providers/infrastructure/db.provider.dart';
 import 'package:immich_mobile/providers/infrastructure/timeline.provider.dart';
 import 'package:immich_mobile/providers/infrastructure/user_metadata.provider.dart';
 import 'package:immich_mobile/providers/search/search_input_focus.provider.dart';
@@ -695,7 +697,14 @@ class DriftSearchPage extends HookConsumerWidget {
           if (filter.value.isEmpty)
             const _SearchSuggestions()
           else
-            _SearchResultGrid(onScrollEnd: loadMoreSearchResults),
+            _SearchResultGrid(
+              onScrollEnd: loadMoreSearchResults,
+              query: textSearchController.text.trim(),
+              onSuggestionTap: (label) {
+                textSearchController.text = label;
+                handleTextSubmitted(label);
+              },
+            ),
         ],
       ),
     );
@@ -704,8 +713,10 @@ class DriftSearchPage extends HookConsumerWidget {
 
 class _SearchResultGrid extends ConsumerWidget {
   final VoidCallback onScrollEnd;
+  final String query;
+  final ValueChanged<String> onSuggestionTap;
 
-  const _SearchResultGrid({required this.onScrollEnd});
+  const _SearchResultGrid({required this.onScrollEnd, required this.query, required this.onSuggestionTap});
 
   bool _onScrollUpdateNotification(ScrollNotification notification) {
     final metrics = notification.metrics;
@@ -762,7 +773,7 @@ class _SearchResultGrid extends ConsumerWidget {
     final isLoading = ref.watch(paginatedSearchProvider.select((s) => s.isLoading));
 
     if (!hasAssets && !isLoading) {
-      return const _SearchNoResults();
+      return _SearchNoResults(query: query, onSuggestionTap: onSuggestionTap);
     }
 
     return NotificationListener<ScrollUpdateNotification>(
@@ -797,11 +808,26 @@ class _SearchResultGrid extends ConsumerWidget {
   }
 }
 
-class _SearchNoResults extends StatelessWidget {
-  const _SearchNoResults();
+// Advisory-only "did you mean" candidates for a query that returned no exact/
+// translated-term matches. Resolves via embedding similarity (see
+// SearchHandler.semanticSuggestions) but never feeds results directly — the
+// user picks a suggestion, which re-searches via the deterministic path.
+final _noResultsSuggestionsProvider = FutureProvider.autoDispose.family<List<String>, String>((ref, query) async {
+  if (query.trim().isEmpty) return [];
+  final db = ref.watch(driftProvider);
+  return SearchHandler(db).semanticSuggestions(query);
+});
+
+class _SearchNoResults extends ConsumerWidget {
+  final String query;
+  final ValueChanged<String> onSuggestionTap;
+
+  const _SearchNoResults({required this.query, required this.onSuggestionTap});
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final suggestions = ref.watch(_noResultsSuggestionsProvider(query)).valueOrNull ?? const [];
+
     return SliverFillRemaining(
       hasScrollBody: false,
       child: Container(
@@ -817,6 +843,23 @@ class _SearchNoResults extends StatelessWidget {
               textAlign: TextAlign.center,
               style: context.textTheme.bodyLarge?.copyWith(color: context.colorScheme.onSurfaceVariant),
             ),
+            if (suggestions.isNotEmpty) ...[
+              const SizedBox(height: 24),
+              Text(
+                'search_did_you_mean'.t(context: context),
+                style: context.textTheme.bodyMedium?.copyWith(color: context.colorScheme.onSurfaceVariant),
+              ),
+              const SizedBox(height: 12),
+              Wrap(
+                alignment: WrapAlignment.center,
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final label in suggestions)
+                    ActionChip(label: Text(label), onPressed: () => onSuggestionTap(label)),
+                ],
+              ),
+            ],
           ],
         ),
       ),
