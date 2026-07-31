@@ -525,8 +525,15 @@ class DbBuilder:
             INSERT INTO asset_label_entity (asset_id, label, source, confidence)
             VALUES (?, ?, 'imageLabeler', ?)
         """, (asset_id, label, confidence))
-        import label_embedder
-        label_embedder.resolve(self._conn, [label])
+        # Best-effort, fully isolated: an import error (e.g. `requests` not
+        # installed because requirements.txt wasn't reinstalled) or any other
+        # failure must never escape insert_label, or migrate.py's per-asset
+        # handler would swallow the whole rest of that asset's label loop.
+        try:
+            import label_embedder
+            label_embedder.resolve(self._conn, [label])
+        except Exception:
+            pass
 
     def insert_album(self, album_id: str, name: str, owner_id: str) -> None:
         now_ms = int(datetime.now(tz=timezone.utc).timestamp() * 1000)
