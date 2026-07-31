@@ -279,15 +279,19 @@ class Drift extends $Drift {
           from26To27: (m, v27) async {
             await customStatement('ALTER TABLE metadata RENAME TO settings');
           },
+          from27To28: (m, v28) async {
+            await m.addColumn(v28.remoteAssetEntity, v28.remoteAssetEntity.sourceDeviceId);
+            // remote_album_entity.created_at/updated_at lost their SQL-level
+            // `DEFAULT CURRENT_TIMESTAMP` when the column type moved from a
+            // native DateTimeColumn to a TextColumn+EpochOrIsoConverter (see
+            // "db: album entity epoch/ISO datetime converter for S3 importer
+            // compat"), but no migration step was added at the time. Rebuild
+            // the table so databases upgrading from an older version end up
+            // with the same shape as a fresh install.
+            await m.alterTable(TableMigration(v28.remoteAlbumEntity));
+          },
         ),
       );
-
-      // v27 -> v28: add sourceDeviceId column (handled outside migrationSteps since schema v28 is not generated)
-      if (from < 28 && to >= 28) {
-        await customStatement(
-          'ALTER TABLE remote_asset_entity ADD COLUMN source_device_id TEXT',
-        );
-      }
 
       if (kDebugMode) {
         // Fail if the migration broke foreign keys

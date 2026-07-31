@@ -8,14 +8,24 @@ String getOriginalUrlForRemoteId(final String id, {bool edited = true}) {
   return id;
 }
 
-// Returns the S3 object key for the asset's thumbnail.
+// Returns the S3 object key for the requested asset media size.
 // RemoteImageRequest presigns this key before fetching.
+//
+// This fork only ever uploads two derivatives: the original and a small
+// `.thumbs/` thumbnail — there is no separate "preview"/"fullsize" file.
+// Any size other than `thumbnail` must therefore resolve to the original,
+// or callers requesting a higher-quality "preview" than the thumbnail
+// (e.g. the asset viewer's progressive load) would silently get the same
+// tiny thumbnail back and never see the full-resolution image.
 String getThumbnailUrlForRemoteId(
   final String id, {
   AssetMediaSize type = AssetMediaSize.thumbnail,
   bool edited = true,
   String? thumbhash,
 }) {
+  if (type != AssetMediaSize.thumbnail) {
+    return getOriginalUrlForRemoteId(id, edited: edited);
+  }
   return '.thumbs/$id';
 }
 

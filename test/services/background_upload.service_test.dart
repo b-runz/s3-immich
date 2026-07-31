@@ -12,6 +12,8 @@ import 'package:immich_mobile/infrastructure/repositories/db.repository.dart';
 import 'package:immich_mobile/infrastructure/repositories/settings.repository.dart';
 import 'package:immich_mobile/infrastructure/repositories/store.repository.dart';
 import 'package:immich_mobile/services/background_upload.service.dart';
+import 'package:immich_mobile/services/s3/s3_config.dart';
+import 'package:immich_mobile/services/s3/s3_service.dart';
 import 'package:mocktail/mocktail.dart';
 
 import '../fixtures/asset.stub.dart';

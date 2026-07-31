@@ -57,7 +57,7 @@ def cluster_faces(db_path: str, threshold: float = 0.40) -> None:
 
     X = np.stack(embeddings)  # shape [N, 512]
 
-    print(f"cluster_faces: clustering {len(face_ids)} faces (eps={threshold})…")
+    print(f"cluster_faces: clustering {len(face_ids)} faces (eps={threshold})...")
 
     # ── 2. DBSCAN with cosine metric ───────────────────────────────────────
     labels = DBSCAN(

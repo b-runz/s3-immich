@@ -10,7 +10,7 @@ import 'package:logging/logging.dart';
 import 'package:immich_mobile/infrastructure/ml/document_classifier.dart';
 import 'package:immich_mobile/infrastructure/ml/face_detector.dart';
 import 'package:immich_mobile/infrastructure/ml/face_embedder.dart';
-import 'package:immich_mobile/infrastructure/ml/image_labeler.dart';
+import 'package:immich_mobile/infrastructure/ml/gcv_image_labeler.dart';
 import 'package:immich_mobile/infrastructure/ml/label_embedder.dart';
 import 'package:immich_mobile/infrastructure/ml/ocr_ml_schema.dart';
 import 'package:immich_mobile/infrastructure/ml/text_recognizer.dart';
@@ -40,7 +40,7 @@ class MlWorkerService {
   final OnDeviceFaceEmbedder _embedder;
   final AssetFaceMlRepository _faceRepo;
   final OnDeviceTextRecognizer _textRecognizer;
-  final OnDeviceImageLabeler _imageLabeler;
+  final GcvImageLabeler _imageLabeler;
   final AssetLabelRepository _labelRepo;
   final LabelEmbedder _labelEmbedder;
   final Drift _db;

@@ -2,7 +2,7 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:http/http.dart' as http;
 import 'package:immich_mobile/infrastructure/ml/face_detector.dart';
 import 'package:immich_mobile/infrastructure/ml/face_embedder.dart';
-import 'package:immich_mobile/infrastructure/ml/image_labeler.dart';
+import 'package:immich_mobile/infrastructure/ml/gcv_image_labeler.dart';
 import 'package:immich_mobile/infrastructure/ml/label_embedder.dart';
 import 'package:immich_mobile/infrastructure/ml/ml_worker.service.dart';
 import 'package:immich_mobile/infrastructure/ml/ocr_ml_schema.dart';
@@ -28,7 +28,7 @@ final mlWorkerServiceProvider = Provider<MlWorkerService>((ref) {
     embedder,
     faceRepo,
     OnDeviceTextRecognizer(),
-    OnDeviceImageLabeler(),
+    GcvImageLabeler(),
     labelRepo,
     labelEmbedder,
     db,

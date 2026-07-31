@@ -54,6 +54,22 @@ class AssetLabelRepository {
     await LabelMlSchema.writeLabels(_db, assetId, labelText);
   }
 
+  /// Assets with `labels_processed = 0` that have a checksum. `DbSyncService
+  /// ._mergeRemoteDb` already flips `labels_processed` to 1 on pull for any
+  /// local asset an offline bulk-tagging tool has covered (matched by
+  /// checksum), so this flag is the single source of truth for "needs
+  /// labeling" — same convention as `face_processed`. The checksum
+  /// requirement scopes this to backup-selected content: `HashService`
+  /// only computes a checksum for assets in backup-selected albums, so an
+  /// asset with none was never selected for backup and is out of scope for
+  /// labeling (and everything else this app does) entirely.
+  Future<List<String>> getUnlabeledAssetIds() async {
+    final rows = await _db.customSelect(
+      'SELECT id FROM local_asset_entity WHERE labels_processed = 0 AND checksum IS NOT NULL',
+    ).get();
+    return rows.map((r) => r.data['id'] as String).toList();
+  }
+
   Future<bool> isLabelsProcessed(String assetId) async {
     final rows = await _db.customSelect(
       'SELECT labels_processed FROM local_asset_entity WHERE id = ?',

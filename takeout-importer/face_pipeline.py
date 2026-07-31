@@ -68,7 +68,7 @@ _MODEL_PATH = os.path.join(os.path.dirname(__file__), "blaze_face_short_range.tf
 def _ensure_model():
     if not os.path.exists(_MODEL_PATH):
         import urllib.request
-        print(f"Downloading MediaPipe face model → {_MODEL_PATH}")
+        print(f"Downloading MediaPipe face model -> {_MODEL_PATH}")
         urllib.request.urlretrieve(_MODEL_URL, _MODEL_PATH)
 
 

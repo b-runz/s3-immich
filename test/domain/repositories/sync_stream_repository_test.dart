@@ -195,7 +195,13 @@ void main() {
       const remoteAlbumId = 'remote-1';
 
       await db.remoteAlbumEntity.insertOne(
-        RemoteAlbumEntityCompanion.insert(id: remoteAlbumId, name: 'Movies', order: AlbumAssetOrder.desc),
+        RemoteAlbumEntityCompanion.insert(
+          id: remoteAlbumId,
+          name: 'Movies',
+          createdAt: DateTime(2024, 1, 1),
+          updatedAt: DateTime(2024, 1, 1),
+          order: AlbumAssetOrder.desc,
+        ),
       );
       await db.localAlbumEntity.insertOne(
         LocalAlbumEntityCompanion.insert(

@@ -21,12 +21,16 @@ class GcvConfig {
 
   static const _storageKey = 'gcv_config_v1';
 
+  // Same rationale as S3Config: encryptedSharedPreferences avoids per-entry
+  // Keystore keys some Android OEMs silently invalidate after long
+  // inactivity or a lock-screen change.
   static const _storage = FlutterSecureStorage(
     aOptions: AndroidOptions(encryptedSharedPreferences: true),
     iOptions: IOSOptions(accessibility: KeychainAccessibility.first_unlock_this_device),
   );
 
   static Future<GcvConfig?> load() async {
+    // 1. Primary: durable secure storage.
     try {
       final raw = await _storage.read(key: _storageKey);
       if (raw != null) {
@@ -34,13 +38,12 @@ class GcvConfig {
       }
     } catch (_) {}
 
+    // 2. Secondary: Drift DB copy (survives Keystore wipes; written on every save()).
     try {
       final json = StoreService.I.tryGet(StoreKey.gcvApiKeyJson);
       if (json != null) {
         final config = GcvConfig.fromJson(jsonDecode(json) as Map<String, dynamic>);
-        try {
-          await _storage.write(key: _storageKey, value: json);
-        } catch (_) {}
+        try { await _storage.write(key: _storageKey, value: json); } catch (_) {}
         return config;
       }
     } catch (_) {}
@@ -59,11 +62,7 @@ class GcvConfig {
   }
 
   static Future<void> clear() async {
-    try {
-      await _storage.delete(key: _storageKey);
-    } catch (_) {}
-    try {
-      await StoreService.I.delete(StoreKey.gcvApiKeyJson);
-    } catch (_) {}
+    try { await _storage.delete(key: _storageKey); } catch (_) {}
+    try { await StoreService.I.delete(StoreKey.gcvApiKeyJson); } catch (_) {}
   }
 }
