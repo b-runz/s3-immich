@@ -32,11 +32,10 @@ def resolve(conn, labels: list[str]) -> None:
             )
             resp.raise_for_status()
             values = resp.json()["embedding"]["values"]
+            blob = struct.pack(f"<{len(values)}f", *values)
+            conn.execute(
+                "INSERT OR IGNORE INTO label_embedding_entity (label, embedding, model, resolved_at) VALUES (?, ?, ?, ?)",
+                (label, blob, "gemini-embedding-001", int(time.time() * 1000)),
+            )
         except Exception:
             continue
-
-        blob = struct.pack(f"<{len(values)}f", *values)
-        conn.execute(
-            "INSERT OR IGNORE INTO label_embedding_entity (label, embedding, model, resolved_at) VALUES (?, ?, ?, ?)",
-            (label, blob, "gemini-embedding-001", int(time.time() * 1000)),
-        )
