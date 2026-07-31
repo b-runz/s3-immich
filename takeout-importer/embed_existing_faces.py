@@ -9,9 +9,15 @@ python embed_existing_faces.py \\
     [--model PATH] \\
     [--threshold 0.40]
 
-The script reads every asset_face_entity row where face_embedding IS NULL,
-loads the face thumbnail from {thumbs_root}/.thumbs/{face_asset_id},
-embeds it with MobileFaceNet, stores the raw float32 bytes back into the DB,
+The script reads every asset_face_entity row where has_embedding = 0,
+loads the face thumbnail from {thumbs_root}/.thumbs/{face_asset_id}, embeds
+it with MobileFaceNet, and stores the raw float32 vector in the local,
+never-uploaded vector store (face_vectors.db) instead of the synced DB —
+flipping the row's has_embedding flag to 1. A gzip'd JSON sidecar
+(.faces/{asset_id}.json.gz) is written under --thumbs-root for every touched
+asset so other devices can rehydrate the vectors. Any face_embedding BLOB
+data left over from a prior run of this same script (before this
+sidecar-vector change) is migrated into the vector store first. The script
 then runs cluster_faces() at the end.
 """
 
@@ -40,6 +46,18 @@ def _parse_args() -> argparse.Namespace:
     p.add_argument("--threshold", type=float, default=0.40, metavar="FLOAT",
                    help="DBSCAN cosine-distance eps for clustering (default: 0.40).")
     return p.parse_args()
+
+
+def _write_sidecars(conn: sqlite3.Connection, thumbs_root: str, touched_assets: set) -> None:
+    """Write a gzip'd JSON sidecar under thumbs_root for every touched asset."""
+    if not touched_assets:
+        return
+    print(f"embed_existing_faces: writing {len(touched_assets)} face sidecar files...")
+    sink = LocalWriter(thumbs_root)
+    for asset_id in touched_assets:
+        gz = build_sidecar_json(conn, asset_id)
+        if gz is not None:
+            sink.put(f".faces/{asset_id}.json.gz", gz, "application/json")
 
 
 def main() -> None:
@@ -74,21 +92,25 @@ def main() -> None:
         print("embed_existing_faces: added has_embedding column to asset_face_entity.")
     attach_vector_store(conn, default_vectors_path(args.db))
 
+    touched_assets: set[str] = set()
+
     # One-time migration: this DB may already have face_embedding data from a
     # prior run of this same script, before the sidecar-vector change. Move it
     # into the local vector store, flip the flag, then drop the dead column.
     if "face_embedding" in cols:
         legacy_rows = conn.execute(
-            "SELECT id, face_embedding FROM asset_face_entity WHERE face_embedding IS NOT NULL"
+            "SELECT id, asset_id, face_embedding FROM asset_face_entity WHERE face_embedding IS NOT NULL"
         ).fetchall()
         for legacy_row in legacy_rows:
             store_embedding(conn, legacy_row["id"], legacy_row["face_embedding"])
+            touched_assets.add(legacy_row["asset_id"])
         conn.execute("UPDATE asset_face_entity SET face_embedding = NULL")
         try:
             conn.execute("ALTER TABLE asset_face_entity DROP COLUMN face_embedding")
         except sqlite3.OperationalError:
             pass  # bundled sqlite3 predates DROP COLUMN — leaving it NULL is safe.
         conn.commit()
+        conn.execute("VACUUM")  # reclaim the freed BLOB page space (must run outside a transaction).
         print(f"embed_existing_faces: migrated {len(legacy_rows)} legacy embeddings "
               "to the local vector store.")
 
@@ -109,6 +131,7 @@ def main() -> None:
     total = len(rows)
     if total == 0:
         print("embed_existing_faces: no un-embedded faces found.")
+        _write_sidecars(conn, args.thumbs_root, touched_assets)
         conn.close()
         cluster_faces(args.db, threshold=args.threshold)
         return
@@ -118,8 +141,6 @@ def main() -> None:
     embedder = MobileFaceNetEmbedder(args.model)
     processed = 0
     skipped = 0
-
-    touched_assets: set[str] = set()
 
     for row in rows:
         face_id       = row["face_id"]
@@ -151,13 +172,7 @@ def main() -> None:
 
     conn.commit()
 
-    if touched_assets:
-        print(f"embed_existing_faces: writing {len(touched_assets)} face sidecar files...")
-        sink = LocalWriter(args.thumbs_root)
-        for asset_id in touched_assets:
-            gz = build_sidecar_json(conn, asset_id)
-            if gz is not None:
-                sink.put(f".faces/{asset_id}.json.gz", gz, "application/json")
+    _write_sidecars(conn, args.thumbs_root, touched_assets)
 
     conn.close()
     embedder.close()
