@@ -1,8 +1,10 @@
 import gzip
 import json
 import os
+import shutil
 import sqlite3
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -92,6 +94,48 @@ class FaceSidecarTest(unittest.TestCase):
                 {"faceId": "face-2", "embedding": [0.0, 1.0]},
             ],
         )
+
+    def test_attach_vector_store_with_single_quote_in_path(self):
+        # Regression test: attach_vector_store must handle paths with single quotes
+        # (e.g., /data/o'brien/face_vectors.db) using parameter binding, not f-string.
+        temp_base = tempfile.mkdtemp()
+        try:
+            # Create a directory with a single quote in the name
+            temp_dir = os.path.join(temp_base, "o'brien_data")
+            os.makedirs(temp_dir, exist_ok=True)
+            vectors_db_path = os.path.join(temp_dir, "face_vectors.db")
+
+            # Create a fresh connection and attach the vectors DB with quoted path
+            conn = sqlite3.connect(":memory:")
+            conn.row_factory = sqlite3.Row
+            conn.execute(
+                """
+                CREATE TABLE asset_face_entity (
+                  id TEXT PRIMARY KEY,
+                  asset_id TEXT NOT NULL,
+                  has_embedding INTEGER NOT NULL DEFAULT 0
+                )
+                """
+            )
+
+            # This should succeed without syntax error
+            attach_vector_store(conn, vectors_db_path)
+
+            # Verify the table was created and is usable
+            conn.execute(
+                "INSERT INTO asset_face_entity (id, asset_id) VALUES ('face-1', 'asset-1')"
+            )
+            store_embedding(conn, "face-1", _f32_bytes([1.0, 2.0]))
+
+            # Verify we can read back the embedding
+            stored = conn.execute(
+                "SELECT embedding FROM vectors.face_vectors WHERE face_id = 'face-1'"
+            ).fetchone()
+            self.assertEqual(stored["embedding"], _f32_bytes([1.0, 2.0]))
+
+            conn.close()
+        finally:
+            shutil.rmtree(temp_base, ignore_errors=True)
 
 
 if __name__ == "__main__":

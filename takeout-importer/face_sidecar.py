@@ -30,7 +30,7 @@ def attach_vector_store(conn: sqlite3.Connection, vectors_path: str) -> None:
     """Idempotent: ATTACH the local vector store and ensure its table exists."""
     attached = {row[1] for row in conn.execute("PRAGMA database_list").fetchall()}
     if "vectors" not in attached:
-        conn.execute(f"ATTACH DATABASE '{vectors_path}' AS vectors")
+        conn.execute("ATTACH DATABASE ? AS vectors", (vectors_path,))
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS vectors.face_vectors (
