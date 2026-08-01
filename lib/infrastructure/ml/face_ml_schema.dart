@@ -1,7 +1,6 @@
 import 'package:drift/drift.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
-import 'package:immich_mobile/infrastructure/repositories/db.repository.dart';
 
 class FaceMlSchema {
   FaceMlSchema._();
@@ -10,7 +9,7 @@ class FaceMlSchema {
   /// to local_asset_entity if they don't exist yet, attaches the local-only
   /// face-vectors store, and — if this device still has data in the old
   /// face_embedding BLOB column — migrates it into the vector store.
-  static Future<void> ensureColumns(Drift db, {String? vectorsDbPath}) async {
+  static Future<void> ensureColumns(DatabaseConnectionUser db, {String? vectorsDbPath}) async {
     final faceCols = await db.customSelect('PRAGMA table_info(asset_face_entity)').get();
     final faceColNames = faceCols.map((r) => r.data['name'] as String).toSet();
     if (!faceColNames.contains('has_embedding')) {
@@ -57,7 +56,7 @@ class FaceMlSchema {
   /// One-time migration for devices upgrading from the pre-sidecar schema:
   /// moves face_embedding BLOB data into the vector store, sets the flag,
   /// then nulls (and best-effort drops) the now-unused column.
-  static Future<void> _migrateFaceEmbeddingColumn(Drift db) async {
+  static Future<void> _migrateFaceEmbeddingColumn(DatabaseConnectionUser db) async {
     final rows = await db.customSelect(
       'SELECT id, face_embedding FROM asset_face_entity WHERE face_embedding IS NOT NULL',
     ).get();

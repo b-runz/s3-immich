@@ -104,6 +104,13 @@ class DbSyncService {
     final db = _db;
     if (db == null) return;
 
+    // Self-healing: the local `has_embedding` column (and the local
+    // `vectors` attachment used below) may not exist yet if this merge runs
+    // before AssetFaceMlRepository has been constructed (e.g. main.dart's
+    // startup pull() fires before runApp()). ensureColumns is idempotent, so
+    // it's safe to call unconditionally on every merge.
+    await FaceMlSchema.ensureColumns(db);
+
     // FK enforcement would cascade-delete asset_face_entity rows when
     // INSERT OR REPLACE on remote_asset_entity replaces a parent row.
     await db.customStatement('PRAGMA foreign_keys = OFF');
