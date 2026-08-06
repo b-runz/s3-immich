@@ -184,7 +184,7 @@ CREATE TABLE IF NOT EXISTS asset_face_entity (
   source_type TEXT NOT NULL DEFAULT 'ml_kit',
   is_visible INTEGER NOT NULL DEFAULT 1 CHECK (is_visible IN (0, 1)),
   deleted_at INTEGER,
-  face_embedding BLOB,
+  has_embedding INTEGER NOT NULL DEFAULT 0 CHECK (has_embedding IN (0, 1)),
   PRIMARY KEY (id)
 ) WITHOUT ROWID, STRICT;
 """
@@ -349,6 +349,30 @@ CREATE VIRTUAL TABLE IF NOT EXISTS asset_fts USING fts5(
 );
 """
 
+# Presence tables: one row per (remote) asset_id means "a scan of this type
+# was attempted for this image", regardless of outcome. Without these, the
+# mobile app's face_processed/ocr_processed/labels_processed flags have no
+# way to tell "never scanned" apart from "scanned, genuinely found nothing"
+# for an asset scanned by a *different* device (e.g. this importer) — a
+# no-face landscape photo produces zero asset_face_entity rows either way.
+_CREATE_ASSET_FACE_SCAN_ENTITY = """
+CREATE TABLE IF NOT EXISTS asset_face_scan_entity (
+  asset_id TEXT PRIMARY KEY
+);
+"""
+
+_CREATE_ASSET_OCR_SCAN_ENTITY = """
+CREATE TABLE IF NOT EXISTS asset_ocr_scan_entity (
+  asset_id TEXT PRIMARY KEY
+);
+"""
+
+_CREATE_ASSET_LABEL_SCAN_ENTITY = """
+CREATE TABLE IF NOT EXISTS asset_label_scan_entity (
+  asset_id TEXT PRIMARY KEY
+);
+"""
+
 # ── Indexes ────────────────────────────────────────────────────────────────
 
 _INDEXES = [
@@ -402,6 +426,9 @@ _ALL_TABLES = [
     _CREATE_ASSET_LABEL_ENTITY,
     _CREATE_LABEL_EMBEDDING_ENTITY,
     _CREATE_ASSET_FTS,
+    _CREATE_ASSET_FACE_SCAN_ENTITY,
+    _CREATE_ASSET_OCR_SCAN_ENTITY,
+    _CREATE_ASSET_LABEL_SCAN_ENTITY,
 ]
 
 
@@ -413,7 +440,7 @@ def apply_pragmas(conn: sqlite3.Connection) -> None:
     conn.execute("PRAGMA temp_store = MEMORY")
 
 
-def set_schema_version(conn: sqlite3.Connection, version: int = 28) -> None:
+def set_schema_version(conn: sqlite3.Connection, version: int = 29) -> None:
     conn.execute(f"PRAGMA user_version = {version}")
 
 
@@ -439,7 +466,7 @@ class DbBuilder:
         apply_pragmas(self._conn)
         if create:
             self._create_schema()
-            set_schema_version(self._conn, 28)
+            set_schema_version(self._conn, 29)
 
     def _create_schema(self):
         for stmt in _ALL_TABLES:
@@ -473,6 +500,15 @@ class DbBuilder:
         else:
             created_ms = int(os.path.getmtime(photo.local_path) * 1000)
 
+        # Guard against ever repeating the 2026-06-17 data corruption: a raw
+        # epoch-ms digit string (not a real int) got written into these date
+        # columns by some external tool, and because SQLite stores it with
+        # TEXT affinity, the mobile app's `typeof(col) = 'integer'` merge
+        # check silently let it through unconverted, crashing DateTime.parse
+        # on the phone. Fail loudly here instead of writing bad data.
+        assert isinstance(now_ms, int), f"now_ms must be int, got {type(now_ms)}: {now_ms!r}"
+        assert isinstance(created_ms, int), f"created_ms must be int, got {type(created_ms)}: {created_ms!r}"
+
         asset_type = 1 if not photo.is_video else 2
         duration_ms = probe_duration_ms(photo.local_path) if photo.is_video else None
 
@@ -497,18 +533,42 @@ class DbBuilder:
               sidecar.description if sidecar else None,
               os.path.getsize(photo.local_path)))
 
-    def insert_face(self, face_id: str, asset_id: str, person_id: str,
-                    bbox, face_embedding: bytes | None = None) -> None:
+    def mark_face_scanned(self, asset_id: str) -> None:
+        """Records that a face-detection scan was attempted for asset_id,
+        regardless of whether any face was found. Must be called
+        unconditionally after every attempted scan (not just when faces are
+        found) — see module docstring on the presence tables above."""
+        self._conn.execute(
+            "INSERT OR IGNORE INTO asset_face_scan_entity (asset_id) VALUES (?)",
+            (asset_id,),
+        )
+
+    def mark_ocr_scanned(self, asset_id: str) -> None:
+        """Records that an OCR scan was attempted for asset_id, regardless
+        of whether any text was found."""
+        self._conn.execute(
+            "INSERT OR IGNORE INTO asset_ocr_scan_entity (asset_id) VALUES (?)",
+            (asset_id,),
+        )
+
+    def mark_label_scanned(self, asset_id: str) -> None:
+        """Records that a label scan was attempted for asset_id, regardless
+        of whether any labels were found."""
+        self._conn.execute(
+            "INSERT OR IGNORE INTO asset_label_scan_entity (asset_id) VALUES (?)",
+            (asset_id,),
+        )
+
+    def insert_face(self, face_id: str, asset_id: str, person_id: str, bbox) -> None:
         def sc(v): return round(v * 10000)
         self._conn.execute("""
             INSERT OR IGNORE INTO asset_face_entity
               (id, asset_id, person_id, image_width, image_height,
                bounding_box_x1, bounding_box_y1, bounding_box_x2, bounding_box_y2,
-               source_type, is_visible, face_embedding)
-            VALUES (?, ?, ?, 10000, 10000, ?, ?, ?, ?, 'ml_kit', 1, ?)
+               source_type, is_visible, has_embedding)
+            VALUES (?, ?, ?, 10000, 10000, ?, ?, ?, ?, 'ml_kit', 1, 0)
         """, (face_id, asset_id, person_id,
-              sc(bbox.left), sc(bbox.top), sc(bbox.right), sc(bbox.bottom),
-              face_embedding))
+              sc(bbox.left), sc(bbox.top), sc(bbox.right), sc(bbox.bottom)))
 
     def insert_person(self, person_id: str, owner_id: str,
                       face_asset_key: str | None) -> None:

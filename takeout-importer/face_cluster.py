@@ -11,18 +11,22 @@ from datetime import datetime, timezone
 
 import numpy as np
 
+from face_sidecar import attach_vector_store, default_vectors_path
+
 
 def _now_iso() -> str:
     return datetime.now(tz=timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.000Z')
 
 
-def cluster_faces(db_path: str, threshold: float = 0.40) -> None:
+def cluster_faces(db_path: str, threshold: float = 0.40, vectors_path: str | None = None) -> None:
     """Cluster all faces in the DB and rewrite person_entity / asset_face_entity.
 
     Parameters
     ----------
-    db_path:   path to the SQLite DB file
-    threshold: DBSCAN eps in cosine distance units (0 = identical, 1 = orthogonal)
+    db_path:      path to the SQLite DB file
+    threshold:    DBSCAN eps in cosine distance units (0 = identical, 1 = orthogonal)
+    vectors_path: path to the local-only face_vectors.db; defaults to a file
+                  named face_vectors.db alongside db_path.
     """
     try:
         from sklearn.cluster import DBSCAN
@@ -36,11 +40,15 @@ def cluster_faces(db_path: str, threshold: float = 0.40) -> None:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA journal_mode = WAL")
+    attach_vector_store(conn, vectors_path or default_vectors_path(db_path))
 
     # ── 1. Load all faces that have embeddings ─────────────────────────────
     rows = conn.execute(
-        "SELECT id, person_id, face_embedding FROM asset_face_entity "
-        "WHERE face_embedding IS NOT NULL"
+        """
+        SELECT f.id AS id, f.person_id AS person_id, v.embedding AS face_embedding
+        FROM asset_face_entity f
+        JOIN vectors.face_vectors v ON v.face_id = f.id
+        """
     ).fetchall()
 
     if not rows:
