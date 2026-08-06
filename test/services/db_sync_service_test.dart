@@ -10,6 +10,8 @@ import 'package:immich_mobile/domain/models/store.model.dart';
 import 'package:immich_mobile/domain/services/store.service.dart';
 import 'package:immich_mobile/entities/store.entity.dart';
 import 'package:immich_mobile/infrastructure/ml/face_ml_schema.dart';
+import 'package:immich_mobile/infrastructure/ml/label_ml_schema.dart';
+import 'package:immich_mobile/infrastructure/ml/ocr_ml_schema.dart';
 import 'package:immich_mobile/infrastructure/repositories/db.repository.dart';
 import 'package:immich_mobile/infrastructure/repositories/store.repository.dart';
 import 'package:immich_mobile/services/db_sync.service.dart';
@@ -167,6 +169,177 @@ void main() {
       final blob = rehydrated.data['embedding'] as Uint8List;
       final floats = Float32List.view(blob.buffer, blob.offsetInBytes, blob.lengthInBytes ~/ 4);
       expect(floats, equals([1.0, 0.0]));
+
+      await localDb.close();
+    });
+
+    test('pull retries missing vector rehydration even when remote status is unchanged', () async {
+      final localDb = Drift(drift.DatabaseConnection(NativeDatabase.memory()));
+      await FaceMlSchema.ensureColumns(localDb, vectorsDbPath: ':memory:');
+      final localSvc = DbSyncService(s3Service: s3, dbPath: '/tmp/test.db', db: localDb);
+
+      await localDb.customStatement(
+        "INSERT INTO user_entity (id, name, email) VALUES ('owner-1', 'Test', 't@example.com')",
+      );
+      await localDb.customStatement('''
+        INSERT INTO remote_asset_entity (id, name, type, checksum, owner_id, visibility)
+        VALUES ('asset-1', 'a.jpg', 1, 'sum', 'owner-1', 0)
+      ''');
+      // Simulate a device stranded by a prior transient rehydration failure:
+      // has_embedding is already set locally (from an earlier merge), but no
+      // vector was ever fetched, and dbLastSyncTime already matches the
+      // remote status — nothing looks "new" from pull()'s point of view.
+      await localDb.customStatement('''
+        INSERT INTO asset_face_entity
+          (id, asset_id, person_id, image_width, image_height,
+           bounding_box_x1, bounding_box_y1, bounding_box_x2, bounding_box_y2,
+           source_type, is_visible, has_embedding)
+        VALUES ('face-1', 'asset-1', NULL, 10000, 10000, 0, 0, 100, 100, 'ml_kit', 1, 1)
+      ''');
+
+      final sameTime = DateTime.utc(2024, 1, 5, 12);
+      await Store.put(StoreKey.dbLastSyncTime, sameTime.toIso8601String());
+      final statusJson = utf8.encode('{"lastModified":${sameTime.millisecondsSinceEpoch}}');
+      when(() => s3.getObject('.meta/db-status.json')).thenAnswer((_) async => statusJson);
+
+      final sidecarJson = utf8.encode(jsonEncode([
+        {
+          'faceId': 'face-1',
+          'embedding': [1.0, 0.0],
+        },
+      ]));
+      final sidecarGz = gzip.encode(sidecarJson);
+      when(() => s3.getObject('.faces/asset-1.json.gz')).thenAnswer((_) async => sidecarGz);
+
+      await localSvc.pull();
+
+      // The skip-download branch must have been taken — no full DB re-fetch
+      // needed just to retry a missing vector.
+      verifyNever(() => s3.downloadAndDecompress(any(), any()));
+
+      final rehydrated = await localDb.customSelect(
+        'SELECT embedding FROM vectors.face_vectors WHERE face_id = ?',
+        variables: [drift.Variable.withString('face-1')],
+      ).getSingle();
+      final blob = rehydrated.data['embedding'] as Uint8List;
+      final floats = Float32List.view(blob.buffer, blob.offsetInBytes, blob.lengthInBytes ~/ 4);
+      expect(floats, equals([1.0, 0.0]));
+
+      await localDb.close();
+    });
+
+    // Regression coverage for the bug this whole change fixes: a photo the
+    // PC importer (or another device) genuinely scanned and found nothing in
+    // must still end up marked "processed" locally, not left at 0 (which is
+    // indistinguishable from "never scanned" and causes the phone to redo
+    // the same scan forever).
+    test('pull backfills face_processed/ocr_processed/labels_processed correctly '
+        'for both "scanned, nothing found" and "scanned, found" assets', () async {
+      final tempDir = await Directory.systemTemp.createTemp('db_sync_scan_presence_test');
+      final remoteDbPath = '${tempDir.path}/remote.sqlite';
+      addTearDown(() => tempDir.delete(recursive: true));
+
+      final remoteDb = Drift(drift.DatabaseConnection(NativeDatabase(File(remoteDbPath))));
+      await FaceMlSchema.ensureColumns(remoteDb, vectorsDbPath: ':memory:');
+      await OcrMlSchema.ensureSchema(remoteDb);
+      await LabelMlSchema.ensureSchema(remoteDb);
+      await remoteDb.customStatement(
+        "INSERT INTO user_entity (id, name, email) VALUES ('owner-1', 'Test', 't@example.com')",
+      );
+      // asset-empty: every scan type was attempted (presence rows exist) but
+      // found nothing (no face/label/fts rows) — the exact shape a PC-side
+      // migrate.py run over a no-face landscape photo produces.
+      await remoteDb.customStatement('''
+        INSERT INTO remote_asset_entity (id, name, type, checksum, owner_id, visibility)
+        VALUES ('asset-empty', 'empty.jpg', 1, 'sum-empty', 'owner-1', 0)
+      ''');
+      await remoteDb.customStatement(
+        "INSERT INTO asset_face_scan_entity (asset_id) VALUES ('asset-empty')",
+      );
+      await remoteDb.customStatement(
+        "INSERT INTO asset_ocr_scan_entity (asset_id) VALUES ('asset-empty')",
+      );
+      await remoteDb.customStatement(
+        "INSERT INTO asset_label_scan_entity (asset_id) VALUES ('asset-empty')",
+      );
+
+      // asset-found: every scan type was attempted AND found something.
+      await remoteDb.customStatement('''
+        INSERT INTO remote_asset_entity (id, name, type, checksum, owner_id, visibility)
+        VALUES ('asset-found', 'found.jpg', 1, 'sum-found', 'owner-1', 0)
+      ''');
+      await remoteDb.customStatement(
+        "INSERT INTO asset_face_scan_entity (asset_id) VALUES ('asset-found')",
+      );
+      await remoteDb.customStatement('''
+        INSERT INTO person_entity (id, owner_id, name, is_favorite, is_hidden)
+        VALUES ('person-1', 'owner-1', '', 0, 0)
+      ''');
+      await remoteDb.customStatement('''
+        INSERT INTO asset_face_entity
+          (id, asset_id, person_id, image_width, image_height,
+           bounding_box_x1, bounding_box_y1, bounding_box_x2, bounding_box_y2,
+           source_type, is_visible, has_embedding)
+        VALUES ('face-1', 'asset-found', 'person-1', 10000, 10000, 0, 0, 100, 100, 'ml_kit', 1, 0)
+      ''');
+      await remoteDb.customStatement(
+        "INSERT INTO asset_ocr_scan_entity (asset_id) VALUES ('asset-found')",
+      );
+      await remoteDb.customStatement(
+        "INSERT INTO asset_fts (asset_id, ocr_text, labels) VALUES ('asset-found', 'hello world', '')",
+      );
+      await remoteDb.customStatement(
+        "INSERT INTO asset_label_scan_entity (asset_id) VALUES ('asset-found')",
+      );
+      await remoteDb.customStatement(
+        "INSERT INTO asset_label_entity (asset_id, label, source, confidence) "
+        "VALUES ('asset-found', 'cat', 'imageLabeler', 0.9)",
+      );
+      await remoteDb.close();
+
+      final localDb = Drift(drift.DatabaseConnection(NativeDatabase.memory()));
+      await FaceMlSchema.ensureColumns(localDb, vectorsDbPath: ':memory:');
+      await OcrMlSchema.ensureSchema(localDb);
+      await LabelMlSchema.ensureSchema(localDb);
+      await localDb.customStatement('''
+        INSERT INTO local_asset_entity (id, name, type, checksum)
+        VALUES ('local-empty', 'empty.jpg', 1, 'sum-empty')
+      ''');
+      await localDb.customStatement('''
+        INSERT INTO local_asset_entity (id, name, type, checksum)
+        VALUES ('local-found', 'found.jpg', 1, 'sum-found')
+      ''');
+      final localSvc = DbSyncService(s3Service: s3, dbPath: '/tmp/test.db', db: localDb);
+
+      when(() => s3.getObject('.meta/db-status.json')).thenThrow(Exception('NoSuchKey'));
+      when(() => s3.downloadAndDecompress('.meta/s3immich.db.gz', any())).thenAnswer((invocation) async {
+        final destPath = invocation.positionalArguments[1] as String;
+        await File(remoteDbPath).copy(destPath);
+      });
+
+      await localSvc.pull();
+
+      final empty = await localDb.customSelect(
+        'SELECT face_processed, ocr_processed, labels_processed FROM local_asset_entity WHERE id = ?',
+        variables: [drift.Variable.withString('local-empty')],
+      ).getSingle();
+      expect(empty.data['face_processed'], 1, reason: 'scanned, no face found — must not stay 0');
+      expect(empty.data['ocr_processed'], 1, reason: 'scanned, no text found — must not stay 0');
+      expect(empty.data['labels_processed'], 1, reason: 'scanned, no labels found — must not stay 0');
+
+      final found = await localDb.customSelect(
+        'SELECT face_processed, ocr_processed, labels_processed FROM local_asset_entity WHERE id = ?',
+        variables: [drift.Variable.withString('local-found')],
+      ).getSingle();
+      expect(found.data['face_processed'], 2);
+      expect(found.data['ocr_processed'], 2);
+      expect(found.data['labels_processed'], 2);
+
+      // The presence tables themselves must have been merged too.
+      final scanRows = await localDb.customSelect(
+        'SELECT asset_id FROM asset_face_scan_entity',
+      ).get();
+      expect(scanRows.map((r) => r.data['asset_id']), containsAll(['asset-empty', 'asset-found']));
 
       await localDb.close();
     });

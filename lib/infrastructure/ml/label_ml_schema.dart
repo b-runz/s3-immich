@@ -53,6 +53,17 @@ class LabelMlSchema {
         'ALTER TABLE local_asset_entity ADD COLUMN labels_processed INTEGER NOT NULL DEFAULT 0',
       );
     }
+
+    // Presence table: one row per remote asset_id means "a label scan was
+    // attempted for this image", regardless of outcome — same convention as
+    // asset_face_scan_entity (see face_ml_schema.dart). Distinguishes
+    // "never scanned" (labels_processed = 0) from "scanned, no labels found"
+    // (1) from "scanned, labels found" (2).
+    await db.customStatement('''
+      CREATE TABLE IF NOT EXISTS asset_label_scan_entity (
+        asset_id TEXT PRIMARY KEY
+      )
+    ''');
   }
 
   static Future<void> writeLabels(Drift db, String assetId, String labelText) async {

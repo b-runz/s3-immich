@@ -100,11 +100,27 @@ class AssetFaceMlRepository {
     return id;
   }
 
-  Future<void> markFaceProcessed(String assetId) async {
+  /// Marks [assetId] (a *local* asset id) as having had a face-detection
+  /// scan attempted. Sets `face_processed` to 2 if [found] (at least one
+  /// face was detected) or 1 if the scan ran but found nothing — both count
+  /// as "processed", only 0 means "never scanned". If [remoteAssetId] is
+  /// known, also records a presence row keyed by the *remote* id so this
+  /// scan result propagates to other devices on next sync.
+  Future<void> markFaceProcessed(
+    String assetId, {
+    required bool found,
+    String? remoteAssetId,
+  }) async {
     await _db.customStatement(
-      'UPDATE local_asset_entity SET face_processed = 1 WHERE id = ?',
-      [assetId],
+      'UPDATE local_asset_entity SET face_processed = ? WHERE id = ?',
+      [found ? 2 : 1, assetId],
     );
+    if (remoteAssetId != null) {
+      await _db.customStatement(
+        'INSERT OR IGNORE INTO asset_face_scan_entity (asset_id) VALUES (?)',
+        [remoteAssetId],
+      );
+    }
   }
 
   Future<bool> isFaceProcessed(String assetId) async {
@@ -112,7 +128,7 @@ class AssetFaceMlRepository {
       'SELECT face_processed FROM local_asset_entity WHERE id = ?',
       variables: [Variable.withString(assetId)],
     ).get();
-    return rows.isNotEmpty && (rows.first.data['face_processed'] as int? ?? 0) == 1;
+    return rows.isNotEmpty && (rows.first.data['face_processed'] as int? ?? 0) != 0;
   }
 
   /// Returns `(personId, created)` where `created` is false if merged into an

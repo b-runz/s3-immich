@@ -27,6 +27,18 @@ class FaceMlSchema {
       );
     }
 
+    // Presence table: one row per remote asset_id means "a face-detection
+    // scan was attempted for this image", regardless of outcome. This lets
+    // face_processed distinguish "never scanned" (0, no row here) from
+    // "scanned, zero faces found" (1) from "scanned, faces found" (2) — a
+    // photo a device or the PC importer genuinely found no faces in must not
+    // look identical to one that was never scanned at all.
+    await db.customStatement('''
+      CREATE TABLE IF NOT EXISTS asset_face_scan_entity (
+        asset_id TEXT PRIMARY KEY
+      )
+    ''');
+
     await ensureVectorsAttached(db, vectorsDbPath: vectorsDbPath);
 
     if (faceColNames.contains('face_embedding')) {

@@ -220,6 +220,11 @@ def main():
                         db.insert_person(person_id, cfg.owner_id,
                                          face_key if crop_bytes else None)
                         db.insert_face(face_id, asset_id, person_id, bbox)
+                    # Record the scan attempt even when bboxes is empty — a
+                    # photo with zero faces found must still be distinguishable
+                    # from one that was never scanned at all (see
+                    # asset_face_scan_entity in db_builder.py).
+                    db.mark_face_scanned(asset_id)
                 except Exception as e:
                     log_error(img_path, asset_id, f"face: {e}")
 
@@ -228,6 +233,7 @@ def main():
                     text = ocr.read(img_path)
                     if text.strip():
                         insert_ocr_text(db.conn(), asset_id, text)
+                    db.mark_ocr_scanned(asset_id)
                 except Exception as e:
                     log_error(img_path, asset_id, f"ocr: {e}")
 
@@ -235,6 +241,7 @@ def main():
                 try:
                     for label, conf in labeler.label(img_path):
                         db.insert_label(asset_id, label, conf)
+                    db.mark_label_scanned(asset_id)
                 except Exception as e:
                     log_error(img_path, asset_id, f"label: {e}")
 

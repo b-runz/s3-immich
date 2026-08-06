@@ -88,9 +88,22 @@ class MlWorkerService {
       int facesFound = 0, labelsFound = 0, ocrChars = 0;
       String? freshOcrText;
 
+      // Resolved once per asset and reused by the face/OCR/label blocks
+      // below so each can record a presence-table row (asset_face_scan_entity
+      // / asset_ocr_scan_entity / asset_label_scan_entity) keyed by the
+      // *remote* id when the photo has been uploaded — that's what lets a
+      // "scanned, nothing found" result propagate to other devices on the
+      // next push(), instead of looking indistinguishable from "never
+      // scanned" once it lands on another device.
+      String? remoteId;
+      try {
+        remoteId = await _faceRepo.getRemoteIdForLocal(assetId);
+      } catch (e, st) {
+        _log.warning('Failed to resolve remote id for $assetId', e, st);
+      }
+
       try {
         if (!await _faceRepo.isFaceProcessed(assetId)) {
-          final remoteId = await _faceRepo.getRemoteIdForLocal(assetId);
           if (remoteId != null) {
             final faces = await _faceDetector.detect(imageFile);
             await _embedder.ensureReady();
@@ -150,7 +163,7 @@ class MlWorkerService {
                 _log.warning('Face sidecar upload failed for $remoteId', e);
               }
             }
-            await _faceRepo.markFaceProcessed(assetId);
+            await _faceRepo.markFaceProcessed(assetId, found: faces.isNotEmpty, remoteAssetId: remoteId);
             facesFound = faces.length;
           }
           // If remoteId is null the photo isn't uploaded yet — leave face_processed=0
@@ -163,7 +176,7 @@ class MlWorkerService {
       try {
         if (!await _isOcrProcessed(assetId)) {
           freshOcrText = await _textRecognizer.recognize(imageFile);
-          await OcrMlSchema.writeOcrText(_db, assetId, freshOcrText);
+          await OcrMlSchema.writeOcrText(_db, assetId, freshOcrText, remoteAssetId: remoteId);
           ocrChars = freshOcrText.length;
         }
       } catch (e, st) {
@@ -175,7 +188,7 @@ class MlWorkerService {
           final mlLabels = await _imageLabeler.label(imageFile);
           final ocrText = freshOcrText ?? await _readOcrText(assetId);
           final docLabels = DocumentClassifier.classify(ocrText ?? '');
-          await _labelRepo.replaceLabels(assetId, [...mlLabels, ...docLabels]);
+          await _labelRepo.replaceLabels(assetId, [...mlLabels, ...docLabels], remoteAssetId: remoteId);
           labelsFound = mlLabels.length + docLabels.length;
         }
       } catch (e, st) {
@@ -226,7 +239,7 @@ class MlWorkerService {
       'SELECT ocr_processed FROM local_asset_entity WHERE id = ?',
       variables: [Variable.withString(assetId)],
     ).get();
-    return rows.isNotEmpty && (rows.first.data['ocr_processed'] as int) == 1;
+    return rows.isNotEmpty && (rows.first.data['ocr_processed'] as int) != 0;
   }
 
   Future<String?> _readOcrText(String assetId) async {

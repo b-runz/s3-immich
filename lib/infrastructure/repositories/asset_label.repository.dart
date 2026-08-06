@@ -41,7 +41,17 @@ class AssetLabelRepository {
     )).toList();
   }
 
-  Future<void> replaceLabels(String assetId, List<AssetLabel> labels) async {
+  /// Replaces the labels for [assetId] (a *local* asset id). Sets
+  /// `labels_processed` to 2 if [labels] is non-empty (something was found)
+  /// or 1 if the scan ran but found nothing — both count as "processed",
+  /// only 0 means "never scanned". If [remoteAssetId] is known, also records
+  /// a presence row keyed by the *remote* id so this scan result propagates
+  /// to other devices on next sync.
+  Future<void> replaceLabels(
+    String assetId,
+    List<AssetLabel> labels, {
+    String? remoteAssetId,
+  }) async {
     await _db.customStatement('DELETE FROM asset_label_entity WHERE asset_id = ?', [assetId]);
     for (final l in labels) {
       await _db.customStatement(
@@ -49,14 +59,23 @@ class AssetLabelRepository {
         [assetId, l.label, l.source.name, l.confidence, l.boundingBox?.left, l.boundingBox?.top, l.boundingBox?.width, l.boundingBox?.height],
       );
     }
-    await _db.customStatement('UPDATE local_asset_entity SET labels_processed = 1 WHERE id = ?', [assetId]);
+    await _db.customStatement(
+      'UPDATE local_asset_entity SET labels_processed = ? WHERE id = ?',
+      [labels.isNotEmpty ? 2 : 1, assetId],
+    );
     final labelText = labels.map((l) => l.label).join(' ');
     await LabelMlSchema.writeLabels(_db, assetId, labelText);
+    if (remoteAssetId != null) {
+      await _db.customStatement(
+        'INSERT OR IGNORE INTO asset_label_scan_entity (asset_id) VALUES (?)',
+        [remoteAssetId],
+      );
+    }
   }
 
   /// Assets with `labels_processed = 0` that have a checksum. `DbSyncService
-  /// ._mergeRemoteDb` already flips `labels_processed` to 1 on pull for any
-  /// local asset an offline bulk-tagging tool has covered (matched by
+  /// ._mergeRemoteDb` already flips `labels_processed` to 1 or 2 on pull for
+  /// any local asset an offline bulk-tagging tool has covered (matched by
   /// checksum), so this flag is the single source of truth for "needs
   /// labeling" — same convention as `face_processed`. The checksum
   /// requirement scopes this to backup-selected content: `HashService`
@@ -78,7 +97,7 @@ class AssetLabelRepository {
     if (rows.isEmpty) {
       return false;
     }
-    return (rows.first.data['labels_processed'] as int? ?? 0) == 1;
+    return (rows.first.data['labels_processed'] as int? ?? 0) != 0;
   }
 
   AssetLabel _rowToLabel(QueryRow r) {

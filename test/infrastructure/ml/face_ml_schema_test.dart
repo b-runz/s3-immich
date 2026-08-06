@@ -41,6 +41,19 @@ void main() {
       expect(assetCols.map((r) => r.data['name'] as String), contains('face_processed'));
     });
 
+    test('creates the asset_face_scan_entity presence table', () async {
+      await FaceMlSchema.ensureColumns(db, vectorsDbPath: ':memory:');
+
+      // Reaching here without throwing proves the table exists; also prove
+      // it actually accepts a row (regression guard against a typo'd DDL).
+      await db.customStatement(
+        'INSERT OR IGNORE INTO asset_face_scan_entity (asset_id) VALUES (?)',
+        ['asset-1'],
+      );
+      final rows = await db.customSelect('SELECT asset_id FROM asset_face_scan_entity').get();
+      expect(rows.map((r) => r.data['asset_id']), contains('asset-1'));
+    });
+
     test('is idempotent when called twice on the same connection', () async {
       await FaceMlSchema.ensureColumns(db, vectorsDbPath: ':memory:');
       await FaceMlSchema.ensureColumns(db, vectorsDbPath: ':memory:');
