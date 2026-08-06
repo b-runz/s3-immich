@@ -26,8 +26,11 @@ class SearchHandler {
 
   final Drift _db;
   final http.Client _http;
+  final Future<GcvConfig?> Function() _loadConfig;
   final Logger _log = Logger('SearchHandler');
-  SearchHandler(this._db, {http.Client? httpClient}) : _http = httpClient ?? _sharedHttp;
+  SearchHandler(this._db, {http.Client? httpClient, Future<GcvConfig?> Function()? loadConfig})
+      : _http = httpClient ?? _sharedHttp,
+        _loadConfig = loadConfig ?? GcvConfig.load;
 
   static const _ownerId = 'local-user';
   static const _epoch = '1970-01-01T00:00:00.000Z';
@@ -276,7 +279,7 @@ class SearchHandler {
       return cached.$1;
     }
 
-    final config = await GcvConfig.load();
+    final config = await _loadConfig();
     if (config == null) return null;
 
     final http.Response resp;
@@ -331,13 +334,27 @@ class SearchHandler {
   /// Top candidate labels (by cosine similarity) for [query], for use as
   /// "did you mean" suggestions when the deterministic search above finds
   /// little or nothing. Never throws; returns an empty list on any failure.
+  ///
+  /// Runs two independent passes — one embedding the raw query, one
+  /// embedding its English translation — and keeps only the pass whose top
+  /// match is the closer neighbour, discarding the other pass entirely. A
+  /// Danish word has no relationship to the (English) label embedding space
+  /// until translated, so a same-threshold match found only by the
+  /// untranslated pass is exactly the kind of lexical-coincidence noise the
+  /// "telt" example above `_translateQuery` warns about; once the translated
+  /// pass finds a closer neighbour, it's the more trustworthy of the two and
+  /// should win outright rather than being diluted by the loser's matches.
   Future<List<String>> semanticSuggestions(String query) async {
     try {
-      final config = await GcvConfig.load();
+      final config = await _loadConfig();
       if (config == null) return [];
 
-      final queryVec = await _embedQuery(query, config.apiKey);
-      if (queryVec == null) return [];
+      String? translated;
+      try {
+        translated = await _translateQuery(query).timeout(_translateTimeout);
+      } on TimeoutException {
+        translated = null;
+      }
 
       final rows = await _db
           .customSelect(
@@ -345,22 +362,43 @@ class SearchHandler {
             variables: [Variable.withString(_embeddingModel)],
           )
           .get();
-      final scored = <(String, double)>[];
-      for (final r in rows) {
-        final bytes = r.data['embedding'] as Uint8List;
-        final vec = Float32List.view(bytes.buffer, bytes.offsetInBytes, bytes.length ~/ 4);
-        // Belt-and-braces against a row of a different dimensionality slipping
-        // past the model filter: skip the row rather than let _cosine index out
-        // of bounds, which would abort suggestions for this query.
-        if (vec.length != queryVec.length) continue;
-        scored.add((r.data['label'] as String, _cosine(queryVec, vec)));
+
+      final untranslatedVec = await _embedQuery(query, config.apiKey);
+      final untranslatedPass = untranslatedVec != null ? _scoreLabels(rows, untranslatedVec) : const <(String, double)>[];
+
+      var translatedPass = const <(String, double)>[];
+      if (translated != null && translated.isNotEmpty && translated != query.toLowerCase()) {
+        final translatedVec = await _embedQuery(translated, config.apiKey);
+        if (translatedVec != null) {
+          translatedPass = _scoreLabels(rows, translatedVec);
+        }
       }
-      scored.sort((a, b) => b.$2.compareTo(a.$2));
-      return scored.where((s) => s.$2 >= _suggestionThreshold).take(_suggestionLimit).map((s) => s.$1).toList();
+
+      final untranslatedBest = untranslatedPass.isEmpty ? -1.0 : untranslatedPass.first.$2;
+      final translatedBest = translatedPass.isEmpty ? -1.0 : translatedPass.first.$2;
+      final winner = translatedBest > untranslatedBest ? translatedPass : untranslatedPass;
+
+      return winner.where((s) => s.$2 >= _suggestionThreshold).take(_suggestionLimit).map((s) => s.$1).toList();
     } catch (e, st) {
       _log.warning('Semantic suggestions failed: ${e.runtimeType}', null, st);
       return [];
     }
+  }
+
+  /// Cosine-scores [queryVec] against every row, sorted highest-first.
+  List<(String, double)> _scoreLabels(List<QueryRow> rows, List<double> queryVec) {
+    final scored = <(String, double)>[];
+    for (final r in rows) {
+      final bytes = r.data['embedding'] as Uint8List;
+      final vec = Float32List.view(bytes.buffer, bytes.offsetInBytes, bytes.length ~/ 4);
+      // Belt-and-braces against a row of a different dimensionality slipping
+      // past the model filter: skip the row rather than let _cosine index out
+      // of bounds, which would abort suggestions for this query.
+      if (vec.length != queryVec.length) continue;
+      scored.add((r.data['label'] as String, _cosine(queryVec, vec)));
+    }
+    scored.sort((a, b) => b.$2.compareTo(a.$2));
+    return scored;
   }
 
   /// Embeds [query] via Gemini, memoised for [_queryEmbedCacheTtl].
