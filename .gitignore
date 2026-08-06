@@ -63,3 +63,7 @@ takeout-importer/output/
 takeout-importer/mobilefacenet.tflite
 .worktrees/
 .superpowers/
+
+# One-off S3 pull/upload staging (real production data, not for VCS)
+/s3_upload/
+/s3immich_pulled.db

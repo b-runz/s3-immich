@@ -22,11 +22,20 @@ class PeopleDetails extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final asset = this.asset;
-    if (asset is! RemoteAsset) {
+    if (!asset.hasRemote) {
       return const SizedBox.shrink();
     }
 
-    final peopleFuture = ref.watch(driftPeopleAssetProvider(asset.id));
+    final remoteAssetId = switch (asset) {
+      RemoteAsset(:final id) => id,
+      LocalAsset(:final remoteAssetId) => remoteAssetId,
+    };
+
+    if (remoteAssetId == null) {
+      return const SizedBox.shrink();
+    }
+
+    final peopleFuture = ref.watch(driftPeopleAssetProvider(remoteAssetId));
 
     Future<void> showNameEditModal(DriftPerson person) async {
       await showDialog(
@@ -37,7 +46,7 @@ class PeopleDetails extends ConsumerWidget {
         },
       );
 
-      ref.invalidate(driftPeopleAssetProvider(asset.id));
+      ref.invalidate(driftPeopleAssetProvider(remoteAssetId));
     }
 
     return peopleFuture.when(
