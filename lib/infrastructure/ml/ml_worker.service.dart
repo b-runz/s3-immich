@@ -54,6 +54,12 @@ class MlWorkerService {
   bool _running = false;
   final _progressController = StreamController<MlProgress>.broadcast();
 
+  // Paced between queue items so a large backlog doesn't monopolize the
+  // single shared Drift connection (`shareAcrossIsolates: true`) and starve
+  // latency-sensitive interactive queries — e.g. search — that share it.
+  @visibleForTesting
+  static const yieldInterval = Duration(milliseconds: 50);
+
   MlWorkerService(
     this._faceDetector,
     this._embedder,
@@ -114,6 +120,7 @@ class MlWorkerService {
         await OcrMlSchema.writeOcrText(_db, assetId, '', remoteAssetId: remoteId);
         await _labelRepo.replaceLabels(assetId, [], remoteAssetId: remoteId);
         _progressController.add(MlProgress(assetId: assetId, facesFound: 0, labelsFound: 0, ocrChars: 0));
+        await Future.delayed(yieldInterval);
         continue;
       }
 
@@ -218,6 +225,7 @@ class MlWorkerService {
         labelsFound: labelsFound,
         ocrChars: ocrChars,
       ));
+      await Future.delayed(yieldInterval);
     }
     _running = false;
   }
