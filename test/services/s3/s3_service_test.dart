@@ -177,6 +177,52 @@ void main() {
         final result = await service.getObject('photos/img.jpg');
         expect(result, equals([10, 20, 30, 40]));
       });
+
+      test('retries on SocketException and succeeds once the connection recovers', () async {
+        var callCount = 0;
+        final bytes = Uint8List.fromList([1, 2, 3]);
+        final stream = MinioByteStream.fromStream(stream: Stream.value(bytes), contentLength: bytes.length);
+
+        when(() => mockMinio.getObject(any(), any())).thenAnswer((_) async {
+          callCount++;
+          if (callCount < 3) {
+            throw const SocketException('Failed host lookup');
+          }
+          return stream;
+        });
+
+        final result = await service.getObject('photos/img.jpg');
+        expect(result, equals([1, 2, 3]));
+        expect(callCount, 3);
+      });
+
+      test('gives up after exhausting retries and rethrows the SocketException', () async {
+        var callCount = 0;
+        when(() => mockMinio.getObject(any(), any())).thenAnswer((_) async {
+          callCount++;
+          throw const SocketException('Failed host lookup');
+        });
+
+        await expectLater(
+          () => service.getObject('photos/img.jpg'),
+          throwsA(isA<SocketException>()),
+        );
+        expect(callCount, 3);
+      });
+
+      test('does not retry application-level (non-network) errors', () async {
+        var callCount = 0;
+        when(() => mockMinio.getObject(any(), any())).thenAnswer((_) async {
+          callCount++;
+          throw MinioS3Error('AccessDenied');
+        });
+
+        await expectLater(
+          () => service.getObject('photos/img.jpg'),
+          throwsA(isA<MinioS3Error>()),
+        );
+        expect(callCount, 1);
+      });
     });
 
     group('headObject', () {
