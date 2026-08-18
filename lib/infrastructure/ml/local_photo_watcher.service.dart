@@ -52,6 +52,7 @@ class LocalPhotoWatcherService {
       _log.warning('Failed to query unlabeled assets', e, st);
       return;
     }
+    _log.info('Label sweep: found ${ids.length} unlabeled asset(s)');
     for (final id in ids) {
       AssetEntity? entity;
       try {
@@ -65,6 +66,7 @@ class LocalPhotoWatcherService {
       }
       await _handleNewAsset(entity);
     }
+    _log.info('Label sweep: finished enqueueing ${ids.length} asset(s)');
   }
 
   Future<void> _onGalleryChange(MethodCall call) async {
