@@ -51,6 +51,11 @@ class MlWorkerService {
   @visibleForTesting
   final List<(String assetId, File imageFile)> queue = [];
 
+  /// Safe to read from production code (unlike [queue], which is
+  /// test-only) — used by the background worker to log how many items are
+  /// still pending when it begins tearing down.
+  int get queueLength => queue.length;
+
   bool _running = false;
   final _progressController = StreamController<MlProgress>.broadcast();
 
@@ -88,6 +93,7 @@ class MlWorkerService {
   Future<void> _drain() async {
     while (_running && queue.isNotEmpty) {
       final (assetId, imageFile) = queue.removeAt(0);
+      _log.info('ML drain: processing $assetId (${queue.length} left in queue)');
       int facesFound = 0, labelsFound = 0, ocrChars = 0;
       String? freshOcrText;
 
@@ -114,6 +120,7 @@ class MlWorkerService {
         await OcrMlSchema.writeOcrText(_db, assetId, '', remoteAssetId: remoteId);
         await _labelRepo.replaceLabels(assetId, [], remoteAssetId: remoteId);
         _progressController.add(MlProgress(assetId: assetId, facesFound: 0, labelsFound: 0, ocrChars: 0));
+        _log.info('ML drain: finished $assetId (file missing, no results)');
         continue;
       }
 
@@ -218,6 +225,7 @@ class MlWorkerService {
         labelsFound: labelsFound,
         ocrChars: ocrChars,
       ));
+      _log.info('ML drain: finished $assetId (faces=$facesFound ocrChars=$ocrChars labels=$labelsFound)');
     }
     _running = false;
   }
