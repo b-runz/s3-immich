@@ -375,6 +375,16 @@ class DbSyncService {
   /// again once it finishes, so newly-hashed assets still get backfilled
   /// instead of being silently re-scanned on-device (wasting real GCV API
   /// calls on photos that already have labels from the PC importer).
+  ///
+  /// Each gate below also matches on the real data table directly (not
+  /// just the *_scan_entity presence table), because plenty of
+  /// PC-importer runs predate presence-table tracking (added 2026-08-06)
+  /// and never wrote a presence row at all — but a real label/ocr/face row
+  /// existing is itself proof a scan happened and found something, so it's
+  /// sufficient on its own without the presence row. The presence table is
+  /// only load-bearing for the "scanned, found nothing" case, which
+  /// produces zero rows and would otherwise be indistinguishable from
+  /// "never scanned".
   Future<void> backfillProcessedFlags() async {
     final db = _db;
     if (db == null) return;
@@ -394,6 +404,8 @@ class DbSyncService {
             JOIN remote_asset_entity r ON r.checksum = l.checksum
             WHERE EXISTS (
               SELECT 1 FROM asset_label_scan_entity s WHERE s.asset_id = r.id
+            ) OR EXISTS (
+              SELECT 1 FROM asset_label_entity a WHERE a.asset_id = r.id
             )
           )
       ''');
@@ -417,6 +429,9 @@ class DbSyncService {
             JOIN remote_asset_entity r ON r.checksum = l.checksum
             WHERE EXISTS (
               SELECT 1 FROM asset_ocr_scan_entity s WHERE s.asset_id = r.id
+            ) OR EXISTS (
+              SELECT 1 FROM asset_fts ft WHERE ft.asset_id = r.id
+                AND ft.ocr_text IS NOT NULL AND ft.ocr_text != ''
             )
           )
       ''');
@@ -439,6 +454,8 @@ class DbSyncService {
             JOIN remote_asset_entity r ON r.checksum = l.checksum
             WHERE EXISTS (
               SELECT 1 FROM asset_face_scan_entity s WHERE s.asset_id = r.id
+            ) OR EXISTS (
+              SELECT 1 FROM asset_face_entity f WHERE f.asset_id = r.id
             )
           )
       ''');

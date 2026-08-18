@@ -418,5 +418,44 @@ void main() {
 
       await localDb.close();
     });
+
+    // Regression coverage for the second half of the 2026-08-18 bug: PC
+    // importer runs that predate presence-table tracking (added 2026-08-06)
+    // never wrote an asset_label_scan_entity row at all, even though they
+    // did write real asset_label_entity rows. The backfill must not require
+    // the presence row when real label data already proves a scan happened.
+    test('backfillProcessedFlags backfills from real label rows even with no presence row', () async {
+      final db = Drift(drift.DatabaseConnection(NativeDatabase.memory()));
+      await FaceMlSchema.ensureColumns(db, vectorsDbPath: ':memory:');
+      await OcrMlSchema.ensureSchema(db);
+      await LabelMlSchema.ensureSchema(db);
+      addTearDown(() => db.close());
+
+      await db.customStatement(
+        "INSERT INTO user_entity (id, name, email) VALUES ('owner-1', 'Test', 't@example.com')",
+      );
+      await db.customStatement('''
+        INSERT INTO remote_asset_entity (id, name, type, checksum, owner_id, visibility)
+        VALUES ('asset-no-presence', 'old.jpg', 1, 'sum-no-presence', 'owner-1', 0)
+      ''');
+      // Real label data with no matching asset_label_scan_entity row —
+      // the exact shape a pre-2026-08-06 PC importer run produces.
+      await db.customStatement(
+        "INSERT INTO asset_label_entity (asset_id, label, source, confidence) "
+        "VALUES ('asset-no-presence', 'dog', 'imageLabeler', 0.8)",
+      );
+      await db.customStatement('''
+        INSERT INTO local_asset_entity (id, name, type, checksum)
+        VALUES ('local-no-presence', 'old.jpg', 1, 'sum-no-presence')
+      ''');
+
+      final svcNoPresence = DbSyncService(s3Service: s3, dbPath: '/tmp/test.db', db: db);
+      await svcNoPresence.backfillProcessedFlags();
+
+      final result = await db.customSelect(
+        "SELECT labels_processed FROM local_asset_entity WHERE id = 'local-no-presence'",
+      ).getSingle();
+      expect(result.data['labels_processed'], 2);
+    });
   });
 }
