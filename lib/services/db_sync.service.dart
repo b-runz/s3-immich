@@ -81,6 +81,7 @@ class DbSyncService {
         // some sidecar fetches failed transiently (e.g. a network blip) —
         // retry those independently of the download gate, since it's a
         // cheap, purely-local-DB-driven check with no remote DB involved.
+        await backfillProcessedFlags();
         await _rehydrateMissingFaceVectors();
         return;
       }
@@ -273,29 +274,6 @@ class DbSyncService {
         await db.customStatement(
           'INSERT OR IGNORE INTO asset_label_scan_entity SELECT * FROM remote.asset_label_scan_entity',
         );
-        // Mark local assets labels_processed so on-device GCV labeling skips
-        // assets an offline bulk-tagging tool has already handled — gated on
-        // a scan having been *attempted* (asset_label_scan_entity), not on
-        // labels having been found, so a genuinely label-less photo the PC
-        // importer scanned isn't relabeled forever. 2 = labels were found,
-        // 1 = scanned but nothing found — same convention as face_processed.
-        await db.customStatement('''
-          UPDATE local_asset_entity SET labels_processed = (
-            CASE WHEN EXISTS (
-              SELECT 1 FROM remote_asset_entity r2
-              JOIN asset_label_entity a ON a.asset_id = r2.id
-              WHERE r2.checksum = local_asset_entity.checksum
-            ) THEN 2 ELSE 1 END
-          )
-          WHERE labels_processed = 0
-            AND id IN (
-              SELECT l.id FROM local_asset_entity l
-              JOIN remote_asset_entity r ON r.checksum = l.checksum
-              WHERE EXISTS (
-                SELECT 1 FROM asset_label_scan_entity s WHERE s.asset_id = r.id
-              )
-            )
-        ''');
       } catch (e, st) {
         print('[DbSync] label merge block failed: $e\n$st');
       }
@@ -327,24 +305,6 @@ class DbSyncService {
         await db.customStatement(
           'INSERT OR IGNORE INTO asset_ocr_scan_entity SELECT * FROM remote.asset_ocr_scan_entity',
         );
-        await db.customStatement('''
-          UPDATE local_asset_entity SET ocr_processed = (
-            CASE WHEN EXISTS (
-              SELECT 1 FROM remote_asset_entity r2
-              JOIN asset_fts ft ON ft.asset_id = r2.id
-              WHERE r2.checksum = local_asset_entity.checksum
-                AND ft.ocr_text IS NOT NULL AND ft.ocr_text != ''
-            ) THEN 2 ELSE 1 END
-          )
-          WHERE ocr_processed = 0
-            AND id IN (
-              SELECT l.id FROM local_asset_entity l
-              JOIN remote_asset_entity r ON r.checksum = l.checksum
-              WHERE EXISTS (
-                SELECT 1 FROM asset_ocr_scan_entity s WHERE s.asset_id = r.id
-              )
-            )
-        ''');
       } catch (e, st) {
         print('[DbSync] ocr merge block failed: $e\n$st');
       }
@@ -381,38 +341,109 @@ class DbSyncService {
         await db.customStatement(
           'INSERT OR IGNORE INTO asset_face_scan_entity SELECT * FROM remote.asset_face_scan_entity',
         );
-        // Mark local assets face_processed so on-device ML skips assets the
-        // remote DB has already handled — gated on a scan having been
-        // *attempted* (asset_face_scan_entity), not on a face having been
-        // found, so a genuinely faceless photo the PC importer scanned isn't
-        // rescanned forever. 2 = a face was found, 1 = scanned but nothing
-        // found.
-        await db.customStatement('''
-          UPDATE local_asset_entity SET face_processed = (
-            CASE WHEN EXISTS (
-              SELECT 1 FROM remote_asset_entity r2
-              JOIN asset_face_entity f ON f.asset_id = r2.id
-              WHERE r2.checksum = local_asset_entity.checksum
-            ) THEN 2 ELSE 1 END
-          )
-          WHERE face_processed = 0
-            AND id IN (
-              SELECT l.id FROM local_asset_entity l
-              JOIN remote_asset_entity r ON r.checksum = l.checksum
-              WHERE EXISTS (
-                SELECT 1 FROM asset_face_scan_entity s WHERE s.asset_id = r.id
-              )
-            )
-        ''');
       } catch (e, st) {
         print('[DbSync] face merge block failed: $e\n$st');
       }
+      // Backfill labels_processed/ocr_processed/face_processed now that this
+      // merge's remote data is in place. Also called independently after
+      // HashService.hashAssets() — see backfillProcessedFlags() doc comment.
+      await backfillProcessedFlags();
       // Rehydrate face vectors: any face pulled from another device with
       // has_embedding=1 but no local vector yet needs its sidecar fetched.
       await _rehydrateMissingFaceVectors();
     } finally {
       await db.customStatement('DETACH DATABASE remote');
       await db.customStatement('PRAGMA foreign_keys = ON');
+    }
+  }
+
+  /// Re-applies the checksum-based "already scanned remotely" backfill for
+  /// labels_processed/ocr_processed/face_processed against whatever remote
+  /// data is already merged locally. Only reads/writes local tables — no
+  /// ATTACHed remote db required — so it's safe and cheap to call any time
+  /// local checksums change.
+  ///
+  /// This exists as its own method (not inlined in _mergeRemoteDb) because
+  /// the normal sync order is syncLocal → syncRemote (this backfill runs as
+  /// part of that, inside _mergeRemoteDb) → hashAssets. A freshly
+  /// downloaded local asset has no checksum yet at merge time, so the
+  /// checksum join below matches nothing for it even though the matching
+  /// remote-scanned data (asset_label_entity/asset_label_scan_entity etc.)
+  /// was already merged in — it would stay stuck at labels_processed=0
+  /// forever, since nothing else re-runs this backfill once hashing
+  /// computes the checksum afterward. HashService.hashAssets() calls this
+  /// again once it finishes, so newly-hashed assets still get backfilled
+  /// instead of being silently re-scanned on-device (wasting real GCV API
+  /// calls on photos that already have labels from the PC importer).
+  Future<void> backfillProcessedFlags() async {
+    final db = _db;
+    if (db == null) return;
+
+    try {
+      await db.customStatement('''
+        UPDATE local_asset_entity SET labels_processed = (
+          CASE WHEN EXISTS (
+            SELECT 1 FROM remote_asset_entity r2
+            JOIN asset_label_entity a ON a.asset_id = r2.id
+            WHERE r2.checksum = local_asset_entity.checksum
+          ) THEN 2 ELSE 1 END
+        )
+        WHERE labels_processed = 0
+          AND id IN (
+            SELECT l.id FROM local_asset_entity l
+            JOIN remote_asset_entity r ON r.checksum = l.checksum
+            WHERE EXISTS (
+              SELECT 1 FROM asset_label_scan_entity s WHERE s.asset_id = r.id
+            )
+          )
+      ''');
+    } catch (e, st) {
+      print('[DbSync] label backfill failed: $e\n$st');
+    }
+
+    try {
+      await db.customStatement('''
+        UPDATE local_asset_entity SET ocr_processed = (
+          CASE WHEN EXISTS (
+            SELECT 1 FROM remote_asset_entity r2
+            JOIN asset_fts ft ON ft.asset_id = r2.id
+            WHERE r2.checksum = local_asset_entity.checksum
+              AND ft.ocr_text IS NOT NULL AND ft.ocr_text != ''
+          ) THEN 2 ELSE 1 END
+        )
+        WHERE ocr_processed = 0
+          AND id IN (
+            SELECT l.id FROM local_asset_entity l
+            JOIN remote_asset_entity r ON r.checksum = l.checksum
+            WHERE EXISTS (
+              SELECT 1 FROM asset_ocr_scan_entity s WHERE s.asset_id = r.id
+            )
+          )
+      ''');
+    } catch (e, st) {
+      print('[DbSync] ocr backfill failed: $e\n$st');
+    }
+
+    try {
+      await db.customStatement('''
+        UPDATE local_asset_entity SET face_processed = (
+          CASE WHEN EXISTS (
+            SELECT 1 FROM remote_asset_entity r2
+            JOIN asset_face_entity f ON f.asset_id = r2.id
+            WHERE r2.checksum = local_asset_entity.checksum
+          ) THEN 2 ELSE 1 END
+        )
+        WHERE face_processed = 0
+          AND id IN (
+            SELECT l.id FROM local_asset_entity l
+            JOIN remote_asset_entity r ON r.checksum = l.checksum
+            WHERE EXISTS (
+              SELECT 1 FROM asset_face_scan_entity s WHERE s.asset_id = r.id
+            )
+          )
+      ''');
+    } catch (e, st) {
+      print('[DbSync] face backfill failed: $e\n$st');
     }
   }
 

@@ -343,5 +343,80 @@ void main() {
 
       await localDb.close();
     });
+
+    // Regression coverage for the bug found 2026-08-18: pull()'s backfill
+    // runs before HashService.hashAssets() in the normal sync order
+    // (syncLocal -> syncRemote -> hashAssets), so a freshly-synced local
+    // asset with no checksum yet can't match the checksum join and stays
+    // stuck at labels_processed=0 forever — even though the matching
+    // remote-scanned label data was already merged in — causing on-device
+    // GCV to redundantly relabel photos the PC importer already labeled.
+    test('backfillProcessedFlags re-applies the label backfill once a checksum arrives late', () async {
+      final tempDir = await Directory.systemTemp.createTemp('db_sync_late_checksum_test');
+      final remoteDbPath = '${tempDir.path}/remote.sqlite';
+      addTearDown(() => tempDir.delete(recursive: true));
+
+      final remoteDb = Drift(drift.DatabaseConnection(NativeDatabase(File(remoteDbPath))));
+      await FaceMlSchema.ensureColumns(remoteDb, vectorsDbPath: ':memory:');
+      await OcrMlSchema.ensureSchema(remoteDb);
+      await LabelMlSchema.ensureSchema(remoteDb);
+      await remoteDb.customStatement(
+        "INSERT INTO user_entity (id, name, email) VALUES ('owner-1', 'Test', 't@example.com')",
+      );
+      await remoteDb.customStatement('''
+        INSERT INTO remote_asset_entity (id, name, type, checksum, owner_id, visibility)
+        VALUES ('asset-late', 'late.jpg', 1, 'sum-late', 'owner-1', 0)
+      ''');
+      await remoteDb.customStatement(
+        "INSERT INTO asset_label_scan_entity (asset_id) VALUES ('asset-late')",
+      );
+      await remoteDb.customStatement(
+        "INSERT INTO asset_label_entity (asset_id, label, source, confidence) "
+        "VALUES ('asset-late', 'cat', 'imageLabeler', 0.9)",
+      );
+      await remoteDb.close();
+
+      // Local asset has no checksum yet — simulates a photo synced down by
+      // syncLocal() before HashService.hashAssets() has run this cycle.
+      final localDb = Drift(drift.DatabaseConnection(NativeDatabase.memory()));
+      await FaceMlSchema.ensureColumns(localDb, vectorsDbPath: ':memory:');
+      await OcrMlSchema.ensureSchema(localDb);
+      await LabelMlSchema.ensureSchema(localDb);
+      await localDb.customStatement('''
+        INSERT INTO local_asset_entity (id, name, type, checksum) VALUES ('local-late', 'late.jpg', 1, '')
+      ''');
+      final localSvc = DbSyncService(s3Service: s3, dbPath: '/tmp/test.db', db: localDb);
+
+      when(() => s3.getObject('.meta/db-status.json')).thenThrow(Exception('NoSuchKey'));
+      when(() => s3.downloadAndDecompress('.meta/s3immich.db.gz', any())).thenAnswer((invocation) async {
+        final destPath = invocation.positionalArguments[1] as String;
+        await File(remoteDbPath).copy(destPath);
+      });
+
+      await localSvc.pull();
+
+      final beforeHash = await localDb.customSelect(
+        "SELECT labels_processed FROM local_asset_entity WHERE id = 'local-late'",
+      ).getSingle();
+      expect(
+        beforeHash.data['labels_processed'],
+        0,
+        reason: 'no checksum yet at merge time — the join cannot match, so it must not have flipped',
+      );
+
+      // HashService.hashAssets() computes the checksum sometime after pull().
+      await localDb.customStatement(
+        "UPDATE local_asset_entity SET checksum = 'sum-late' WHERE id = 'local-late'",
+      );
+
+      await localSvc.backfillProcessedFlags();
+
+      final afterHash = await localDb.customSelect(
+        "SELECT labels_processed FROM local_asset_entity WHERE id = 'local-late'",
+      ).getSingle();
+      expect(afterHash.data['labels_processed'], 2);
+
+      await localDb.close();
+    });
   });
 }
