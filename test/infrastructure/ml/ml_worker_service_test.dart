@@ -46,7 +46,7 @@ void main() {
 
   setUp(() async {
     ctx = MediumRepositoryContext();
-    await FaceMlSchema.ensureColumns(ctx.db);
+    await FaceMlSchema.ensureColumns(ctx.db, vectorsDbPath: ':memory:');
     await LabelMlSchema.ensureSchema(ctx.db);
     await OcrMlSchema.ensureSchema(ctx.db);
 
