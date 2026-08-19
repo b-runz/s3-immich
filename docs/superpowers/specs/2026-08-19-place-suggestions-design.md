@@ -59,31 +59,112 @@ surface.
 
 `NominatimPlace.matchesExactName()` and `_searchByBboxUncached()` are
 untouched. "Bilbao", "Denmark", etc. keep behaving exactly as today, and the
-"cat" → "Catalunya" guard is not touched by this change at all.
+"cat" → "Catalunya" guard is not touched by this change at all. The
+`searchNominatim()` call made by the existing auto-search path
+(`_searchByBboxUncached`) passes no new parameters, so its request string —
+and therefore its results — are byte-for-byte identical to today.
 
-### New: `SearchHandler.placeSuggestions(query)`
+### Suggestions need a display string *and* a search string
 
-Mirrors `semanticSuggestions()`'s shape and never-throws contract:
+The museum name alone is ambiguous — "Guggenheim Museum" resolves to New
+York, Bilbao, or Venice depending on which candidate Nominatim returns, and
+a bare "Guggenheim Museum" chip doesn't tell the user which. So the chip
+text needs a country qualifier: `"Guggenheim Museum (United States)"`.
+
+But the *tap* mechanism (`onSuggestionTap` in `drift_search.page.dart`)
+works by resubmitting the chip's text verbatim as the next search query,
+and that resubmitted text is what has to satisfy `matchesExactName()` for
+the auto-search path to find anything. `"Guggenheim Museum (United States)"`
+matches no candidate's `name`/`nameEn`/`nameDa` — appending the country
+would silently break the exact tap-to-resolve mechanism this whole feature
+depends on.
+
+So a place suggestion is a `(display, query)` pair, not a single string:
+the chip shows `display` (name + country) but taps resubmit `query` (the
+bare name that Nominatim will actually re-match exactly).
+
+### Country data: a separate, scoped Nominatim request
+
+Confirmed live: Nominatim only includes address components when
+`addressdetails=1` is passed, and without an explicit `accept-language`,
+country names come back localized to the place itself (`"España"`,
+`"Россия"`) rather than English:
+
+```
+q=Guggenheim&addressdetails=1            → address.country = "España", "Россия", ...
+q=Guggenheim&addressdetails=1&accept-language=en → address.country = "Spain", "Russia", ...
+```
+
+`accept-language=en` also shifts the top-level `name` field to English
+(confirmed: Bilbao's `name` becomes `"Guggenheim Museum Bilbao"` instead of
+the Basque `"Bilboko Guggenheim museoa"`). That's fine for suggestions,
+which don't rely on `name` being in its native language — but it's exactly
+the kind of behavior change the auto-search path should not silently
+inherit. So both params are added as **optional, off-by-default** arguments
+to the shared `searchNominatim()` helper, and only `placeSuggestions()`
+passes them:
+
+```dart
+// lib/utils/nominatim.dart
+Future<List<NominatimPlace>> searchNominatim(
+  String query, {
+  http.Client? client,
+  bool addressDetails = false,
+  String? acceptLanguage,
+}) async {
+  ...
+  final uri = Uri.https('nominatim.openstreetmap.org', '/search', {
+    'q': query,
+    'format': 'json',
+    'limit': '5',
+    'polygon_geojson': '1',
+    'namedetails': '1',
+    'polygon_threshold': '0.01',
+    if (addressDetails) 'addressdetails': '1',
+    if (acceptLanguage != null) 'accept-language': acceptLanguage,
+  });
+  ...
+}
+```
+
+`NominatimPlace` gains a `country` field, parsed only when present:
+
+```dart
+final String? country; // from address.country; null unless addressDetails was requested
+
+// in fromJson:
+country: (json['address'] as Map<String, dynamic>?)?['country'] as String?,
+```
+
+### `SearchHandler.placeSuggestions(query)`
 
 ```dart
 static const _placeSuggestionLimit = 5;
 
-/// Advisory place-name candidates for [query], for use as "did you mean"
+/// Advisory (display, query) pairs for [query], for use as "did you mean"
 /// suggestions when the deterministic place search above (exact-name match)
-/// finds nothing. Never throws; returns an empty list on any failure.
-Future<List<String>> placeSuggestions(String query) async {
-  final trimmed = query.trim();
+/// finds nothing. `query` is always resubmittable — it's the bare name
+/// Nominatim itself will exact-match. Never throws; returns an empty list on
+/// any failure.
+Future<List<(String display, String query)>> placeSuggestions(String rawQuery) async {
+  final trimmed = rawQuery.trim();
   if (trimmed.length < _minPlaceQueryLength) return [];
 
   try {
-    final places = await searchNominatim(trimmed, client: _http);
+    final places = await searchNominatim(
+      trimmed,
+      client: _http,
+      addressDetails: true,
+      acceptLanguage: 'en',
+    );
     final seen = <String>{};
-    final out = <String>[];
+    final out = <(String, String)>[];
     for (final place in places) {
-      final label = place.nameEn ?? place.name;
-      if (label == null) continue;
-      if (!seen.add(label.toLowerCase())) continue;
-      out.add(label);
+      final name = place.nameEn ?? place.name;
+      if (name == null) continue;
+      if (!seen.add(name.toLowerCase())) continue;
+      final display = place.country != null ? '$name (${place.country})' : name;
+      out.add((display, name));
       if (out.length >= _placeSuggestionLimit) break;
     }
     return out;
@@ -94,13 +175,10 @@ Future<List<String>> placeSuggestions(String query) async {
 }
 ```
 
-Reuses the existing `searchNominatim` helper (`lib/utils/nominatim.dart`) —
-no new network integration. Preferring `nameEn` over `name` matters here:
-the Bilbao museum's native `name` is Basque ("Bilboko Guggenheim museoa"),
-which isn't recognizable to the user in the suggestion chip, but its
-`nameEn` ("Guggenheim Museum Bilbao") is both readable *and* — because it's
-the same string Nominatim itself would report as that candidate's English
-name — guaranteed to satisfy `matchesExactName` when resubmitted.
+Dedup is keyed on `name` (the resubmit value), not `display` — two
+candidates that happen to share a bare name but differ only by an
+unresolved country would otherwise produce two chips that resubmit the
+exact same query.
 
 No caching added: this only ever runs on the zero-results path (rare by
 definition — most searches match something), so the added Nominatim load is
@@ -109,34 +187,49 @@ same query's *auto* bbox lookup running twice.)
 
 ### Wire into the existing "did you mean" UI
 
-`_noResultsSuggestionsProvider` in `drift_search.page.dart` currently
-returns only `semanticSuggestions(query)`. Extend it to fetch both
-concurrently and concatenate, deduped case-insensitively, places first:
+`_noResultsSuggestionsProvider` and `_SearchNoResults` in
+`drift_search.page.dart` currently work in plain `String`s — the display
+text and the resubmit value are the same thing for label suggestions. Both
+need to move to the `(display, query)` shape so a place suggestion's chip
+text and tap value can differ:
 
 ```dart
-final _noResultsSuggestionsProvider = FutureProvider.autoDispose.family<List<String>, String>((ref, query) async {
+final _noResultsSuggestionsProvider =
+    FutureProvider.autoDispose.family<List<(String display, String query)>, String>((ref, query) async {
   if (query.trim().isEmpty) return [];
   final db = ref.watch(driftProvider);
   final handler = SearchHandler(db);
   final results = await Future.wait([
     handler.placeSuggestions(query),
-    handler.semanticSuggestions(query),
+    handler.semanticSuggestions(query).then((labels) => labels.map((l) => (l, l)).toList()),
   ]);
   final seen = <String>{};
-  final merged = <String>[];
+  final merged = <(String, String)>[];
   for (final list in results) {
-    for (final s in list) {
-      if (seen.add(s.toLowerCase())) merged.add(s);
+    for (final pair in list) {
+      if (seen.add(pair.$2.toLowerCase())) merged.add(pair);
     }
   }
   return merged;
 });
 ```
 
-No new widget, no new chip styling — `_SearchNoResults` already renders
-whatever `_noResultsSuggestionsProvider` returns as a `Wrap` of
-`ActionChip`s, one tap each re-submitting that exact string as the next
-query.
+`semanticSuggestions()` itself is untouched (still returns `List<String>`,
+still used as-is anywhere else it might be called) — the `.map((l) => (l,
+l))` adapts it to the shared pair shape only at this call site.
+
+`_SearchNoResults`'s chip loop changes from:
+```dart
+for (final label in suggestions)
+  ActionChip(label: Text(label), onPressed: () => onSuggestionTap(label)),
+```
+to:
+```dart
+for (final (display, query) in suggestions)
+  ActionChip(label: Text(display), onPressed: () => onSuggestionTap(query)),
+```
+No new widget, no new chip styling — same `Wrap` of `ActionChip`s, just
+fed a pair instead of a bare string.
 
 ## Error handling
 
@@ -154,18 +247,24 @@ approach for search/suggestion features (see
 Testing section).
 
 1. **Ephemeral mocked check** (not committed): stub the `http.Client` passed
-   into `SearchHandler` to return a canned Nominatim response containing the
-   five Guggenheim candidates above; confirm `placeSuggestions("guggenheim")`
-   returns 5 deduped labels in order:
-   `["Guggenheim Museum", "Guggenheim", "Guggenheim", "Guggenheim Museum Bilbao", "Guggenheim"]`
-   → after case-insensitive dedup: `["Guggenheim Museum", "Guggenheim", "Guggenheim Museum Bilbao"]`.
-   The street/bar entries surviving dedup as a bare "Guggenheim" chip is
-   expected and harmless — it's advisory text the user must tap, not an
-   auto-searched region.
+   into `SearchHandler` to return a canned Nominatim response shaped like
+   the five live Guggenheim candidates above (with `address.country` set as
+   confirmed with `accept-language=en`); confirm
+   `placeSuggestions("guggenheim")` returns, in order:
+   ```
+   [("Guggenheim Museum (United States)", "Guggenheim Museum"),
+    ("Guggenheim (Australia)", "Guggenheim"),
+    ("Guggenheim Museum Bilbao (Spain)", "Guggenheim Museum Bilbao")]
+   ```
+   The rural-NY service road and the St. Petersburg bar both dedup away
+   (same bare `name`, "Guggenheim", as the Australian path, which appears
+   first) — three chips from five raw candidates, each resubmitting a
+   distinct, exactly-matchable query.
 2. **Real check**: search "guggenheim" in the running app, confirm the
-   "did you mean" chips appear on the empty-results screen, tap
-   "Guggenheim Museum Bilbao", confirm it re-searches and (given a photo with
-   GPS inside that bbox) returns that photo.
+   "did you mean" chips read like `"Guggenheim Museum Bilbao (Spain)"`, tap
+   it, confirm the search box now shows `"Guggenheim Museum Bilbao"` (no
+   country) and re-searches, returning any photo whose GPS falls inside that
+   bbox.
 
 ## Out of scope
 
@@ -179,3 +278,11 @@ Testing section).
   text the user must actively tap; not worth the added complexity here.
 - Bilbao's "whole city" bbox behavior — confirmed with the user as expected,
   not a bug; out of scope for this design.
+- Suppressing the country suffix when it's already redundant with the name
+  (e.g. `"Guggenheim Museum Bilbao (Spain)"` names the city already). Always
+  appending is simpler and the redundancy is harmless; only worth revisiting
+  if real suggestion chips look cluttered in practice.
+- Localizing the country name to the app's other supported language
+  (Danish) — `acceptLanguage: 'en'` is hardcoded, matching this file's
+  existing hardcoded `_translateSourceLanguage = 'da'` precedent of picking
+  one fixed language rather than detecting the user's locale.
