@@ -150,11 +150,6 @@ class BackgroundSyncManager {
     );
 
     return _hashTask!
-        // Newly-hashed local assets now have a checksum, so re-run the
-        // remote-scan backfill: _mergeRemoteDb's pass (which runs earlier,
-        // during syncRemote()) can't match assets that had no checksum yet.
-        // See DbSyncService.backfillProcessedFlags() for the full story.
-        .then((_) => DbSyncService.instance?.backfillProcessedFlags())
         .whenComplete(() {
           onHashingComplete?.call();
           _hashTask = null;

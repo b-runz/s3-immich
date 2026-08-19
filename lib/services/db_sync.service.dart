@@ -78,10 +78,9 @@ class DbSyncService {
           !remoteModified.isAfter(lastSyncTime)) {
         print('[DbSync] already up-to-date, skipping download');
         // A prior pull()/push() may have advanced dbLastSyncTime even though
-        // some sidecar fetches failed transiently (e.g. a network blip) —
-        // retry those independently of the download gate, since it's a
+        // the face-vector rehydration failed transiently (e.g. a network
+        // blip) — retry it independently of the download gate, since it's a
         // cheap, purely-local-DB-driven check with no remote DB involved.
-        await backfillProcessedFlags();
         await _rehydrateMissingFaceVectors();
         return;
       }
@@ -122,8 +121,10 @@ class DbSyncService {
     await db.customStatement('PRAGMA foreign_keys = OFF');
     await db.customStatement("ATTACH DATABASE '$remotePath' AS remote");
     try {
-      // Explicit column list + typeof()-based conversion handles two remote DB
-      // formats: migration tool (INTEGER epoch-ms) and phone-pushed (TEXT ISO-8601).
+      // Both sides write ISO-8601 text for every date column as of this
+      // merge's coordinated cutover (PC importer: Task 1 of the
+      // scan-tracking-simplification plan) — plain column-to-column copies,
+      // no per-column format coercion needed.
       await db.customStatement('''
         INSERT OR REPLACE INTO remote_asset_entity
           (id, name, type, created_at, updated_at, width, height, duration_ms,
@@ -131,27 +132,9 @@ class DbSyncService {
            deleted_at, uploaded_at, live_photo_video_id, visibility,
            stack_id, library_id, is_edited, source_device_id)
         SELECT
-          id, name, type,
-          CASE WHEN typeof(created_at) = 'integer'
-               THEN strftime('%Y-%m-%dT%H:%M:%S.000Z', created_at/1000, 'unixepoch')
-               ELSE created_at END,
-          CASE WHEN typeof(updated_at) = 'integer'
-               THEN strftime('%Y-%m-%dT%H:%M:%S.000Z', updated_at/1000, 'unixepoch')
-               ELSE updated_at END,
+          id, name, type, created_at, updated_at,
           width, height, duration_ms, checksum, is_favorite, owner_id,
-          CASE WHEN local_date_time IS NULL THEN NULL
-               WHEN typeof(local_date_time) = 'integer'
-               THEN strftime('%Y-%m-%dT%H:%M:%S.000Z', local_date_time/1000, 'unixepoch')
-               ELSE local_date_time END,
-          thumb_hash,
-          CASE WHEN deleted_at IS NULL THEN NULL
-               WHEN typeof(deleted_at) = 'integer'
-               THEN strftime('%Y-%m-%dT%H:%M:%S.000Z', deleted_at/1000, 'unixepoch')
-               ELSE deleted_at END,
-          CASE WHEN uploaded_at IS NULL THEN NULL
-               WHEN typeof(uploaded_at) = 'integer'
-               THEN strftime('%Y-%m-%dT%H:%M:%S.000Z', uploaded_at/1000, 'unixepoch')
-               ELSE uploaded_at END,
+          local_date_time, thumb_hash, deleted_at, uploaded_at,
           live_photo_video_id, visibility, stack_id, library_id, is_edited, source_device_id
         FROM remote.remote_asset_entity
       ''');
@@ -162,11 +145,7 @@ class DbSyncService {
            latitude, longitude, iso, make, model, lens, orientation,
            time_zone, rating, projection_type)
         SELECT
-          asset_id, city, state, country,
-          CASE WHEN date_time_original IS NULL THEN NULL
-               WHEN typeof(date_time_original) = 'integer'
-               THEN strftime('%Y-%m-%dT%H:%M:%S.000Z', date_time_original/1000, 'unixepoch')
-               ELSE date_time_original END,
+          asset_id, city, state, country, date_time_original,
           description, height, width, exposure_time, f_number, file_size,
           focal_length, latitude, longitude, iso, make, model, lens,
           orientation, time_zone, rating, projection_type
@@ -178,13 +157,7 @@ class DbSyncService {
             (id, name, description, created_at, updated_at,
              thumbnail_asset_id, is_activity_enabled, "order")
           SELECT
-            id, name, description,
-            CASE WHEN typeof(created_at) = 'integer'
-                 THEN strftime('%Y-%m-%dT%H:%M:%S.000Z', created_at/1000, 'unixepoch')
-                 ELSE created_at END,
-            CASE WHEN typeof(updated_at) = 'integer'
-                 THEN strftime('%Y-%m-%dT%H:%M:%S.000Z', updated_at/1000, 'unixepoch')
-                 ELSE updated_at END,
+            id, name, description, created_at, updated_at,
             thumbnail_asset_id, is_activity_enabled, "order"
           FROM remote.remote_album_entity
         ''');
@@ -262,18 +235,6 @@ class DbSyncService {
           'SELECT asset_id, label, source, confidence, bbox_x, bbox_y, bbox_w, bbox_h '
           'FROM remote.asset_label_entity',
         );
-        // Presence table: merge it too so "a label scan was attempted"
-        // (asset_label_scan_entity) propagates even for assets where nothing
-        // was found — same self-contained CREATE TABLE IF NOT EXISTS +
-        // INSERT OR IGNORE pattern used for asset_label_entity above.
-        await db.customStatement('''
-          CREATE TABLE IF NOT EXISTS asset_label_scan_entity (
-            asset_id TEXT PRIMARY KEY
-          )
-        ''');
-        await db.customStatement(
-          'INSERT OR IGNORE INTO asset_label_scan_entity SELECT * FROM remote.asset_label_scan_entity',
-        );
       } catch (e, st) {
         print('[DbSync] label merge block failed: $e\n$st');
       }
@@ -291,22 +252,6 @@ class DbSyncService {
         );
       } catch (e, st) {
         print('[DbSync] label embedding merge block failed: $e\n$st');
-      }
-      // OCR presence/backfill: mirrors the label block above. "Detected"
-      // means the just-merged local asset_fts row for that asset has
-      // non-empty ocr_text — the FTS merge block above runs first, so
-      // asset_fts is already up to date by this point.
-      try {
-        await db.customStatement('''
-          CREATE TABLE IF NOT EXISTS asset_ocr_scan_entity (
-            asset_id TEXT PRIMARY KEY
-          )
-        ''');
-        await db.customStatement(
-          'INSERT OR IGNORE INTO asset_ocr_scan_entity SELECT * FROM remote.asset_ocr_scan_entity',
-        );
-      } catch (e, st) {
-        print('[DbSync] ocr merge block failed: $e\n$st');
       }
       // Sync face/person data from remote DB so the People tab is populated.
       // person_entity first because asset_face_entity references it.
@@ -330,137 +275,28 @@ class DbSyncService {
           FROM remote.asset_face_entity f
           WHERE f.asset_id IN (SELECT id FROM remote_asset_entity)
         ''');
-        // Presence table: merge it too so "a face scan was attempted"
-        // (asset_face_scan_entity) propagates even for assets where no face
-        // was found.
-        await db.customStatement('''
-          CREATE TABLE IF NOT EXISTS asset_face_scan_entity (
-            asset_id TEXT PRIMARY KEY
-          )
-        ''');
-        await db.customStatement(
-          'INSERT OR IGNORE INTO asset_face_scan_entity SELECT * FROM remote.asset_face_scan_entity',
-        );
       } catch (e, st) {
         print('[DbSync] face merge block failed: $e\n$st');
       }
-      // Backfill labels_processed/ocr_processed/face_processed now that this
-      // merge's remote data is in place. Also called independently after
-      // HashService.hashAssets() — see backfillProcessedFlags() doc comment.
-      await backfillProcessedFlags();
+      // Presence table: merge asset_scan_entity so "a scan of this kind was
+      // attempted" (kind = 'face' | 'ocr' | 'label') propagates even for
+      // assets where nothing was found — one shared table replaces the old
+      // per-kind asset_face_scan_entity/asset_ocr_scan_entity/
+      // asset_label_scan_entity tables.
+      try {
+        await FaceMlSchema.ensureScanEntity(db);
+        await db.customStatement(
+          'INSERT OR IGNORE INTO asset_scan_entity SELECT * FROM remote.asset_scan_entity',
+        );
+      } catch (e, st) {
+        print('[DbSync] scan-presence merge block failed: $e\n$st');
+      }
       // Rehydrate face vectors: any face pulled from another device with
       // has_embedding=1 but no local vector yet needs its sidecar fetched.
       await _rehydrateMissingFaceVectors();
     } finally {
       await db.customStatement('DETACH DATABASE remote');
       await db.customStatement('PRAGMA foreign_keys = ON');
-    }
-  }
-
-  /// Re-applies the checksum-based "already scanned remotely" backfill for
-  /// labels_processed/ocr_processed/face_processed against whatever remote
-  /// data is already merged locally. Only reads/writes local tables — no
-  /// ATTACHed remote db required — so it's safe and cheap to call any time
-  /// local checksums change.
-  ///
-  /// This exists as its own method (not inlined in _mergeRemoteDb) because
-  /// the normal sync order is syncLocal → syncRemote (this backfill runs as
-  /// part of that, inside _mergeRemoteDb) → hashAssets. A freshly
-  /// downloaded local asset has no checksum yet at merge time, so the
-  /// checksum join below matches nothing for it even though the matching
-  /// remote-scanned data (asset_label_entity/asset_label_scan_entity etc.)
-  /// was already merged in — it would stay stuck at labels_processed=0
-  /// forever, since nothing else re-runs this backfill once hashing
-  /// computes the checksum afterward. HashService.hashAssets() calls this
-  /// again once it finishes, so newly-hashed assets still get backfilled
-  /// instead of being silently re-scanned on-device (wasting real GCV API
-  /// calls on photos that already have labels from the PC importer).
-  ///
-  /// Each gate below also matches on the real data table directly (not
-  /// just the *_scan_entity presence table), because plenty of
-  /// PC-importer runs predate presence-table tracking (added 2026-08-06)
-  /// and never wrote a presence row at all — but a real label/ocr/face row
-  /// existing is itself proof a scan happened and found something, so it's
-  /// sufficient on its own without the presence row. The presence table is
-  /// only load-bearing for the "scanned, found nothing" case, which
-  /// produces zero rows and would otherwise be indistinguishable from
-  /// "never scanned".
-  Future<void> backfillProcessedFlags() async {
-    final db = _db;
-    if (db == null) return;
-
-    try {
-      await db.customStatement('''
-        UPDATE local_asset_entity SET labels_processed = (
-          CASE WHEN EXISTS (
-            SELECT 1 FROM remote_asset_entity r2
-            JOIN asset_label_entity a ON a.asset_id = r2.id
-            WHERE r2.checksum = local_asset_entity.checksum
-          ) THEN 2 ELSE 1 END
-        )
-        WHERE labels_processed = 0
-          AND id IN (
-            SELECT l.id FROM local_asset_entity l
-            JOIN remote_asset_entity r ON r.checksum = l.checksum
-            WHERE EXISTS (
-              SELECT 1 FROM asset_label_scan_entity s WHERE s.asset_id = r.id
-            ) OR EXISTS (
-              SELECT 1 FROM asset_label_entity a WHERE a.asset_id = r.id
-            )
-          )
-      ''');
-    } catch (e, st) {
-      print('[DbSync] label backfill failed: $e\n$st');
-    }
-
-    try {
-      await db.customStatement('''
-        UPDATE local_asset_entity SET ocr_processed = (
-          CASE WHEN EXISTS (
-            SELECT 1 FROM remote_asset_entity r2
-            JOIN asset_fts ft ON ft.asset_id = r2.id
-            WHERE r2.checksum = local_asset_entity.checksum
-              AND ft.ocr_text IS NOT NULL AND ft.ocr_text != ''
-          ) THEN 2 ELSE 1 END
-        )
-        WHERE ocr_processed = 0
-          AND id IN (
-            SELECT l.id FROM local_asset_entity l
-            JOIN remote_asset_entity r ON r.checksum = l.checksum
-            WHERE EXISTS (
-              SELECT 1 FROM asset_ocr_scan_entity s WHERE s.asset_id = r.id
-            ) OR EXISTS (
-              SELECT 1 FROM asset_fts ft WHERE ft.asset_id = r.id
-                AND ft.ocr_text IS NOT NULL AND ft.ocr_text != ''
-            )
-          )
-      ''');
-    } catch (e, st) {
-      print('[DbSync] ocr backfill failed: $e\n$st');
-    }
-
-    try {
-      await db.customStatement('''
-        UPDATE local_asset_entity SET face_processed = (
-          CASE WHEN EXISTS (
-            SELECT 1 FROM remote_asset_entity r2
-            JOIN asset_face_entity f ON f.asset_id = r2.id
-            WHERE r2.checksum = local_asset_entity.checksum
-          ) THEN 2 ELSE 1 END
-        )
-        WHERE face_processed = 0
-          AND id IN (
-            SELECT l.id FROM local_asset_entity l
-            JOIN remote_asset_entity r ON r.checksum = l.checksum
-            WHERE EXISTS (
-              SELECT 1 FROM asset_face_scan_entity s WHERE s.asset_id = r.id
-            ) OR EXISTS (
-              SELECT 1 FROM asset_face_entity f WHERE f.asset_id = r.id
-            )
-          )
-      ''');
-    } catch (e, st) {
-      print('[DbSync] face backfill failed: $e\n$st');
     }
   }
 

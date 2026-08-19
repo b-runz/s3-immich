@@ -228,12 +228,13 @@ void main() {
       await localDb.close();
     });
 
-    // Regression coverage for the bug this whole change fixes: a photo the
-    // PC importer (or another device) genuinely scanned and found nothing in
-    // must still end up marked "processed" locally, not left at 0 (which is
-    // indistinguishable from "never scanned" and causes the phone to redo
-    // the same scan forever).
-    test('pull backfills face_processed/ocr_processed/labels_processed correctly '
+    // Regression coverage for the scan-tracking-simplification redesign:
+    // "processed" is now a live query against asset_scan_entity/the real
+    // result tables, not a cached flag — so merging the remote DB is the
+    // only step needed. No backfill step exists any more (there is nothing
+    // left to backfill: local_asset_entity has no face_processed/
+    // ocr_processed/labels_processed columns at all).
+    test('pull merges asset_scan_entity and the real scan-result tables from the remote DB, '
         'for both "scanned, nothing found" and "scanned, found" assets', () async {
       final tempDir = await Directory.systemTemp.createTemp('db_sync_scan_presence_test');
       final remoteDbPath = '${tempDir.path}/remote.sqlite';
@@ -246,31 +247,23 @@ void main() {
       await remoteDb.customStatement(
         "INSERT INTO user_entity (id, name, email) VALUES ('owner-1', 'Test', 't@example.com')",
       );
-      // asset-empty: every scan type was attempted (presence rows exist) but
-      // found nothing (no face/label/fts rows) — the exact shape a PC-side
-      // migrate.py run over a no-face landscape photo produces.
+      // asset-empty: every scan kind was attempted (asset_scan_entity rows
+      // exist) but found nothing (no face/label/fts rows) — the exact shape
+      // a PC-side migrate.py run over a no-face landscape photo produces.
       await remoteDb.customStatement('''
         INSERT INTO remote_asset_entity (id, name, type, checksum, owner_id, visibility)
         VALUES ('asset-empty', 'empty.jpg', 1, 'sum-empty', 'owner-1', 0)
       ''');
-      await remoteDb.customStatement(
-        "INSERT INTO asset_face_scan_entity (asset_id) VALUES ('asset-empty')",
-      );
-      await remoteDb.customStatement(
-        "INSERT INTO asset_ocr_scan_entity (asset_id) VALUES ('asset-empty')",
-      );
-      await remoteDb.customStatement(
-        "INSERT INTO asset_label_scan_entity (asset_id) VALUES ('asset-empty')",
-      );
+      await FaceMlSchema.markScanned(remoteDb, 'asset-empty', 'face');
+      await FaceMlSchema.markScanned(remoteDb, 'asset-empty', 'ocr');
+      await FaceMlSchema.markScanned(remoteDb, 'asset-empty', 'label');
 
-      // asset-found: every scan type was attempted AND found something.
+      // asset-found: every scan kind was attempted AND found something.
       await remoteDb.customStatement('''
         INSERT INTO remote_asset_entity (id, name, type, checksum, owner_id, visibility)
         VALUES ('asset-found', 'found.jpg', 1, 'sum-found', 'owner-1', 0)
       ''');
-      await remoteDb.customStatement(
-        "INSERT INTO asset_face_scan_entity (asset_id) VALUES ('asset-found')",
-      );
+      await FaceMlSchema.markScanned(remoteDb, 'asset-found', 'face');
       await remoteDb.customStatement('''
         INSERT INTO person_entity (id, owner_id, name, is_favorite, is_hidden)
         VALUES ('person-1', 'owner-1', '', 0, 0)
@@ -282,15 +275,11 @@ void main() {
            source_type, is_visible, has_embedding)
         VALUES ('face-1', 'asset-found', 'person-1', 10000, 10000, 0, 0, 100, 100, 'ml_kit', 1, 0)
       ''');
-      await remoteDb.customStatement(
-        "INSERT INTO asset_ocr_scan_entity (asset_id) VALUES ('asset-found')",
-      );
+      await FaceMlSchema.markScanned(remoteDb, 'asset-found', 'ocr');
       await remoteDb.customStatement(
         "INSERT INTO asset_fts (asset_id, ocr_text, labels) VALUES ('asset-found', 'hello world', '')",
       );
-      await remoteDb.customStatement(
-        "INSERT INTO asset_label_scan_entity (asset_id) VALUES ('asset-found')",
-      );
+      await FaceMlSchema.markScanned(remoteDb, 'asset-found', 'label');
       await remoteDb.customStatement(
         "INSERT INTO asset_label_entity (asset_id, label, source, confidence) "
         "VALUES ('asset-found', 'cat', 'imageLabeler', 0.9)",
@@ -301,14 +290,6 @@ void main() {
       await FaceMlSchema.ensureColumns(localDb, vectorsDbPath: ':memory:');
       await OcrMlSchema.ensureSchema(localDb);
       await LabelMlSchema.ensureSchema(localDb);
-      await localDb.customStatement('''
-        INSERT INTO local_asset_entity (id, name, type, checksum)
-        VALUES ('local-empty', 'empty.jpg', 1, 'sum-empty')
-      ''');
-      await localDb.customStatement('''
-        INSERT INTO local_asset_entity (id, name, type, checksum)
-        VALUES ('local-found', 'found.jpg', 1, 'sum-found')
-      ''');
       final localSvc = DbSyncService(s3Service: s3, dbPath: '/tmp/test.db', db: localDb);
 
       when(() => s3.getObject('.meta/db-status.json')).thenThrow(Exception('NoSuchKey'));
@@ -319,72 +300,92 @@ void main() {
 
       await localSvc.pull();
 
-      final empty = await localDb.customSelect(
-        'SELECT face_processed, ocr_processed, labels_processed FROM local_asset_entity WHERE id = ?',
-        variables: [drift.Variable.withString('local-empty')],
-      ).getSingle();
-      expect(empty.data['face_processed'], 1, reason: 'scanned, no face found — must not stay 0');
-      expect(empty.data['ocr_processed'], 1, reason: 'scanned, no text found — must not stay 0');
-      expect(empty.data['labels_processed'], 1, reason: 'scanned, no labels found — must not stay 0');
-
-      final found = await localDb.customSelect(
-        'SELECT face_processed, ocr_processed, labels_processed FROM local_asset_entity WHERE id = ?',
-        variables: [drift.Variable.withString('local-found')],
-      ).getSingle();
-      expect(found.data['face_processed'], 2);
-      expect(found.data['ocr_processed'], 2);
-      expect(found.data['labels_processed'], 2);
-
-      // The presence tables themselves must have been merged too.
-      final scanRows = await localDb.customSelect(
-        'SELECT asset_id FROM asset_face_scan_entity',
+      // The presence table must have been merged for every (asset, kind)
+      // pair — including "scanned, nothing found", which produces no real
+      // data row and would otherwise be indistinguishable from "never
+      // scanned".
+      for (final kind in ['face', 'ocr', 'label']) {
+        expect(
+          await FaceMlSchema.isScanned(localDb, 'asset-empty', kind),
+          isTrue,
+          reason: '$kind scan was attempted for asset-empty even though nothing was found',
+        );
+        expect(
+          await FaceMlSchema.isScanned(localDb, 'asset-found', kind),
+          isTrue,
+          reason: '$kind scan was attempted for asset-found',
+        );
+      }
+      // asset-empty must not have picked up any real result rows.
+      final emptyLabels = await localDb.customSelect(
+        "SELECT 1 FROM asset_label_entity WHERE asset_id = 'asset-empty'",
       ).get();
-      expect(scanRows.map((r) => r.data['asset_id']), containsAll(['asset-empty', 'asset-found']));
+      expect(emptyLabels, isEmpty);
+
+      // asset-found's real result rows must have been merged too.
+      final foundFace = await localDb.customSelect(
+        "SELECT 1 FROM asset_face_entity WHERE asset_id = 'asset-found'",
+      ).get();
+      expect(foundFace, hasLength(1));
+      final foundOcr = await localDb.customSelect(
+        "SELECT ocr_text FROM asset_fts WHERE asset_id = 'asset-found'",
+      ).getSingle();
+      expect(foundOcr.data['ocr_text'], 'hello world');
+      final foundLabel = await localDb.customSelect(
+        "SELECT label FROM asset_label_entity WHERE asset_id = 'asset-found'",
+      ).getSingle();
+      expect(foundLabel.data['label'], 'cat');
 
       await localDb.close();
     });
 
-    // Regression coverage for the bug found 2026-08-18: pull()'s backfill
-    // runs before HashService.hashAssets() in the normal sync order
-    // (syncLocal -> syncRemote -> hashAssets), so a freshly-synced local
-    // asset with no checksum yet can't match the checksum join and stays
-    // stuck at labels_processed=0 forever — even though the matching
-    // remote-scanned label data was already merged in — causing on-device
-    // GCV to redundantly relabel photos the PC importer already labeled.
-    test('backfillProcessedFlags re-applies the label backfill once a checksum arrives late', () async {
-      final tempDir = await Directory.systemTemp.createTemp('db_sync_late_checksum_test');
+    // Task 1 (PC importer) switched remote date columns from epoch-ms
+    // INTEGER to ISO-8601 TEXT; this task drops the phone-side
+    // `CASE WHEN typeof(x) = 'integer' ...` coercion that used to bridge the
+    // two formats, since both sides now agree on ISO-8601. This is a
+    // regression test for the plain column-to-column copy: a remote DB with
+    // ISO-8601 dates in remote_asset_entity/remote_exif_entity/
+    // remote_album_entity must merge into the phone's local ISO-8601
+    // columns unchanged, with no coercion needed.
+    test('pull copies ISO-8601 dates from the remote DB into local columns unchanged', () async {
+      final tempDir = await Directory.systemTemp.createTemp('db_sync_iso_date_test');
       final remoteDbPath = '${tempDir.path}/remote.sqlite';
       addTearDown(() => tempDir.delete(recursive: true));
 
+      const createdAt = '2024-01-05T10:00:00.000Z';
+      const updatedAt = '2024-01-06T11:30:00.000Z';
+      const localDateTime = '2024-01-05T09:00:00.000Z';
+      const deletedAt = '2024-01-07T00:00:00.000Z';
+      const uploadedAt = '2024-01-05T10:05:00.000Z';
+      const dateTimeOriginal = '2024-01-05T08:00:00.000Z';
+      const albumCreatedAt = '2024-01-01T00:00:00.000Z';
+      const albumUpdatedAt = '2024-01-02T00:00:00.000Z';
+
       final remoteDb = Drift(drift.DatabaseConnection(NativeDatabase(File(remoteDbPath))));
       await FaceMlSchema.ensureColumns(remoteDb, vectorsDbPath: ':memory:');
-      await OcrMlSchema.ensureSchema(remoteDb);
-      await LabelMlSchema.ensureSchema(remoteDb);
       await remoteDb.customStatement(
         "INSERT INTO user_entity (id, name, email) VALUES ('owner-1', 'Test', 't@example.com')",
       );
       await remoteDb.customStatement('''
-        INSERT INTO remote_asset_entity (id, name, type, checksum, owner_id, visibility)
-        VALUES ('asset-late', 'late.jpg', 1, 'sum-late', 'owner-1', 0)
+        INSERT INTO remote_asset_entity
+          (id, name, type, checksum, owner_id, visibility,
+           created_at, updated_at, local_date_time, deleted_at, uploaded_at)
+        VALUES
+          ('asset-1', 'a.jpg', 1, 'sum-1', 'owner-1', 0,
+           '$createdAt', '$updatedAt', '$localDateTime', '$deletedAt', '$uploadedAt')
       ''');
-      await remoteDb.customStatement(
-        "INSERT INTO asset_label_scan_entity (asset_id) VALUES ('asset-late')",
-      );
-      await remoteDb.customStatement(
-        "INSERT INTO asset_label_entity (asset_id, label, source, confidence) "
-        "VALUES ('asset-late', 'cat', 'imageLabeler', 0.9)",
-      );
+      await remoteDb.customStatement('''
+        INSERT INTO remote_exif_entity (asset_id, date_time_original)
+        VALUES ('asset-1', '$dateTimeOriginal')
+      ''');
+      await remoteDb.customStatement('''
+        INSERT INTO remote_album_entity (id, name, created_at, updated_at, "order")
+        VALUES ('album-1', 'My Album', '$albumCreatedAt', '$albumUpdatedAt', 0)
+      ''');
       await remoteDb.close();
 
-      // Local asset has no checksum yet — simulates a photo synced down by
-      // syncLocal() before HashService.hashAssets() has run this cycle.
       final localDb = Drift(drift.DatabaseConnection(NativeDatabase.memory()));
       await FaceMlSchema.ensureColumns(localDb, vectorsDbPath: ':memory:');
-      await OcrMlSchema.ensureSchema(localDb);
-      await LabelMlSchema.ensureSchema(localDb);
-      await localDb.customStatement('''
-        INSERT INTO local_asset_entity (id, name, type, checksum) VALUES ('local-late', 'late.jpg', 1, '')
-      ''');
       final localSvc = DbSyncService(s3Service: s3, dbPath: '/tmp/test.db', db: localDb);
 
       when(() => s3.getObject('.meta/db-status.json')).thenThrow(Exception('NoSuchKey'));
@@ -395,67 +396,28 @@ void main() {
 
       await localSvc.pull();
 
-      final beforeHash = await localDb.customSelect(
-        "SELECT labels_processed FROM local_asset_entity WHERE id = 'local-late'",
+      final asset = await localDb.customSelect(
+        'SELECT created_at, updated_at, local_date_time, deleted_at, uploaded_at '
+        "FROM remote_asset_entity WHERE id = 'asset-1'",
       ).getSingle();
-      expect(
-        beforeHash.data['labels_processed'],
-        0,
-        reason: 'no checksum yet at merge time — the join cannot match, so it must not have flipped',
-      );
+      expect(asset.data['created_at'], createdAt);
+      expect(asset.data['updated_at'], updatedAt);
+      expect(asset.data['local_date_time'], localDateTime);
+      expect(asset.data['deleted_at'], deletedAt);
+      expect(asset.data['uploaded_at'], uploadedAt);
 
-      // HashService.hashAssets() computes the checksum sometime after pull().
-      await localDb.customStatement(
-        "UPDATE local_asset_entity SET checksum = 'sum-late' WHERE id = 'local-late'",
-      );
-
-      await localSvc.backfillProcessedFlags();
-
-      final afterHash = await localDb.customSelect(
-        "SELECT labels_processed FROM local_asset_entity WHERE id = 'local-late'",
+      final exif = await localDb.customSelect(
+        "SELECT date_time_original FROM remote_exif_entity WHERE asset_id = 'asset-1'",
       ).getSingle();
-      expect(afterHash.data['labels_processed'], 2);
+      expect(exif.data['date_time_original'], dateTimeOriginal);
+
+      final album = await localDb.customSelect(
+        "SELECT created_at, updated_at FROM remote_album_entity WHERE id = 'album-1'",
+      ).getSingle();
+      expect(album.data['created_at'], albumCreatedAt);
+      expect(album.data['updated_at'], albumUpdatedAt);
 
       await localDb.close();
-    });
-
-    // Regression coverage for the second half of the 2026-08-18 bug: PC
-    // importer runs that predate presence-table tracking (added 2026-08-06)
-    // never wrote an asset_label_scan_entity row at all, even though they
-    // did write real asset_label_entity rows. The backfill must not require
-    // the presence row when real label data already proves a scan happened.
-    test('backfillProcessedFlags backfills from real label rows even with no presence row', () async {
-      final db = Drift(drift.DatabaseConnection(NativeDatabase.memory()));
-      await FaceMlSchema.ensureColumns(db, vectorsDbPath: ':memory:');
-      await OcrMlSchema.ensureSchema(db);
-      await LabelMlSchema.ensureSchema(db);
-      addTearDown(() => db.close());
-
-      await db.customStatement(
-        "INSERT INTO user_entity (id, name, email) VALUES ('owner-1', 'Test', 't@example.com')",
-      );
-      await db.customStatement('''
-        INSERT INTO remote_asset_entity (id, name, type, checksum, owner_id, visibility)
-        VALUES ('asset-no-presence', 'old.jpg', 1, 'sum-no-presence', 'owner-1', 0)
-      ''');
-      // Real label data with no matching asset_label_scan_entity row —
-      // the exact shape a pre-2026-08-06 PC importer run produces.
-      await db.customStatement(
-        "INSERT INTO asset_label_entity (asset_id, label, source, confidence) "
-        "VALUES ('asset-no-presence', 'dog', 'imageLabeler', 0.8)",
-      );
-      await db.customStatement('''
-        INSERT INTO local_asset_entity (id, name, type, checksum)
-        VALUES ('local-no-presence', 'old.jpg', 1, 'sum-no-presence')
-      ''');
-
-      final svcNoPresence = DbSyncService(s3Service: s3, dbPath: '/tmp/test.db', db: db);
-      await svcNoPresence.backfillProcessedFlags();
-
-      final result = await db.customSelect(
-        "SELECT labels_processed FROM local_asset_entity WHERE id = 'local-no-presence'",
-      ).getSingle();
-      expect(result.data['labels_processed'], 2);
     });
   });
 }
