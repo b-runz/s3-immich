@@ -31,27 +31,60 @@ void main() {
   });
 
   group('FaceMlSchema.ensureColumns', () {
-    test('adds has_embedding to asset_face_entity and face_processed to local_asset_entity', () async {
+    test('adds has_embedding to asset_face_entity', () async {
       await FaceMlSchema.ensureColumns(db, vectorsDbPath: ':memory:');
 
       final faceCols = await db.customSelect('PRAGMA table_info(asset_face_entity)').get();
       expect(faceCols.map((r) => r.data['name'] as String), contains('has_embedding'));
-
-      final assetCols = await db.customSelect('PRAGMA table_info(local_asset_entity)').get();
-      expect(assetCols.map((r) => r.data['name'] as String), contains('face_processed'));
     });
 
-    test('creates the asset_face_scan_entity presence table', () async {
+    test('drops the legacy face_processed column from local_asset_entity if present', () async {
+      // Simulate a device upgrading from the pre-asset_scan_entity schema.
+      await db.customStatement(
+        'ALTER TABLE local_asset_entity ADD COLUMN face_processed INTEGER NOT NULL DEFAULT 0',
+      );
+
       await FaceMlSchema.ensureColumns(db, vectorsDbPath: ':memory:');
 
-      // Reaching here without throwing proves the table exists; also prove
-      // it actually accepts a row (regression guard against a typo'd DDL).
-      await db.customStatement(
-        'INSERT OR IGNORE INTO asset_face_scan_entity (asset_id) VALUES (?)',
-        ['asset-1'],
+      final assetCols = await db.customSelect('PRAGMA table_info(local_asset_entity)').get();
+      expect(assetCols.map((r) => r.data['name'] as String), isNot(contains('face_processed')));
+    });
+
+    test('is a no-op for face_processed on a fresh database that never had it', () async {
+      // Reaching here without throwing proves the "drop if present" guard
+      // doesn't blow up when the column was never added in the first place.
+      await FaceMlSchema.ensureColumns(db, vectorsDbPath: ':memory:');
+      await FaceMlSchema.ensureColumns(db, vectorsDbPath: ':memory:');
+    });
+
+    test('drops the legacy asset_face_scan_entity presence table if present', () async {
+      await db.customStatement('CREATE TABLE asset_face_scan_entity (asset_id TEXT PRIMARY KEY)');
+      await db.customStatement("INSERT INTO asset_face_scan_entity (asset_id) VALUES ('asset-1')");
+
+      await FaceMlSchema.ensureColumns(db, vectorsDbPath: ':memory:');
+
+      final tables = await db.customSelect(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='asset_face_scan_entity'",
+      ).get();
+      expect(tables, isEmpty);
+    });
+
+    test('creates asset_scan_entity with a composite (asset_id, kind) primary key', () async {
+      await FaceMlSchema.ensureColumns(db, vectorsDbPath: ':memory:');
+
+      final cols = await db.customSelect('PRAGMA table_info(asset_scan_entity)').get();
+      final pkPosByName = {for (final r in cols) r.data['name'] as String: r.data['pk'] as int};
+      expect(pkPosByName['asset_id'], 1);
+      expect(pkPosByName['kind'], 2);
+
+      // Functional check: same asset_id with different kinds is fine
+      // (composite key), but the same (asset_id, kind) pair is not.
+      await db.customStatement("INSERT INTO asset_scan_entity (asset_id, kind) VALUES ('asset-1', 'face')");
+      await db.customStatement("INSERT INTO asset_scan_entity (asset_id, kind) VALUES ('asset-1', 'ocr')");
+      await expectLater(
+        db.customStatement("INSERT INTO asset_scan_entity (asset_id, kind) VALUES ('asset-1', 'face')"),
+        throwsA(anything),
       );
-      final rows = await db.customSelect('SELECT asset_id FROM asset_face_scan_entity').get();
-      expect(rows.map((r) => r.data['asset_id']), contains('asset-1'));
     });
 
     test('is idempotent when called twice on the same connection', () async {

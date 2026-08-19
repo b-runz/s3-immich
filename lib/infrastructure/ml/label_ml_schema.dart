@@ -1,4 +1,5 @@
 import 'package:drift/drift.dart';
+import 'package:immich_mobile/infrastructure/ml/face_ml_schema.dart';
 import 'package:immich_mobile/infrastructure/repositories/db.repository.dart';
 
 class LabelMlSchema {
@@ -46,12 +47,13 @@ class LabelMlSchema {
       );
     }
 
+    // Legacy cached flag, replaced by a plain "is there a scan row?" query
+    // against asset_scan_entity — see face_ml_schema.dart's ensureColumns
+    // doc comment for why the cache was removed.
     final cols = await db.customSelect('PRAGMA table_info(local_asset_entity)').get();
     final colNames = cols.map((r) => r.data['name'] as String).toSet();
-    if (!colNames.contains('labels_processed')) {
-      await db.customStatement(
-        'ALTER TABLE local_asset_entity ADD COLUMN labels_processed INTEGER NOT NULL DEFAULT 0',
-      );
+    if (colNames.contains('labels_processed')) {
+      await db.customStatement('ALTER TABLE local_asset_entity DROP COLUMN labels_processed');
     }
 
     await db.customStatement('''
@@ -66,16 +68,14 @@ class LabelMlSchema {
       'CREATE INDEX IF NOT EXISTS idx_asset_label_label_lower ON asset_label_entity(LOWER(label))',
     );
 
-    // Presence table: one row per remote asset_id means "a label scan was
-    // attempted for this image", regardless of outcome — same convention as
-    // asset_face_scan_entity (see face_ml_schema.dart). Distinguishes
-    // "never scanned" (labels_processed = 0) from "scanned, no labels found"
-    // (1) from "scanned, labels found" (2).
-    await db.customStatement('''
-      CREATE TABLE IF NOT EXISTS asset_label_scan_entity (
-        asset_id TEXT PRIMARY KEY
-      )
-    ''');
+    // Legacy per-kind presence table, superseded by the shared
+    // asset_scan_entity table (kind = 'label'), owned by FaceMlSchema.
+    await db.customStatement('DROP TABLE IF EXISTS asset_label_scan_entity');
+
+    // Guarantees asset_scan_entity exists even when this is the first (or
+    // only) schema-ensure method a call site invokes — see
+    // FaceMlSchema.ensureScanEntity's doc comment.
+    await FaceMlSchema.ensureScanEntity(db);
   }
 
   static Future<void> writeLabels(Drift db, String assetId, String labelText) async {

@@ -1,3 +1,4 @@
+import 'package:immich_mobile/infrastructure/ml/face_ml_schema.dart';
 import 'package:immich_mobile/infrastructure/repositories/db.repository.dart';
 
 class OcrMlSchema {
@@ -12,10 +13,11 @@ class OcrMlSchema {
         'ALTER TABLE local_asset_entity ADD COLUMN ocr_text TEXT',
       );
     }
-    if (!colNames.contains('ocr_processed')) {
-      await db.customStatement(
-        'ALTER TABLE local_asset_entity ADD COLUMN ocr_processed INTEGER NOT NULL DEFAULT 0',
-      );
+    // Legacy cached flag, replaced by a plain "is there a scan row?" query
+    // against asset_scan_entity — see face_ml_schema.dart's ensureColumns
+    // doc comment for why the cache was removed.
+    if (colNames.contains('ocr_processed')) {
+      await db.customStatement('ALTER TABLE local_asset_entity DROP COLUMN ocr_processed');
     }
 
     await db.customStatement('''
@@ -27,34 +29,31 @@ class OcrMlSchema {
       )
     ''');
 
-    // Presence table: one row per remote asset_id means "an OCR scan was
-    // attempted for this image", regardless of outcome — same convention as
-    // asset_face_scan_entity (see face_ml_schema.dart). Distinguishes
-    // "never scanned" (ocr_processed = 0) from "scanned, no text found" (1)
-    // from "scanned, text found" (2).
-    await db.customStatement('''
-      CREATE TABLE IF NOT EXISTS asset_ocr_scan_entity (
-        asset_id TEXT PRIMARY KEY
-      )
-    ''');
+    // Legacy per-kind presence table, superseded by the shared
+    // asset_scan_entity table (kind = 'ocr'), owned by FaceMlSchema.
+    await db.customStatement('DROP TABLE IF EXISTS asset_ocr_scan_entity');
+
+    // Guarantees asset_scan_entity exists even when this is the first (or
+    // only) schema-ensure method a call site invokes — see
+    // FaceMlSchema.ensureScanEntity's doc comment.
+    await FaceMlSchema.ensureScanEntity(db);
   }
 
-  /// Writes the OCR result for [assetId] (a *local* asset id). Sets
-  /// `ocr_processed` to 2 if [text] is non-empty (something was found) or 1
-  /// if the scan ran but found nothing — both count as "processed", only 0
-  /// means "never scanned". If [remoteAssetId] is known (the photo has been
-  /// uploaded), also records a presence row keyed by the *remote* id so this
-  /// scan result propagates to other devices on next sync.
+  /// Writes the OCR result for [assetId] (a *local* asset id). If
+  /// [remoteAssetId] is known (the photo has been uploaded), also records a
+  /// presence row (kind='ocr') keyed by the *remote* id — regardless of
+  /// whether [text] is empty — so this scan result propagates to other
+  /// devices on next sync and "processed" can be computed from that row's
+  /// presence alone.
   static Future<void> writeOcrText(
     Drift db,
     String assetId,
     String text, {
     String? remoteAssetId,
   }) async {
-    final found = text.trim().isNotEmpty;
     await db.customStatement(
-      'UPDATE local_asset_entity SET ocr_text = ?, ocr_processed = ? WHERE id = ?',
-      [text, found ? 2 : 1, assetId],
+      'UPDATE local_asset_entity SET ocr_text = ? WHERE id = ?',
+      [text, assetId],
     );
     await db.customStatement('DELETE FROM asset_fts WHERE asset_id = ?', [assetId]);
     await db.customStatement(
@@ -63,7 +62,7 @@ class OcrMlSchema {
     );
     if (remoteAssetId != null) {
       await db.customStatement(
-        'INSERT OR IGNORE INTO asset_ocr_scan_entity (asset_id) VALUES (?)',
+        "INSERT OR IGNORE INTO asset_scan_entity (asset_id, kind) VALUES (?, 'ocr')",
         [remoteAssetId],
       );
     }

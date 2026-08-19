@@ -17,12 +17,12 @@ void main() {
   });
 
   group('OcrMlSchema.ensureSchema', () {
-    test('adds ocr_text/ocr_processed to local_asset_entity and creates asset_fts', () async {
+    test('adds ocr_text to local_asset_entity and creates asset_fts', () async {
       await OcrMlSchema.ensureSchema(db);
 
       final cols = await db.customSelect('PRAGMA table_info(local_asset_entity)').get();
       final colNames = cols.map((r) => r.data['name'] as String).toSet();
-      expect(colNames, containsAll(['ocr_text', 'ocr_processed']));
+      expect(colNames, contains('ocr_text'));
 
       final tables = await db.customSelect(
         "SELECT name FROM sqlite_master WHERE type='table' AND name='asset_fts'",
@@ -30,14 +30,39 @@ void main() {
       expect(tables, isNotEmpty);
     });
 
-    test('creates the asset_ocr_scan_entity presence table', () async {
+    test('drops the legacy ocr_processed column from local_asset_entity if present', () async {
+      // Simulate a device upgrading from the pre-asset_scan_entity schema.
+      await db.customStatement(
+        'ALTER TABLE local_asset_entity ADD COLUMN ocr_processed INTEGER NOT NULL DEFAULT 0',
+      );
+
+      await OcrMlSchema.ensureSchema(db);
+
+      final cols = await db.customSelect('PRAGMA table_info(local_asset_entity)').get();
+      expect(cols.map((r) => r.data['name'] as String), isNot(contains('ocr_processed')));
+    });
+
+    test('drops the legacy asset_ocr_scan_entity presence table if present', () async {
+      await db.customStatement('CREATE TABLE asset_ocr_scan_entity (asset_id TEXT PRIMARY KEY)');
+      await db.customStatement("INSERT INTO asset_ocr_scan_entity (asset_id) VALUES ('asset-1')");
+
+      await OcrMlSchema.ensureSchema(db);
+
+      final tables = await db.customSelect(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='asset_ocr_scan_entity'",
+      ).get();
+      expect(tables, isEmpty);
+    });
+
+    test('creates the shared asset_scan_entity table (owned by FaceMlSchema) if not already present', () async {
       await OcrMlSchema.ensureSchema(db);
 
       await db.customStatement(
-        'INSERT OR IGNORE INTO asset_ocr_scan_entity (asset_id) VALUES (?)',
-        ['asset-1'],
+        "INSERT OR IGNORE INTO asset_scan_entity (asset_id, kind) VALUES ('asset-1', 'ocr')",
       );
-      final rows = await db.customSelect('SELECT asset_id FROM asset_ocr_scan_entity').get();
+      final rows = await db.customSelect('SELECT asset_id FROM asset_scan_entity WHERE kind = ?', variables: [
+        drift.Variable.withString('ocr'),
+      ]).get();
       expect(rows.map((r) => r.data['asset_id']), contains('asset-1'));
     });
 
@@ -57,15 +82,14 @@ void main() {
       ''');
     });
 
-    test('sets ocr_processed=2 when text is found', () async {
+    test('writes ocr_text and indexes it into asset_fts when text is found', () async {
       await OcrMlSchema.writeOcrText(db, 'local-1', 'hello world');
 
       final row = await db.customSelect(
-        'SELECT ocr_text, ocr_processed FROM local_asset_entity WHERE id = ?',
+        'SELECT ocr_text FROM local_asset_entity WHERE id = ?',
         variables: [drift.Variable.withString('local-1')],
       ).getSingle();
       expect(row.data['ocr_text'], 'hello world');
-      expect(row.data['ocr_processed'], 2);
 
       final fts = await db.customSelect(
         'SELECT ocr_text FROM asset_fts WHERE asset_id = ?',
@@ -74,38 +98,27 @@ void main() {
       expect(fts.data['ocr_text'], 'hello world');
     });
 
-    test('sets ocr_processed=1 (not 0) when no text is found — regression for '
-        'the "attempted vs found" gap', () async {
+    test('writes an empty ocr_text when no text is found', () async {
       await OcrMlSchema.writeOcrText(db, 'local-1', '');
 
       final row = await db.customSelect(
-        'SELECT ocr_processed FROM local_asset_entity WHERE id = ?',
+        'SELECT ocr_text FROM local_asset_entity WHERE id = ?',
         variables: [drift.Variable.withString('local-1')],
       ).getSingle();
-      expect(row.data['ocr_processed'], 1);
+      expect(row.data['ocr_text'], '');
     });
 
-    test('treats whitespace-only text as "nothing found"', () async {
-      await OcrMlSchema.writeOcrText(db, 'local-1', '   \n  ');
-
-      final row = await db.customSelect(
-        'SELECT ocr_processed FROM local_asset_entity WHERE id = ?',
-        variables: [drift.Variable.withString('local-1')],
-      ).getSingle();
-      expect(row.data['ocr_processed'], 1);
-    });
-
-    test('records a presence row keyed by the remote id when one is known', () async {
+    test('records a presence row (kind=ocr) keyed by the remote id when one is known', () async {
       await OcrMlSchema.writeOcrText(db, 'local-1', 'hello', remoteAssetId: 'remote-1');
 
-      final rows = await db.customSelect('SELECT asset_id FROM asset_ocr_scan_entity').get();
-      expect(rows.map((r) => r.data['asset_id']), contains('remote-1'));
+      final rows = await db.customSelect('SELECT asset_id, kind FROM asset_scan_entity').get();
+      expect(rows.map((r) => (r.data['asset_id'], r.data['kind'])), contains(('remote-1', 'ocr')));
     });
 
     test('does not record a presence row when no remote id is known', () async {
       await OcrMlSchema.writeOcrText(db, 'local-1', 'hello');
 
-      final rows = await db.customSelect('SELECT asset_id FROM asset_ocr_scan_entity').get();
+      final rows = await db.customSelect('SELECT asset_id FROM asset_scan_entity').get();
       expect(rows, isEmpty);
     });
   });

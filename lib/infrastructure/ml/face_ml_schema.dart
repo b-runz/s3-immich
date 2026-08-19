@@ -5,8 +5,10 @@ import 'package:path_provider/path_provider.dart';
 class FaceMlSchema {
   FaceMlSchema._();
 
-  /// Idempotent: adds has_embedding to asset_face_entity and face_processed
-  /// to local_asset_entity if they don't exist yet, attaches the local-only
+  /// Idempotent: adds has_embedding to asset_face_entity if it doesn't exist
+  /// yet, drops the legacy face_processed column and asset_face_scan_entity
+  /// presence table if a pre-upgrade device still has them, ensures the
+  /// shared asset_scan_entity presence table exists, attaches the local-only
   /// face-vectors store, and — if this device still has data in the old
   /// face_embedding BLOB column — migrates it into the vector store.
   static Future<void> ensureColumns(DatabaseConnectionUser db, {String? vectorsDbPath}) async {
@@ -19,31 +21,51 @@ class FaceMlSchema {
       );
     }
 
+    // Legacy cached flag, replaced by a plain "is there a scan row?" query
+    // against asset_scan_entity — "processed" is now a fact computed from
+    // data that already exists, not a flag that has to be kept in sync.
     final assetCols = await db.customSelect('PRAGMA table_info(local_asset_entity)').get();
     final assetColNames = assetCols.map((r) => r.data['name'] as String).toSet();
-    if (!assetColNames.contains('face_processed')) {
-      await db.customStatement(
-        'ALTER TABLE local_asset_entity ADD COLUMN face_processed INTEGER NOT NULL DEFAULT 0',
-      );
+    if (assetColNames.contains('face_processed')) {
+      await db.customStatement('ALTER TABLE local_asset_entity DROP COLUMN face_processed');
     }
 
-    // Presence table: one row per remote asset_id means "a face-detection
-    // scan was attempted for this image", regardless of outcome. This lets
-    // face_processed distinguish "never scanned" (0, no row here) from
-    // "scanned, zero faces found" (1) from "scanned, faces found" (2) — a
-    // photo a device or the PC importer genuinely found no faces in must not
-    // look identical to one that was never scanned at all.
-    await db.customStatement('''
-      CREATE TABLE IF NOT EXISTS asset_face_scan_entity (
-        asset_id TEXT PRIMARY KEY
-      )
-    ''');
+    // Legacy per-kind presence table, superseded by the shared
+    // asset_scan_entity table below (kind = 'face').
+    await db.customStatement('DROP TABLE IF EXISTS asset_face_scan_entity');
+
+    await ensureScanEntity(db);
 
     await ensureVectorsAttached(db, vectorsDbPath: vectorsDbPath);
 
     if (faceColNames.contains('face_embedding')) {
       await _migrateFaceEmbeddingColumn(db);
     }
+  }
+
+  /// Idempotent: creates the shared asset_scan_entity presence table — one
+  /// row per (asset_id, kind) means "a scan of that kind was attempted for
+  /// this remote asset", regardless of outcome. Replaces the old
+  /// asset_face_scan_entity/asset_ocr_scan_entity/asset_label_scan_entity
+  /// tables (one per kind).
+  ///
+  /// Owned here rather than duplicated in ocr_ml_schema.dart/
+  /// label_ml_schema.dart: this is the one schema-ensure method that already
+  /// runs unconditionally on every DbSyncService merge (see
+  /// db_sync.service.dart), so it's the most reliable single place for the
+  /// CREATE TABLE statement to live. OcrMlSchema.ensureSchema and
+  /// LabelMlSchema.ensureSchema both call this too (it's a cheap, fully
+  /// idempotent no-op on the second+ call) so the table exists regardless of
+  /// which of the three ensureSchema/ensureColumns methods a call site
+  /// happens to invoke first.
+  static Future<void> ensureScanEntity(DatabaseConnectionUser db) async {
+    await db.customStatement('''
+      CREATE TABLE IF NOT EXISTS asset_scan_entity (
+        asset_id TEXT NOT NULL,
+        kind     TEXT NOT NULL,
+        PRIMARY KEY (asset_id, kind)
+      )
+    ''');
   }
 
   /// Idempotent: ATTACHes the local-only face_vectors store (as `vectors`)
