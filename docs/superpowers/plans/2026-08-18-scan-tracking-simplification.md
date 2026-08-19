@@ -167,21 +167,52 @@
 
 ---
 
-### Task 7 (Dart): `SearchHandler` — direct remote-id join for OCR search
+### Task 7 (Dart): `SearchHandler` — add OCR text search (revised scope, see below)
+
+**Revision note (discovered mid-execution):** this task's original text assumed
+`SearchHandler` already had a checksum-join-based OCR search that just needed
+simplifying. It doesn't — that logic exists only in `local_search.repository.dart`,
+confirmed dead code (grepped: nothing in `lib/` imports or references
+`LocalSearchRepository`). The live `SearchHandler` has never implemented OCR
+text search at all; it only searches labels (`asset_label_entity`, already
+joined directly to `remote_asset_entity` on `id`) and filenames. Per the
+human partner's decision, this task now **adds real OCR search** to
+`SearchHandler`, rather than simplifying something that didn't exist.
 
 **Files:**
 - Modify: `lib/infrastructure/local_server/handlers/search_handler.dart`
-- Test: check for an existing search handler test file; if none exists, this task's verification is via the app's existing search integration path — note this explicitly rather than skipping verification silently.
+- Test: `test/infrastructure/local_server/handlers/search_handler_test.dart` (exists — use it)
 
 **Interfaces:**
-- Consumes: OCR writes now being remote-id-keyed (Task 3).
-- Produces: OCR search joins `asset_fts` directly to `remote_asset_entity` on `id`, the same way label search already does — the checksum-join / local-id-resolution branch for OCR results is removed.
+- Consumes: OCR writes are remote-id-keyed as of Task 3 (`OcrMlSchema.writeOcrText`
+  writes `asset_fts.asset_id` = remote asset id, gated on a remote id being known).
+  `asset_fts` is a real FTS5 virtual table: `CREATE VIRTUAL TABLE asset_fts USING
+  fts5(asset_id UNINDEXED, ocr_text, labels, tokenize = 'unicode61')`
+  (`lib/infrastructure/ml/ocr_ml_schema.dart`).
+- Produces: a new OCR-search step in `SearchHandler._search()`, added alongside
+  the existing label-search and filename-search steps (same "collect matching
+  remote ids into a set" pattern already used there — see the existing label
+  search block for the exact shape to match: try/catch with `_log.warning` on
+  failure, filtered to `r.deleted_at IS NULL`, joined to `remote_asset_entity`
+  on `id`). Use FTS5 `MATCH` against `asset_fts.ocr_text` (not a `LIKE` scan —
+  `asset_fts` is a real FTS5 index, unlike `asset_label_entity` which is a
+  plain table) joined directly to `remote_asset_entity.id`, matching how label
+  search already resolves ids (no checksum join, no local-id resolution — OCR
+  is remote-only, same as labels, per this file's own header comment). Handle
+  FTS5 query-syntax errors from arbitrary user input safely (e.g. quote the
+  search term as an FTS5 phrase literal rather than passing it raw to `MATCH`)
+  so a search containing FTS5 special characters degrades to "no OCR matches"
+  rather than throwing.
 
-- [ ] **Step 1: Write a failing test if a test file exists for this handler; otherwise, identify the manual verification path (e.g. running the app and searching for known OCR text) and state it explicitly here rather than skipping verification.**
+- [ ] **Step 1: Write a failing test** in `search_handler_test.dart` proving a
+  search term matching an asset's `asset_fts.ocr_text` (keyed by remote id)
+  returns that asset. Confirm it fails against the current code (no OCR search
+  exists yet).
 
 - [ ] **Step 2: Implement**
 
-- [ ] **Step 3: Verify (automated test pass, or the manual path identified in Step 1)**
+- [ ] **Step 3: Run `search_handler_test.dart`, verify pass — including the
+  existing tests for label/filename search, to confirm no regression.**
 
 - [ ] **Step 4: Commit**
 
