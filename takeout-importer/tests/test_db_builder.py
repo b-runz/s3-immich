@@ -1,10 +1,15 @@
 import os
+import re
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from db_builder import DbBuilder
+from db_builder import DbBuilder, iso8601_from_epoch_ms
+from scanner import TakeoutPhoto
+
+_ISO8601_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.000Z$")
 
 
 class _BBox:
@@ -43,12 +48,12 @@ class DbBuilderScanPresenceTableTest(unittest.TestCase):
     """Regression coverage for the "attempted vs found" gap: a photo the PC
     importer scanned and genuinely found nothing in (no face/text/label rows)
     must still be distinguishable from a photo that was never scanned. The
-    presence tables (asset_face_scan_entity / asset_ocr_scan_entity /
-    asset_label_scan_entity) are how migrate.py records "attempted"
-    independently of whatever the scan happened to find.
+    single `asset_scan_entity(asset_id, kind)` table is how migrate.py
+    records "attempted" independently of whatever the scan happened to find,
+    for all three kinds ('face' | 'ocr' | 'label').
     """
 
-    def test_scan_presence_tables_exist(self):
+    def test_asset_scan_entity_exists_and_old_per_kind_tables_are_gone(self):
         db = DbBuilder(":memory:")
         tables = {
             r[0]
@@ -56,64 +61,134 @@ class DbBuilderScanPresenceTableTest(unittest.TestCase):
                 "SELECT name FROM sqlite_master WHERE type IN ('table', 'view')"
             ).fetchall()
         }
-        self.assertIn("asset_face_scan_entity", tables)
-        self.assertIn("asset_ocr_scan_entity", tables)
-        self.assertIn("asset_label_scan_entity", tables)
+        self.assertIn("asset_scan_entity", tables)
+        self.assertNotIn("asset_face_scan_entity", tables)
+        self.assertNotIn("asset_ocr_scan_entity", tables)
+        self.assertNotIn("asset_label_scan_entity", tables)
         db.close()
 
-    def test_mark_face_scanned_records_presence_even_with_no_faces_found(self):
+    def test_asset_scan_entity_has_composite_primary_key(self):
         db = DbBuilder(":memory:")
-        # No insert_face call at all — simulates a photo where face
-        # detection ran and found zero faces.
-        db.mark_face_scanned("asset-1")
+        cols = db.conn().execute("PRAGMA table_info(asset_scan_entity)").fetchall()
+        by_name = {r[1]: r for r in cols}
+        self.assertIn("asset_id", by_name)
+        self.assertIn("kind", by_name)
+        # PRAGMA table_info's `pk` field is the 1-based position in the PK,
+        # 0 if not part of it — both columns must be part of a composite key.
+        self.assertGreater(by_name["asset_id"][5], 0)
+        self.assertGreater(by_name["kind"][5], 0)
+        db.close()
 
-        row = db.conn().execute(
-            "SELECT asset_id FROM asset_face_scan_entity WHERE asset_id = 'asset-1'"
-        ).fetchone()
-        self.assertIsNotNone(row)
+    def test_mark_scanned_records_presence_even_with_no_results_found(self):
+        db = DbBuilder(":memory:")
+        # No insert_face/insert_label/insert_ocr_text call at all — simulates
+        # a photo where each scan ran and found nothing.
+        for kind in ("face", "ocr", "label"):
+            db.mark_scanned("asset-1", kind)
+
+        rows = db.conn().execute(
+            "SELECT kind FROM asset_scan_entity WHERE asset_id = 'asset-1' ORDER BY kind"
+        ).fetchall()
+        self.assertEqual([r["kind"] for r in rows], ["face", "label", "ocr"])
         face_rows = db.conn().execute(
             "SELECT COUNT(*) AS cnt FROM asset_face_entity WHERE asset_id = 'asset-1'"
         ).fetchone()
         self.assertEqual(face_rows["cnt"], 0)
         db.close()
 
-    def test_mark_ocr_scanned_records_presence_even_with_no_text_found(self):
+    def test_mark_scanned_is_idempotent(self):
         db = DbBuilder(":memory:")
-        db.mark_ocr_scanned("asset-1")
-
-        row = db.conn().execute(
-            "SELECT asset_id FROM asset_ocr_scan_entity WHERE asset_id = 'asset-1'"
-        ).fetchone()
-        self.assertIsNotNone(row)
-        fts_rows = db.conn().execute(
-            "SELECT COUNT(*) AS cnt FROM asset_fts WHERE asset_id = 'asset-1'"
-        ).fetchone()
-        self.assertEqual(fts_rows["cnt"], 0)
-        db.close()
-
-    def test_mark_label_scanned_records_presence_even_with_no_labels_found(self):
-        db = DbBuilder(":memory:")
-        db.mark_label_scanned("asset-1")
-
-        row = db.conn().execute(
-            "SELECT asset_id FROM asset_label_scan_entity WHERE asset_id = 'asset-1'"
-        ).fetchone()
-        self.assertIsNotNone(row)
-        label_rows = db.conn().execute(
-            "SELECT COUNT(*) AS cnt FROM asset_label_entity WHERE asset_id = 'asset-1'"
-        ).fetchone()
-        self.assertEqual(label_rows["cnt"], 0)
-        db.close()
-
-    def test_mark_face_scanned_is_idempotent(self):
-        db = DbBuilder(":memory:")
-        db.mark_face_scanned("asset-1")
-        db.mark_face_scanned("asset-1")  # must not raise (INSERT OR IGNORE)
+        db.mark_scanned("asset-1", "face")
+        db.mark_scanned("asset-1", "face")  # must not raise (INSERT OR IGNORE)
 
         rows = db.conn().execute(
-            "SELECT COUNT(*) AS cnt FROM asset_face_scan_entity WHERE asset_id = 'asset-1'"
+            "SELECT COUNT(*) AS cnt FROM asset_scan_entity "
+            "WHERE asset_id = 'asset-1' AND kind = 'face'"
         ).fetchone()
         self.assertEqual(rows["cnt"], 1)
+        db.close()
+
+    def test_mark_scanned_keeps_kinds_independent_per_asset(self):
+        db = DbBuilder(":memory:")
+        db.mark_scanned("asset-1", "face")
+        # Marking a different kind for the same asset must be a distinct row
+        # (composite PK), not silently ignored as a duplicate.
+        db.mark_scanned("asset-1", "ocr")
+
+        rows = db.conn().execute(
+            "SELECT COUNT(*) AS cnt FROM asset_scan_entity WHERE asset_id = 'asset-1'"
+        ).fetchone()
+        self.assertEqual(rows["cnt"], 2)
+        db.close()
+
+
+class LocalAssetEntitySchemaTest(unittest.TestCase):
+    def test_face_processed_column_is_removed(self):
+        db = DbBuilder(":memory:")
+        cols = {r[1] for r in db.conn().execute("PRAGMA table_info(local_asset_entity)").fetchall()}
+        self.assertNotIn("face_processed", cols)
+        db.close()
+
+
+class DbBuilderDateFormatTest(unittest.TestCase):
+    """The PC importer must write dates in the exact ISO-8601 shape the
+    phone's Drift schema already stores them in — millisecond-precision
+    UTC with a literal '.000Z' suffix (not real sub-second precision) — so
+    the phone no longer has to sniff/convert epoch-ms integers on merge.
+    """
+
+    def test_iso8601_from_epoch_ms_matches_phone_format(self):
+        # 2021-01-01T00:00:00Z == 1609459200000 ms since epoch.
+        self.assertEqual(
+            iso8601_from_epoch_ms(1609459200000), "2021-01-01T00:00:00.000Z"
+        )
+
+    def test_iso8601_from_epoch_ms_has_no_real_sub_second_precision(self):
+        # 500ms into the second must still format as :00.000Z, matching the
+        # phone's strftime('%Y-%m-%dT%H:%M:%S.000Z', epoch_ms/1000, 'unixepoch')
+        # which only has second resolution.
+        self.assertEqual(
+            iso8601_from_epoch_ms(1609459200500), "2021-01-01T00:00:00.000Z"
+        )
+
+    def test_insert_asset_writes_iso8601_text_dates(self):
+        db = DbBuilder(":memory:")
+        db.insert_owner("owner-1", "Test", "test@example.com")
+        with tempfile.NamedTemporaryFile(suffix=".jpg", delete=False) as f:
+            f.write(b"fake-image-bytes")
+            tmp_path = f.name
+        try:
+            photo = TakeoutPhoto(
+                local_path=tmp_path, filename="a.jpg", extension="jpg",
+                is_video=False, sidecar=None,
+            )
+            db.insert_asset("asset-1", photo, "sum", "owner-1", 1609459200000)
+
+            row = db.conn().execute(
+                "SELECT created_at, updated_at, local_date_time, uploaded_at "
+                "FROM remote_asset_entity WHERE id = 'asset-1'"
+            ).fetchone()
+            for col in ("created_at", "updated_at", "local_date_time", "uploaded_at"):
+                self.assertRegex(row[col], _ISO8601_RE, msg=f"{col}={row[col]!r}")
+
+            exif_row = db.conn().execute(
+                "SELECT date_time_original FROM remote_exif_entity WHERE asset_id = 'asset-1'"
+            ).fetchone()
+            self.assertRegex(exif_row["date_time_original"], _ISO8601_RE)
+        finally:
+            db.close()
+            os.unlink(tmp_path)
+
+    def test_insert_album_writes_iso8601_text_dates(self):
+        db = DbBuilder(":memory:")
+        db.insert_owner("owner-1", "Test", "test@example.com")
+        db.insert_album("album-1", "Vacation", "owner-1")
+
+        row = db.conn().execute(
+            "SELECT created_at, updated_at FROM remote_album_entity WHERE id = 'album-1'"
+        ).fetchone()
+        self.assertRegex(row["created_at"], _ISO8601_RE)
+        self.assertRegex(row["updated_at"], _ISO8601_RE)
         db.close()
 
 

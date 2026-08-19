@@ -61,18 +61,18 @@ CREATE TABLE IF NOT EXISTS remote_asset_entity (
   id TEXT NOT NULL,
   name TEXT NOT NULL,
   type INTEGER NOT NULL,
-  created_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now') * 1000),
-  updated_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now') * 1000),
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%S.000Z', 'now')),
+  updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%S.000Z', 'now')),
   width INTEGER,
   height INTEGER,
   duration_ms INTEGER,
   checksum TEXT NOT NULL,
   is_favorite INTEGER NOT NULL DEFAULT 0 CHECK (is_favorite IN (0, 1)),
   owner_id TEXT NOT NULL REFERENCES user_entity (id) ON DELETE CASCADE,
-  local_date_time INTEGER,
+  local_date_time TEXT,
   thumb_hash TEXT,
-  deleted_at INTEGER,
-  uploaded_at INTEGER,
+  deleted_at TEXT,
+  uploaded_at TEXT,
   live_photo_video_id TEXT,
   visibility INTEGER NOT NULL DEFAULT 0,
   stack_id TEXT,
@@ -89,7 +89,7 @@ CREATE TABLE IF NOT EXISTS remote_exif_entity (
   city TEXT,
   state TEXT,
   country TEXT,
-  date_time_original INTEGER,
+  date_time_original TEXT,
   description TEXT,
   height INTEGER,
   width INTEGER,
@@ -116,8 +116,8 @@ CREATE TABLE IF NOT EXISTS remote_album_entity (
   id TEXT NOT NULL,
   name TEXT NOT NULL,
   description TEXT NOT NULL DEFAULT '',
-  created_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now') * 1000),
-  updated_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now') * 1000),
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%S.000Z', 'now')),
+  updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%S.000Z', 'now')),
   thumbnail_asset_id TEXT REFERENCES remote_asset_entity (id) ON DELETE SET NULL,
   is_activity_enabled INTEGER NOT NULL DEFAULT 1 CHECK (is_activity_enabled IN (0, 1)),
   "order" INTEGER NOT NULL DEFAULT 0,
@@ -242,7 +242,6 @@ CREATE TABLE IF NOT EXISTS local_asset_entity (
   longitude REAL,
   i_cloud_id TEXT,
   playback_style INTEGER NOT NULL DEFAULT 0,
-  face_processed INTEGER NOT NULL DEFAULT 0 CHECK (face_processed IN (0, 1)),
   PRIMARY KEY (id)
 ) WITHOUT ROWID, STRICT;
 """
@@ -349,27 +348,18 @@ CREATE VIRTUAL TABLE IF NOT EXISTS asset_fts USING fts5(
 );
 """
 
-# Presence tables: one row per (remote) asset_id means "a scan of this type
-# was attempted for this image", regardless of outcome. Without these, the
-# mobile app's face_processed/ocr_processed/labels_processed flags have no
-# way to tell "never scanned" apart from "scanned, genuinely found nothing"
-# for an asset scanned by a *different* device (e.g. this importer) — a
-# no-face landscape photo produces zero asset_face_entity rows either way.
-_CREATE_ASSET_FACE_SCAN_ENTITY = """
-CREATE TABLE IF NOT EXISTS asset_face_scan_entity (
-  asset_id TEXT PRIMARY KEY
-);
-"""
-
-_CREATE_ASSET_OCR_SCAN_ENTITY = """
-CREATE TABLE IF NOT EXISTS asset_ocr_scan_entity (
-  asset_id TEXT PRIMARY KEY
-);
-"""
-
-_CREATE_ASSET_LABEL_SCAN_ENTITY = """
-CREATE TABLE IF NOT EXISTS asset_label_scan_entity (
-  asset_id TEXT PRIMARY KEY
+# Presence table: one row per (asset_id, kind) means "a scan of that kind
+# ('face' | 'ocr' | 'label') was attempted for this image", regardless of
+# outcome. Without this, "processed" has no way to tell "never scanned" apart
+# from "scanned, genuinely found nothing" for an asset scanned by a *different*
+# device (e.g. this importer) — a no-face landscape photo produces zero
+# asset_face_entity rows either way. Replaces the three near-identical
+# per-kind presence tables this used to be split across.
+_CREATE_ASSET_SCAN_ENTITY = """
+CREATE TABLE IF NOT EXISTS asset_scan_entity (
+  asset_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  PRIMARY KEY (asset_id, kind)
 );
 """
 
@@ -426,9 +416,7 @@ _ALL_TABLES = [
     _CREATE_ASSET_LABEL_ENTITY,
     _CREATE_LABEL_EMBEDDING_ENTITY,
     _CREATE_ASSET_FTS,
-    _CREATE_ASSET_FACE_SCAN_ENTITY,
-    _CREATE_ASSET_OCR_SCAN_ENTITY,
-    _CREATE_ASSET_LABEL_SCAN_ENTITY,
+    _CREATE_ASSET_SCAN_ENTITY,
 ]
 
 
@@ -442,6 +430,18 @@ def apply_pragmas(conn: sqlite3.Connection) -> None:
 
 def set_schema_version(conn: sqlite3.Connection, version: int = 29) -> None:
     conn.execute(f"PRAGMA user_version = {version}")
+
+
+def iso8601_from_epoch_ms(epoch_ms: int) -> str:
+    """Formats an epoch-ms integer as the exact ISO-8601 text shape the
+    phone's Drift schema stores dates in: millisecond-precision UTC with a
+    literal '.000Z' suffix (not real sub-second precision) — equivalent to
+    the phone's own `strftime('%Y-%m-%dT%H:%M:%S.000Z', epoch_ms/1000,
+    'unixepoch')`. Writing this shape at the source means the phone's merge
+    code no longer needs to sniff/convert epoch-ms integers on every pull()."""
+    return datetime.fromtimestamp(epoch_ms / 1000, tz=timezone.utc).strftime(
+        "%Y-%m-%dT%H:%M:%S.000Z"
+    )
 
 
 def album_id_for(folder_name: str) -> str:
@@ -512,14 +512,17 @@ class DbBuilder:
         asset_type = 1 if not photo.is_video else 2
         duration_ms = probe_duration_ms(photo.local_path) if photo.is_video else None
 
+        created_at = iso8601_from_epoch_ms(created_ms)
+        updated_at = iso8601_from_epoch_ms(now_ms)
+
         self._conn.execute("""
             INSERT OR IGNORE INTO remote_asset_entity
               (id, name, type, created_at, updated_at, checksum,
                is_favorite, owner_id, local_date_time, visibility,
                uploaded_at, source_device_id, duration_ms)
             VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, 0, ?, 'google-takeout', ?)
-        """, (asset_id, photo.filename, asset_type, created_ms,
-              now_ms, checksum, owner_id, created_ms, now_ms, duration_ms))
+        """, (asset_id, photo.filename, asset_type, created_at,
+              updated_at, checksum, owner_id, created_at, updated_at, duration_ms))
 
         self._conn.execute("""
             INSERT OR IGNORE INTO remote_exif_entity
@@ -527,36 +530,21 @@ class DbBuilder:
                description, file_size)
             VALUES (?, ?, ?, ?, ?, ?)
         """, (asset_id,
-              created_ms,
+              created_at,
               sidecar.latitude if sidecar else None,
               sidecar.longitude if sidecar else None,
               sidecar.description if sidecar else None,
               os.path.getsize(photo.local_path)))
 
-    def mark_face_scanned(self, asset_id: str) -> None:
-        """Records that a face-detection scan was attempted for asset_id,
-        regardless of whether any face was found. Must be called
-        unconditionally after every attempted scan (not just when faces are
-        found) — see module docstring on the presence tables above."""
+    def mark_scanned(self, asset_id: str, kind: str) -> None:
+        """Records that a scan of `kind` ('face' | 'ocr' | 'label') was
+        attempted for asset_id, regardless of whether anything was found.
+        Must be called unconditionally after every attempted scan (not just
+        when results are found) — see module docstring on asset_scan_entity
+        above."""
         self._conn.execute(
-            "INSERT OR IGNORE INTO asset_face_scan_entity (asset_id) VALUES (?)",
-            (asset_id,),
-        )
-
-    def mark_ocr_scanned(self, asset_id: str) -> None:
-        """Records that an OCR scan was attempted for asset_id, regardless
-        of whether any text was found."""
-        self._conn.execute(
-            "INSERT OR IGNORE INTO asset_ocr_scan_entity (asset_id) VALUES (?)",
-            (asset_id,),
-        )
-
-    def mark_label_scanned(self, asset_id: str) -> None:
-        """Records that a label scan was attempted for asset_id, regardless
-        of whether any labels were found."""
-        self._conn.execute(
-            "INSERT OR IGNORE INTO asset_label_scan_entity (asset_id) VALUES (?)",
-            (asset_id,),
+            "INSERT OR IGNORE INTO asset_scan_entity (asset_id, kind) VALUES (?, ?)",
+            (asset_id, kind),
         )
 
     def insert_face(self, face_id: str, asset_id: str, person_id: str, bbox) -> None:
@@ -596,12 +584,12 @@ class DbBuilder:
             pass
 
     def insert_album(self, album_id: str, name: str, owner_id: str) -> None:
-        now_ms = int(datetime.now(tz=timezone.utc).timestamp() * 1000)
+        now_iso = iso8601_from_epoch_ms(int(datetime.now(tz=timezone.utc).timestamp() * 1000))
         self._conn.execute("""
             INSERT OR IGNORE INTO remote_album_entity
               (id, name, description, created_at, updated_at, "order")
             VALUES (?, ?, '', ?, ?, 0)
-        """, (album_id, name, now_ms, now_ms))
+        """, (album_id, name, now_iso, now_iso))
         # role 2 = owner (AlbumUserRole enum: editor=0, viewer=1, owner=2)
         self._conn.execute("""
             INSERT OR IGNORE INTO remote_album_user_entity (album_id, user_id, role)
