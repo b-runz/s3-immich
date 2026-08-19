@@ -12,11 +12,10 @@ import 'package:immich_mobile/utils/nominatim.dart';
 
 /// Handles /search/* routes entirely from local SQLite — no Immich server needed.
 ///
-/// Strategy: three flat LIKE queries (labels, local filenames, remote filenames),
-/// collect all matching IDs, then batch-fetch full rows and map to AssetResponseDto
-/// JSON. No multi-table JOINs — avoids sync-timing gaps between the ML pipeline
-/// (which writes asset_label_entity with photo_manager IDs) and the Immich
-/// background-sync (which writes local_asset_entity).
+/// Strategy: a handful of flat text queries (labels, OCR text, local
+/// filenames, remote filenames) — LIKE scans except OCR, which uses FTS5
+/// MATCH — collect all matching IDs, then batch-fetch full rows and map to
+/// AssetResponseDto JSON.
 class SearchHandler {
   // local_api_client.dart builds a fresh SearchHandler for every /search/* call
   // (i.e. every debounced keystroke), so the default client must be shared —
@@ -120,6 +119,41 @@ class SearchHandler {
     } catch (e, st) {
       // Log the type, not `e` — see the note in _embedQuery about API keys.
       _log.warning('Query translation failed: ${e.runtimeType}', null, st);
+    }
+
+    // OCR text (PC-side) — asset_fts.asset_id is an S3 key, same as labels.
+    // asset_fts is a real FTS5 virtual table, so this uses MATCH (a proper
+    // index lookup) rather than a LIKE scan. FTS5's MATCH argument is parsed
+    // as an FTS5 query expression, not a plain string — characters like
+    // `"`, `*`, `:`, `-`, `(`, `)` are syntactically meaningful and raw user
+    // input containing them (e.g. a lone `"`) throws an fts5 syntax error.
+    // Quoting the term as an FTS5 phrase literal (doubling embedded quotes,
+    // the standard FTS5 phrase-escaping rule) sidesteps that: the term is
+    // always treated as literal text to match, never as query syntax, so a
+    // search containing special characters degrades to "no OCR matches"
+    // instead of throwing.
+    //
+    // No translated-term OCR search (unlike labels below): labels come from a
+    // small, curated ML vocabulary, so translating the query and re-running
+    // the same exact match is reliable. OCR text is whatever language was
+    // photographed, uncontrolled and unpredictable — translating the query
+    // to English and expecting it to line up with arbitrary receipt/sign/
+    // document text is unlikely to help and would just add noise.
+    try {
+      final ftsPhrase = '"${query.replaceAll('"', '""')}"';
+      final rows = await _db
+          .customSelect(
+            '''SELECT DISTINCT f.asset_id
+           FROM asset_fts f
+           JOIN remote_asset_entity r ON r.id = f.asset_id
+           WHERE f.ocr_text MATCH ?
+             AND r.deleted_at IS NULL''',
+            variables: [Variable.withString(ftsPhrase)],
+          )
+          .get();
+      remoteIds.addAll(rows.map((r) => r.data['asset_id'] as String));
+    } catch (e, st) {
+      _log.warning('OCR search failed', e, st);
     }
 
     // Remote filename.

@@ -10,6 +10,7 @@ import 'package:immich_mobile/infrastructure/entities/remote_asset.entity.drift.
 import 'package:immich_mobile/infrastructure/entities/user.entity.drift.dart';
 import 'package:immich_mobile/infrastructure/local_server/handlers/search_handler.dart';
 import 'package:immich_mobile/infrastructure/ml/label_ml_schema.dart';
+import 'package:immich_mobile/infrastructure/ml/ocr_ml_schema.dart';
 import 'package:immich_mobile/infrastructure/repositories/db.repository.dart';
 
 void main() {
@@ -18,6 +19,7 @@ void main() {
   setUp(() async {
     db = Drift(drift.DatabaseConnection(NativeDatabase.memory(), closeStreamsSynchronously: true));
     await LabelMlSchema.ensureSchema(db);
+    await OcrMlSchema.ensureSchema(db);
   });
 
   tearDown(() async {
@@ -135,6 +137,33 @@ void main() {
     );
   }
 
+  // A photographed receipt with OCR text indexed into asset_fts, keyed by the
+  // remote id — mirrors what OcrMlSchema.writeOcrText produces once an
+  // asset's remote id is known.
+  Future<void> insertReceiptWithOcrText(String ocrText) async {
+    await db
+        .into(db.userEntity)
+        .insert(UserEntityCompanion.insert(id: 'user-1', email: 'user-1@test.dev', name: 'User 1'));
+    await db
+        .into(db.remoteAssetEntity)
+        .insert(
+          RemoteAssetEntityCompanion.insert(
+            id: 'asset-3',
+            name: 'receipt.jpg',
+            type: AssetType.image,
+            checksum: 'checksum-3',
+            ownerId: 'user-1',
+            visibility: AssetVisibility.timeline,
+            createdAt: drift.Value(DateTime(2023, 1, 1)),
+            updatedAt: drift.Value(DateTime(2023, 1, 1)),
+          ),
+        );
+    await db.customStatement(
+      "INSERT INTO asset_fts(asset_id, ocr_text, labels) VALUES (?, ?, '')",
+      ['asset-3', ocrText],
+    );
+  }
+
   Future<Map<String, dynamic>> search(String query, {http.Client? httpClient}) async {
     final handler = SearchHandler(db, httpClient: httpClient);
     final response = await handler.handle('/search/smart', 'POST', {'query': query});
@@ -174,5 +203,33 @@ void main() {
     final items = (body['assets'] as Map<String, dynamic>)['items'] as List;
     expect(items, hasLength(1), reason: 'name:da from namedetails should match the Danish query');
     expect(items.first['id'], 'asset-2');
+  });
+
+  test('a search term matching asset_fts.ocr_text (keyed by remote id) returns that asset', () async {
+    await insertReceiptWithOcrText('Total: 42.00 Coffee Shop Receipt');
+    final body = await search('coffee', httpClient: mockNominatimFor('nominatim.openstreetmap.org', '[]'));
+    final items = (body['assets'] as Map<String, dynamic>)['items'] as List;
+    expect(items, hasLength(1));
+    expect(items.first['id'], 'asset-3');
+  });
+
+  test('a search term containing FTS5 special characters does not throw and yields no OCR matches', () async {
+    await insertReceiptWithOcrText('Total: 42.00 Coffee Shop Receipt');
+    // '"' alone is invalid FTS5 query syntax when passed raw to MATCH — it must
+    // be escaped/quoted safely rather than throwing an uncaught fts5 syntax error.
+    final body = await search('"hello', httpClient: mockNominatimFor('nominatim.openstreetmap.org', '[]'));
+    final items = (body['assets'] as Map<String, dynamic>)['items'] as List;
+    expect(items, isEmpty);
+  });
+
+  test('a legitimate OCR match still succeeds when the query contains an FTS5 special character (hyphen)', () async {
+    // Proves the phrase-escaping doesn't just fall back to "no results" for any
+    // special character — a query that legitimately contains one (unlike a bare
+    // stray quote) still finds its match once safely quoted as an FTS5 phrase.
+    await insertReceiptWithOcrText('Invoice for e-commerce order #4471');
+    final body = await search('e-commerce', httpClient: mockNominatimFor('nominatim.openstreetmap.org', '[]'));
+    final items = (body['assets'] as Map<String, dynamic>)['items'] as List;
+    expect(items, hasLength(1));
+    expect(items.first['id'], 'asset-3');
   });
 }
