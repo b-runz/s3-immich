@@ -16,10 +16,6 @@ void main() {
     // The constructor fires LabelMlSchema.ensureSchema as a discarded
     // future (matches existing behaviour); give it a tick to finish.
     await Future.delayed(Duration.zero);
-    await db.customStatement('''
-      INSERT INTO local_asset_entity (id, name, type)
-      VALUES ('local-1', 'a.jpg', 1)
-    ''');
   });
 
   tearDown(() async {
@@ -27,63 +23,72 @@ void main() {
   });
 
   group('AssetLabelRepository.replaceLabels', () {
-    test('sets labels_processed=2 when labels are found', () async {
-      await repo.replaceLabels('local-1', [
+    test('writes labels keyed by the remote id, not the local id — regression for the '
+        'behavior change where label writes now wait for a remote id like face '
+        'detection already does', () async {
+      await repo.replaceLabels([
+        const AssetLabel(label: 'cat', confidence: 0.9, source: LabelSource.imageLabeler),
+      ], remoteAssetId: 'remote-1');
+
+      final remoteRows = await db.customSelect(
+        'SELECT label FROM asset_label_entity WHERE asset_id = ?',
+        variables: [drift.Variable.withString('remote-1')],
+      ).get();
+      expect(remoteRows.map((r) => r.data['label']), contains('cat'));
+
+      // Nothing should land keyed by any other id (in particular, not a local id).
+      final otherRows = await db.customSelect(
+        "SELECT asset_id FROM asset_label_entity WHERE asset_id != 'remote-1'",
+      ).get();
+      expect(otherRows, isEmpty);
+    });
+
+    test('records a presence row (kind=label) keyed by the remote id', () async {
+      await repo.replaceLabels([], remoteAssetId: 'remote-1');
+
+      final rows = await db.customSelect('SELECT asset_id, kind FROM asset_scan_entity').get();
+      expect(rows.map((r) => (r.data['asset_id'], r.data['kind'])), contains(('remote-1', 'label')));
+    });
+
+    test('does nothing when no remote id is known yet — no write, no presence row', () async {
+      await repo.replaceLabels([
         const AssetLabel(label: 'cat', confidence: 0.9, source: LabelSource.imageLabeler),
       ]);
 
-      expect(await repo.isLabelsProcessed('local-1'), isTrue);
-      final row = await db.customSelect(
-        'SELECT labels_processed FROM local_asset_entity WHERE id = ?',
-        variables: [drift.Variable.withString('local-1')],
-      ).getSingle();
-      expect(row.data['labels_processed'], 2);
+      final labelRows = await db.customSelect('SELECT * FROM asset_label_entity').get();
+      expect(labelRows, isEmpty);
+      final scanRows = await db.customSelect('SELECT * FROM asset_scan_entity').get();
+      expect(scanRows, isEmpty);
     });
 
-    test('sets labels_processed=1 (not 0) when no labels are found — regression '
-        'for the "attempted vs found" gap', () async {
-      await repo.replaceLabels('local-1', []);
+    test('replaces (not appends) labels for the same remote id on a second call', () async {
+      await repo.replaceLabels([
+        const AssetLabel(label: 'cat', confidence: 0.9, source: LabelSource.imageLabeler),
+      ], remoteAssetId: 'remote-1');
+      await repo.replaceLabels([
+        const AssetLabel(label: 'dog', confidence: 0.8, source: LabelSource.imageLabeler),
+      ], remoteAssetId: 'remote-1');
 
-      expect(await repo.isLabelsProcessed('local-1'), isTrue);
-      final row = await db.customSelect(
-        'SELECT labels_processed FROM local_asset_entity WHERE id = ?',
-        variables: [drift.Variable.withString('local-1')],
-      ).getSingle();
-      expect(row.data['labels_processed'], 1);
-    });
-
-    test('records a presence row keyed by the remote id when one is known', () async {
-      await repo.replaceLabels('local-1', [], remoteAssetId: 'remote-1');
-
-      final rows = await db.customSelect('SELECT asset_id FROM asset_label_scan_entity').get();
-      expect(rows.map((r) => r.data['asset_id']), contains('remote-1'));
-    });
-
-    test('does not record a presence row when no remote id is known', () async {
-      await repo.replaceLabels('local-1', []);
-
-      final rows = await db.customSelect('SELECT asset_id FROM asset_label_scan_entity').get();
-      expect(rows, isEmpty);
+      final rows = await db.customSelect(
+        'SELECT label FROM asset_label_entity WHERE asset_id = ?',
+        variables: [drift.Variable.withString('remote-1')],
+      ).get();
+      expect(rows.map((r) => r.data['label']), ['dog']);
     });
   });
 
   group('AssetLabelRepository.isLabelsProcessed', () {
     test('returns false when never scanned', () async {
-      expect(await repo.isLabelsProcessed('local-1'), isFalse);
+      expect(await repo.isLabelsProcessed('remote-1'), isFalse);
     });
 
-    test('returns true for both "scanned, nothing found" (1) and "scanned, found" (2)', () async {
-      await db.customStatement(
-        'UPDATE local_asset_entity SET labels_processed = 1 WHERE id = ?',
-        ['local-1'],
-      );
-      expect(await repo.isLabelsProcessed('local-1'), isTrue);
+    test('returns false when no remote id is known', () async {
+      expect(await repo.isLabelsProcessed(null), isFalse);
+    });
 
-      await db.customStatement(
-        'UPDATE local_asset_entity SET labels_processed = 2 WHERE id = ?',
-        ['local-1'],
-      );
-      expect(await repo.isLabelsProcessed('local-1'), isTrue);
+    test('returns true once a label scan has been recorded for that remote id, regardless of outcome', () async {
+      await repo.replaceLabels([], remoteAssetId: 'remote-1');
+      expect(await repo.isLabelsProcessed('remote-1'), isTrue);
     });
   });
 }

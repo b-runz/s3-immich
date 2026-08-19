@@ -82,7 +82,7 @@ void main() {
       ''');
     });
 
-    test('writes ocr_text and indexes it into asset_fts when text is found', () async {
+    test('writes ocr_text to local_asset_entity regardless of remote id', () async {
       await OcrMlSchema.writeOcrText(db, 'local-1', 'hello world');
 
       final row = await db.customSelect(
@@ -90,12 +90,6 @@ void main() {
         variables: [drift.Variable.withString('local-1')],
       ).getSingle();
       expect(row.data['ocr_text'], 'hello world');
-
-      final fts = await db.customSelect(
-        'SELECT ocr_text FROM asset_fts WHERE asset_id = ?',
-        variables: [drift.Variable.withString('local-1')],
-      ).getSingle();
-      expect(fts.data['ocr_text'], 'hello world');
     });
 
     test('writes an empty ocr_text when no text is found', () async {
@@ -106,6 +100,30 @@ void main() {
         variables: [drift.Variable.withString('local-1')],
       ).getSingle();
       expect(row.data['ocr_text'], '');
+    });
+
+    test('indexes ocr_text into asset_fts keyed by the remote id, not the local id — '
+        'regression for the local-id-keyed write this replaces', () async {
+      await OcrMlSchema.writeOcrText(db, 'local-1', 'hello world', remoteAssetId: 'remote-1');
+
+      final byRemote = await db.customSelect(
+        'SELECT ocr_text FROM asset_fts WHERE asset_id = ?',
+        variables: [drift.Variable.withString('remote-1')],
+      ).getSingle();
+      expect(byRemote.data['ocr_text'], 'hello world');
+
+      final byLocal = await db.customSelect(
+        'SELECT ocr_text FROM asset_fts WHERE asset_id = ?',
+        variables: [drift.Variable.withString('local-1')],
+      ).get();
+      expect(byLocal, isEmpty);
+    });
+
+    test('does not write to asset_fts when no remote id is known yet', () async {
+      await OcrMlSchema.writeOcrText(db, 'local-1', 'hello world');
+
+      final rows = await db.customSelect('SELECT * FROM asset_fts').get();
+      expect(rows, isEmpty);
     });
 
     test('records a presence row (kind=ocr) keyed by the remote id when one is known', () async {

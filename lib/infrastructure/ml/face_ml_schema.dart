@@ -68,6 +68,31 @@ class FaceMlSchema {
     ''');
   }
 
+  /// Shared read half of the asset_scan_entity presence check: has a scan of
+  /// [kind] ('face' | 'ocr' | 'label') been attempted for [remoteAssetId],
+  /// regardless of outcome? Used identically by AssetFaceMlRepository,
+  /// AssetLabelRepository, and OcrMlSchema — see the scan-tracking-
+  /// simplification design doc's "One write helper replaces three" section.
+  /// Kept here (rather than duplicated three times) because this file is
+  /// already the one all three depend on, directly or transitively, for the
+  /// table's existence via [ensureScanEntity].
+  static Future<bool> isScanned(DatabaseConnectionUser db, String remoteAssetId, String kind) async {
+    final rows = await db.customSelect(
+      'SELECT 1 FROM asset_scan_entity WHERE asset_id = ? AND kind = ?',
+      variables: [Variable.withString(remoteAssetId), Variable.withString(kind)],
+    ).get();
+    return rows.isNotEmpty;
+  }
+
+  /// Shared write half: records that a scan of [kind] was attempted for
+  /// [remoteAssetId] — found or not, both count as "processed". Idempotent.
+  static Future<void> markScanned(DatabaseConnectionUser db, String remoteAssetId, String kind) async {
+    await db.customStatement(
+      'INSERT OR IGNORE INTO asset_scan_entity (asset_id, kind) VALUES (?, ?)',
+      [remoteAssetId, kind],
+    );
+  }
+
   /// Idempotent: ATTACHes the local-only face_vectors store (as `vectors`)
   /// on [db] and ensures its table exists. Safe to call multiple times on
   /// the same connection and from multiple call sites (AssetFaceMlRepository,

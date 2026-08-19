@@ -2,6 +2,7 @@ import 'package:drift/drift.dart';
 import 'package:flutter/painting.dart' show Rect;
 import 'package:immich_mobile/domain/models/album/local_album.model.dart';
 import 'package:immich_mobile/domain/models/asset/base_asset.model.dart';
+import 'package:immich_mobile/infrastructure/ml/face_ml_schema.dart';
 import 'package:immich_mobile/infrastructure/ml/image_labeler.dart';
 import 'package:immich_mobile/infrastructure/ml/label_ml_schema.dart';
 import 'package:immich_mobile/infrastructure/repositories/db.repository.dart';
@@ -43,79 +44,79 @@ class AssetLabelRepository {
     )).toList();
   }
 
-  /// Replaces the labels for [assetId] (a *local* asset id). Sets
-  /// `labels_processed` to 2 if [labels] is non-empty (something was found)
-  /// or 1 if the scan ran but found nothing — both count as "processed",
-  /// only 0 means "never scanned". If [remoteAssetId] is known, also records
-  /// a presence row keyed by the *remote* id so this scan result propagates
-  /// to other devices on next sync.
+  /// Replaces the labels for [remoteAssetId] and records that a label scan
+  /// was attempted (found or not, via the shared asset_scan_entity presence
+  /// row, kind='label'). No-op if [remoteAssetId] is null: an asset not yet
+  /// uploaded has no remote id to key label data on, so nothing is written
+  /// yet — matches face detection's identical wait-for-remote-id behavior
+  /// (see the scan-tracking-simplification design doc's "Uniform remote-id
+  /// requirement" section). No local-id-keyed partial write to reconcile
+  /// later: once the remote id is known, this is called again and writes
+  /// everything at once.
   Future<void> replaceLabels(
-    String assetId,
     List<AssetLabel> labels, {
     String? remoteAssetId,
   }) async {
-    await _db.customStatement('DELETE FROM asset_label_entity WHERE asset_id = ?', [assetId]);
+    if (remoteAssetId == null) {
+      return;
+    }
+    await _db.customStatement('DELETE FROM asset_label_entity WHERE asset_id = ?', [remoteAssetId]);
     for (final l in labels) {
       await _db.customStatement(
         'INSERT INTO asset_label_entity (asset_id, label, source, confidence, bbox_x, bbox_y, bbox_w, bbox_h) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-        [assetId, l.label, l.source.name, l.confidence, l.boundingBox?.left, l.boundingBox?.top, l.boundingBox?.width, l.boundingBox?.height],
+        [remoteAssetId, l.label, l.source.name, l.confidence, l.boundingBox?.left, l.boundingBox?.top, l.boundingBox?.width, l.boundingBox?.height],
       );
     }
-    await _db.customStatement(
-      'UPDATE local_asset_entity SET labels_processed = ? WHERE id = ?',
-      [labels.isNotEmpty ? 2 : 1, assetId],
-    );
     final labelText = labels.map((l) => l.label).join(' ');
-    await LabelMlSchema.writeLabels(_db, assetId, labelText);
-    if (remoteAssetId != null) {
-      await _db.customStatement(
-        'INSERT OR IGNORE INTO asset_label_scan_entity (asset_id) VALUES (?)',
-        [remoteAssetId],
-      );
-    }
+    await LabelMlSchema.writeLabels(_db, remoteAssetId, labelText);
+    await FaceMlSchema.markScanned(_db, remoteAssetId, 'label');
   }
 
-  /// Assets with `labels_processed = 0` that have a checksum. `DbSyncService
-  /// ._mergeRemoteDb` already flips `labels_processed` to 1 or 2 on pull for
-  /// any local asset an offline bulk-tagging tool has covered (matched by
-  /// checksum), so this flag is the single source of truth for "needs
-  /// labeling" — same convention as `face_processed`. The checksum
-  /// requirement scopes this to backup-selected content: `HashService`
-  /// only computes a checksum for assets in backup-selected albums, so an
-  /// asset with none was never selected for backup and is out of scope for
-  /// labeling (and everything else this app does) entirely.
-  /// Only assets that are actual backup candidates: real image files (ML is
-  /// image-only), with a computed checksum, belonging to a backup-selected
-  /// album. `BackupSelection.none`/`excluded` assets are never uploaded, so
-  /// there's nothing for on-device ML to attach results to — re-sweeping them
-  /// would just re-open the same never-eligible files on every app start.
-  Future<List<String>> getUnlabeledAssetIds() async {
+  /// Local assets that still need a [kind] ('face' | 'ocr' | 'label') scan:
+  /// real image files (ML is image-only) whose checksum matches an already
+  /// merged `remote_asset_entity` row (i.e. the upload is known to the local
+  /// DB) with no `asset_scan_entity` row for [kind] yet, belonging to a
+  /// backup-selected album. Because eligibility itself requires a
+  /// remote_asset_entity match, this is naturally scoped to backup-selected,
+  /// uploaded content — `BackupSelection.none`/`excluded` assets are never
+  /// uploaded, so they never gain a matching remote row and are never
+  /// eligible; nothing here can go stale, since both tables it reads are
+  /// already fully populated as soon as a merge runs. Replaces the old
+  /// `getUnlabeledAssetIds()` cached-flag query — see the scan-tracking-
+  /// simplification design doc's "'Needs processing' becomes one
+  /// parameterized query" section.
+  Future<List<String>> getUnscannedAssetIds(String kind) async {
     final rows = await _db.customSelect(
       '''
-      SELECT lae.id FROM local_asset_entity lae
-      WHERE lae.labels_processed = 0
-        AND lae.type = ?1
-        AND lae.checksum IS NOT NULL AND lae.checksum != ''
+      SELECT l.id FROM local_asset_entity l
+      JOIN remote_asset_entity r ON r.checksum = l.checksum
+      WHERE l.type = ?1
+        AND NOT EXISTS (
+          SELECT 1 FROM asset_scan_entity s WHERE s.asset_id = r.id AND s.kind = ?2
+        )
         AND EXISTS (
           SELECT 1 FROM local_album_asset_entity laa
-          INNER JOIN local_album_entity la ON la.id = laa.album_id
-          WHERE laa.asset_id = lae.id AND la.backup_selection = ?2
+          JOIN local_album_entity la ON la.id = laa.album_id
+          WHERE laa.asset_id = l.id AND la.backup_selection = ?3
         )
       ''',
-      variables: [Variable.withInt(AssetType.image.index), Variable.withInt(BackupSelection.selected.index)],
+      variables: [
+        Variable.withInt(AssetType.image.index),
+        Variable.withString(kind),
+        Variable.withInt(BackupSelection.selected.index),
+      ],
     ).get();
     return rows.map((r) => r.data['id'] as String).toList();
   }
 
-  Future<bool> isLabelsProcessed(String assetId) async {
-    final rows = await _db.customSelect(
-      'SELECT labels_processed FROM local_asset_entity WHERE id = ?',
-      variables: [Variable.withString(assetId)],
-    ).get();
-    if (rows.isEmpty) {
+  /// Whether a label scan has already been attempted for [remoteAssetId]
+  /// (found or not). Always false if [remoteAssetId] is null — nothing to
+  /// look up yet.
+  Future<bool> isLabelsProcessed(String? remoteAssetId) async {
+    if (remoteAssetId == null) {
       return false;
     }
-    return (rows.first.data['labels_processed'] as int? ?? 0) != 0;
+    return FaceMlSchema.isScanned(_db, remoteAssetId, 'label');
   }
 
   AssetLabel _rowToLabel(QueryRow r) {

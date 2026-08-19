@@ -100,35 +100,27 @@ class AssetFaceMlRepository {
     return id;
   }
 
-  /// Marks [assetId] (a *local* asset id) as having had a face-detection
-  /// scan attempted. Sets `face_processed` to 2 if [found] (at least one
-  /// face was detected) or 1 if the scan ran but found nothing — both count
-  /// as "processed", only 0 means "never scanned". If [remoteAssetId] is
-  /// known, also records a presence row keyed by the *remote* id so this
-  /// scan result propagates to other devices on next sync.
-  Future<void> markFaceProcessed(
-    String assetId, {
-    required bool found,
-    String? remoteAssetId,
-  }) async {
-    await _db.customStatement(
-      'UPDATE local_asset_entity SET face_processed = ? WHERE id = ?',
-      [found ? 2 : 1, assetId],
-    );
-    if (remoteAssetId != null) {
-      await _db.customStatement(
-        'INSERT OR IGNORE INTO asset_face_scan_entity (asset_id) VALUES (?)',
-        [remoteAssetId],
-      );
+  /// Records that a face-detection scan was attempted for [remoteAssetId] —
+  /// found or not, both count as "processed" via the shared asset_scan_entity
+  /// presence row (kind='face'). No-op if [remoteAssetId] is null: an asset
+  /// not yet uploaded has no remote id to key a presence row on, so there is
+  /// nothing to record yet (matches OCR/label's identical wait-for-remote-id
+  /// behavior — see the scan-tracking-simplification design doc).
+  Future<void> markFaceProcessed(String? remoteAssetId) async {
+    if (remoteAssetId == null) {
+      return;
     }
+    await FaceMlSchema.markScanned(_db, remoteAssetId, 'face');
   }
 
-  Future<bool> isFaceProcessed(String assetId) async {
-    final rows = await _db.customSelect(
-      'SELECT face_processed FROM local_asset_entity WHERE id = ?',
-      variables: [Variable.withString(assetId)],
-    ).get();
-    return rows.isNotEmpty && (rows.first.data['face_processed'] as int? ?? 0) != 0;
+  /// Whether a face-detection scan has already been attempted for
+  /// [remoteAssetId] (found or not). Always false if [remoteAssetId] is
+  /// null — nothing to look up yet.
+  Future<bool> isFaceProcessed(String? remoteAssetId) async {
+    if (remoteAssetId == null) {
+      return false;
+    }
+    return FaceMlSchema.isScanned(_db, remoteAssetId, 'face');
   }
 
   /// Returns `(personId, created)` where `created` is false if merged into an

@@ -39,12 +39,18 @@ class OcrMlSchema {
     await FaceMlSchema.ensureScanEntity(db);
   }
 
-  /// Writes the OCR result for [assetId] (a *local* asset id). If
-  /// [remoteAssetId] is known (the photo has been uploaded), also records a
-  /// presence row (kind='ocr') keyed by the *remote* id — regardless of
-  /// whether [text] is empty — so this scan result propagates to other
-  /// devices on next sync and "processed" can be computed from that row's
-  /// presence alone.
+  /// Writes the OCR result for [assetId] (a *local* asset id): [text] always
+  /// lands in `local_asset_entity.ocr_text`, a working copy read back
+  /// same-pass by the label step's document classifier.
+  ///
+  /// The searchable/real-data half — indexing into `asset_fts` and recording
+  /// the asset_scan_entity presence row (kind='ocr') — only happens once
+  /// [remoteAssetId] is known, keyed by that *remote* id, not [assetId].
+  /// This matches face detection's existing wait-for-remote-id behavior (see
+  /// the scan-tracking-simplification design doc's "Uniform remote-id
+  /// requirement" section): if the photo isn't uploaded yet there is no
+  /// remote id to key search/presence data on, so nothing is written for
+  /// either — no local-id-keyed partial write to reconcile later.
   static Future<void> writeOcrText(
     Drift db,
     String assetId,
@@ -55,16 +61,14 @@ class OcrMlSchema {
       'UPDATE local_asset_entity SET ocr_text = ? WHERE id = ?',
       [text, assetId],
     );
-    await db.customStatement('DELETE FROM asset_fts WHERE asset_id = ?', [assetId]);
+    if (remoteAssetId == null) {
+      return;
+    }
+    await db.customStatement('DELETE FROM asset_fts WHERE asset_id = ?', [remoteAssetId]);
     await db.customStatement(
       'INSERT INTO asset_fts(asset_id, ocr_text, labels) VALUES (?, ?, ?)',
-      [assetId, text, ''],
+      [remoteAssetId, text, ''],
     );
-    if (remoteAssetId != null) {
-      await db.customStatement(
-        "INSERT OR IGNORE INTO asset_scan_entity (asset_id, kind) VALUES (?, 'ocr')",
-        [remoteAssetId],
-      );
-    }
+    await FaceMlSchema.markScanned(db, remoteAssetId, 'ocr');
   }
 }

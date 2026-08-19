@@ -25,52 +25,36 @@ void main() {
   });
 
   group('AssetFaceMlRepository.markFaceProcessed / isFaceProcessed', () {
-    setUp(() async {
-      await db.customStatement('''
-        INSERT INTO local_asset_entity (id, name, type)
-        VALUES ('local-1', 'a.jpg', 1)
-      ''');
-    });
-
     test('returns false when never scanned', () async {
-      expect(await repo.isFaceProcessed('local-1'), isFalse);
+      expect(await repo.isFaceProcessed('remote-1'), isFalse);
     });
 
-    test('sets face_processed=2 when found is true', () async {
-      await repo.markFaceProcessed('local-1', found: true);
-
-      final row = await db.customSelect(
-        'SELECT face_processed FROM local_asset_entity WHERE id = ?',
-        variables: [drift.Variable.withString('local-1')],
-      ).getSingle();
-      expect(row.data['face_processed'], 2);
-      expect(await repo.isFaceProcessed('local-1'), isTrue);
+    test('returns false when no remote id is known — nothing to look up yet', () async {
+      expect(await repo.isFaceProcessed(null), isFalse);
     });
 
-    test('sets face_processed=1 (not 0) when found is false — regression for '
-        'the "attempted vs found" gap: a photo genuinely scanned and found to '
-        'have zero faces must not look identical to one never scanned', () async {
-      await repo.markFaceProcessed('local-1', found: false);
+    test('records a presence row (kind=face) keyed by the remote id once marked', () async {
+      await repo.markFaceProcessed('remote-1');
 
-      final row = await db.customSelect(
-        'SELECT face_processed FROM local_asset_entity WHERE id = ?',
-        variables: [drift.Variable.withString('local-1')],
-      ).getSingle();
-      expect(row.data['face_processed'], 1);
-      expect(await repo.isFaceProcessed('local-1'), isTrue);
+      expect(await repo.isFaceProcessed('remote-1'), isTrue);
+      final rows = await db.customSelect('SELECT asset_id, kind FROM asset_scan_entity').get();
+      expect(rows.map((r) => (r.data['asset_id'], r.data['kind'])), contains(('remote-1', 'face')));
     });
 
-    test('records a presence row keyed by the remote id when one is known', () async {
-      await repo.markFaceProcessed('local-1', found: false, remoteAssetId: 'remote-1');
+    test('does not record a presence row when no remote id is known — matches '
+        "OCR/label's wait-for-remote-id behavior", () async {
+      await repo.markFaceProcessed(null);
 
-      final rows = await db.customSelect('SELECT asset_id FROM asset_face_scan_entity').get();
-      expect(rows.map((r) => r.data['asset_id']), contains('remote-1'));
+      final rows = await db.customSelect('SELECT asset_id FROM asset_scan_entity').get();
+      expect(rows, isEmpty);
     });
 
-    test('does not record a presence row when no remote id is known', () async {
-      await repo.markFaceProcessed('local-1', found: false);
+    test('is scoped by kind: a face presence row does not make a different kind look scanned', () async {
+      await repo.markFaceProcessed('remote-1');
 
-      final rows = await db.customSelect('SELECT asset_id FROM asset_face_scan_entity').get();
+      final rows = await db.customSelect(
+        "SELECT 1 FROM asset_scan_entity WHERE asset_id = 'remote-1' AND kind = 'ocr'",
+      ).get();
       expect(rows, isEmpty);
     });
   });

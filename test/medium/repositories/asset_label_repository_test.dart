@@ -20,45 +20,65 @@ void main() {
     await ctx.dispose();
   });
 
-  group('getUnlabeledAssetIds', () {
-    test('only returns images with a real checksum in a backup-selected album', () async {
+  group('getUnscannedAssetIds', () {
+    test('only returns images with a matching remote asset in a backup-selected album', () async {
+      final user = await ctx.newUser();
       final selectedAlbum = await ctx.newLocalAlbum(backupSelection: BackupSelection.selected);
       final noneAlbum = await ctx.newLocalAlbum(backupSelection: BackupSelection.none);
       final excludedAlbum = await ctx.newLocalAlbum(backupSelection: BackupSelection.excluded);
 
       final eligible = await ctx.newLocalAsset(type: AssetType.image, checksum: 'abc');
+      await ctx.newRemoteAsset(ownerId: user.id, checksum: 'abc');
       await ctx.newLocalAlbumAsset(albumId: selectedAlbum.id, assetId: eligible.id);
 
       final notSelected = await ctx.newLocalAsset(type: AssetType.image, checksum: 'def');
+      await ctx.newRemoteAsset(ownerId: user.id, checksum: 'def');
       await ctx.newLocalAlbumAsset(albumId: noneAlbum.id, assetId: notSelected.id);
 
       final excluded = await ctx.newLocalAsset(type: AssetType.image, checksum: 'ghi');
+      await ctx.newRemoteAsset(ownerId: user.id, checksum: 'ghi');
       await ctx.newLocalAlbumAsset(albumId: excludedAlbum.id, assetId: excluded.id);
 
       final video = await ctx.newLocalAsset(type: AssetType.video, checksum: 'jkl');
+      await ctx.newRemoteAsset(ownerId: user.id, checksum: 'jkl');
       await ctx.newLocalAlbumAsset(albumId: selectedAlbum.id, assetId: video.id);
 
-      final noChecksum = await ctx.newLocalAsset(type: AssetType.image, checksum: '');
-      await ctx.newLocalAlbumAsset(albumId: selectedAlbum.id, assetId: noChecksum.id);
+      // Not yet uploaded: no matching remote_asset_entity row for this checksum,
+      // so the eligibility join can never match it — replaces the old explicit
+      // "checksum IS NOT NULL" filter now that the join itself enforces this.
+      final notUploaded = await ctx.newLocalAsset(type: AssetType.image, checksum: 'notuploaded');
+      await ctx.newLocalAlbumAsset(albumId: selectedAlbum.id, assetId: notUploaded.id);
 
-      final ids = await sut.getUnlabeledAssetIds();
+      final ids = await sut.getUnscannedAssetIds('label');
 
       expect(ids, [eligible.id]);
     });
 
-    test('excludes assets whose only selected-album membership is also excluded elsewhere', () async {
+    test('excludes assets already recorded as scanned for that kind, but not for a different kind', () async {
+      final user = await ctx.newUser();
       final selectedAlbum = await ctx.newLocalAlbum(backupSelection: BackupSelection.selected);
 
       final alreadyLabeled = await ctx.newLocalAsset(type: AssetType.image, checksum: 'abc');
+      final remote1 = await ctx.newRemoteAsset(ownerId: user.id, checksum: 'abc');
       await ctx.newLocalAlbumAsset(albumId: selectedAlbum.id, assetId: alreadyLabeled.id);
       await ctx.db.customStatement(
-        'UPDATE local_asset_entity SET labels_processed = 1 WHERE id = ?',
-        [alreadyLabeled.id],
+        "INSERT INTO asset_scan_entity (asset_id, kind) VALUES (?, 'label')",
+        [remote1.id],
       );
 
-      final ids = await sut.getUnlabeledAssetIds();
+      final stillNeedsLabel = await ctx.newLocalAsset(type: AssetType.image, checksum: 'def');
+      final remote2 = await ctx.newRemoteAsset(ownerId: user.id, checksum: 'def');
+      await ctx.newLocalAlbumAsset(albumId: selectedAlbum.id, assetId: stillNeedsLabel.id);
+      await ctx.db.customStatement(
+        "INSERT INTO asset_scan_entity (asset_id, kind) VALUES (?, 'ocr')",
+        [remote2.id],
+      );
 
-      expect(ids, isEmpty);
+      final labelIds = await sut.getUnscannedAssetIds('label');
+      final ocrIds = await sut.getUnscannedAssetIds('ocr');
+
+      expect(labelIds, [stillNeedsLabel.id]);
+      expect(ocrIds, [alreadyLabeled.id]);
     });
   });
 }
