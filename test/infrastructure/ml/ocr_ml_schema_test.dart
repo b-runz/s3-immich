@@ -1,6 +1,7 @@
 import 'package:drift/drift.dart' as drift;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:immich_mobile/infrastructure/ml/face_ml_schema.dart';
 import 'package:immich_mobile/infrastructure/ml/ocr_ml_schema.dart';
 import 'package:immich_mobile/infrastructure/repositories/db.repository.dart';
 
@@ -52,6 +53,16 @@ void main() {
         "SELECT name FROM sqlite_master WHERE type='table' AND name='asset_ocr_scan_entity'",
       ).get();
       expect(tables, isEmpty);
+    });
+
+    test('migrates rows from the legacy asset_ocr_scan_entity table into asset_scan_entity before '
+        'dropping it, so a device\'s prior scan history survives the upgrade', () async {
+      await db.customStatement('CREATE TABLE asset_ocr_scan_entity (asset_id TEXT PRIMARY KEY)');
+      await db.customStatement("INSERT INTO asset_ocr_scan_entity (asset_id) VALUES ('asset-1')");
+
+      await OcrMlSchema.ensureSchema(db);
+
+      expect(await FaceMlSchema.isScanned(db, 'asset-1', 'ocr'), isTrue);
     });
 
     test('creates the shared asset_scan_entity table (owned by FaceMlSchema) if not already present', () async {
@@ -138,6 +149,25 @@ void main() {
 
       final rows = await db.customSelect('SELECT asset_id FROM asset_scan_entity').get();
       expect(rows, isEmpty);
+    });
+
+    test('preserves an existing labels column value when re-writing ocr_text for the same asset — '
+        'regression for the DELETE+INSERT that used to clobber labels on every OCR write', () async {
+      // Simulate a row that already has real label data — from a prior
+      // on-device label pass, or merged in from the PC importer — before
+      // this OCR write runs.
+      await db.customStatement(
+        "INSERT INTO asset_fts (asset_id, ocr_text, labels) VALUES ('remote-1', 'old ocr', 'cat dog')",
+      );
+
+      await OcrMlSchema.writeOcrText(db, 'local-1', 'new ocr text', remoteAssetId: 'remote-1');
+
+      final row = await db.customSelect(
+        'SELECT ocr_text, labels FROM asset_fts WHERE asset_id = ?',
+        variables: [drift.Variable.withString('remote-1')],
+      ).getSingle();
+      expect(row.data['ocr_text'], 'new ocr text');
+      expect(row.data['labels'], 'cat dog');
     });
   });
 }

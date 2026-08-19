@@ -1,6 +1,7 @@
 import 'package:drift/drift.dart' as drift;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:immich_mobile/infrastructure/ml/face_ml_schema.dart';
 import 'package:immich_mobile/infrastructure/ml/label_ml_schema.dart';
 import 'package:immich_mobile/infrastructure/repositories/db.repository.dart';
 
@@ -48,6 +49,17 @@ void main() {
         "SELECT name FROM sqlite_master WHERE type='table' AND name='asset_label_scan_entity'",
       ).get();
       expect(tables, isEmpty);
+    });
+
+    test('migrates rows from the legacy asset_label_scan_entity table into asset_scan_entity before '
+        'dropping it, so a device\'s prior scan history survives the upgrade instead of being '
+        're-scanned (and re-billed, for GCV labels) by the sweep', () async {
+      await db.customStatement('CREATE TABLE asset_label_scan_entity (asset_id TEXT PRIMARY KEY)');
+      await db.customStatement("INSERT INTO asset_label_scan_entity (asset_id) VALUES ('asset-1')");
+
+      await LabelMlSchema.ensureSchema(db);
+
+      expect(await FaceMlSchema.isScanned(db, 'asset-1', 'label'), isTrue);
     });
 
     test('creates the shared asset_scan_entity table (owned by FaceMlSchema) if not already present', () async {

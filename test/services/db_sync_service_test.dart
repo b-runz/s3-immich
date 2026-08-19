@@ -133,6 +133,13 @@ void main() {
            source_type, is_visible, has_embedding)
         VALUES ('face-1', 'asset-1', 'person-1', 10000, 10000, 0, 0, 100, 100, 'ml_kit', 1, 1)
       ''');
+      // This fixture is built via the app's own Drift class rather than the
+      // PC importer's db_builder.py, so its PRAGMA user_version defaults to
+      // Drift's own migration schemaVersion (28), not the PC importer's
+      // versioning scheme. Stamp it to look like a current PC-built remote
+      // DB so DbSyncService's minimum-schema-version merge gate (finding 4
+      // of the scan-tracking-simplification final review) doesn't skip it.
+      await remoteDb.customStatement('PRAGMA user_version = 30');
       await remoteDb.close();
 
       final localDb = Drift(drift.DatabaseConnection(NativeDatabase.memory()));
@@ -284,6 +291,10 @@ void main() {
         "INSERT INTO asset_label_entity (asset_id, label, source, confidence) "
         "VALUES ('asset-found', 'cat', 'imageLabeler', 0.9)",
       );
+      // See the note on the earlier remoteDb fixture in this file: stamp the
+      // version so DbSyncService's minimum-schema-version merge gate treats
+      // this as a current, not stale, remote DB.
+      await remoteDb.customStatement('PRAGMA user_version = 30');
       await remoteDb.close();
 
       final localDb = Drift(drift.DatabaseConnection(NativeDatabase.memory()));
@@ -382,6 +393,10 @@ void main() {
         INSERT INTO remote_album_entity (id, name, created_at, updated_at, "order")
         VALUES ('album-1', 'My Album', '$albumCreatedAt', '$albumUpdatedAt', 0)
       ''');
+      // See the note on the earlier remoteDb fixture in this file: stamp the
+      // version so DbSyncService's minimum-schema-version merge gate treats
+      // this as a current, not stale, remote DB.
+      await remoteDb.customStatement('PRAGMA user_version = 30');
       await remoteDb.close();
 
       final localDb = Drift(drift.DatabaseConnection(NativeDatabase.memory()));
@@ -416,6 +431,54 @@ void main() {
       ).getSingle();
       expect(album.data['created_at'], albumCreatedAt);
       expect(album.data['updated_at'], albumUpdatedAt);
+
+      await localDb.close();
+    });
+
+    // Regression test for the version-gate finding on this redesign: the
+    // format change here (epoch-ms -> ISO-8601 dates; per-kind presence
+    // tables -> asset_scan_entity) is breaking, so a remote DB reporting a
+    // schema version below this app's minimum must be refused entirely
+    // rather than partially merged — merging old-format epoch-ms dates into
+    // ISO-8601 TEXT columns would succeed silently (TEXT affinity accepts
+    // anything) and only fail later, confusingly, at DateTime.parse() time.
+    test('pull skips merging a remote DB whose schema version predates the scan-tracking-simplification '
+        'format, instead of silently merging old-format data', () async {
+      final tempDir = await Directory.systemTemp.createTemp('db_sync_stale_version_test');
+      final remoteDbPath = '${tempDir.path}/remote.sqlite';
+      addTearDown(() => tempDir.delete(recursive: true));
+
+      final remoteDb = Drift(drift.DatabaseConnection(NativeDatabase(File(remoteDbPath))));
+      await FaceMlSchema.ensureColumns(remoteDb, vectorsDbPath: ':memory:');
+      await remoteDb.customStatement(
+        "INSERT INTO user_entity (id, name, email) VALUES ('owner-1', 'Test', 't@example.com')",
+      );
+      await remoteDb.customStatement('''
+        INSERT INTO remote_asset_entity (id, name, type, checksum, owner_id, visibility)
+        VALUES ('asset-stale', 'a.jpg', 1, 'sum-stale', 'owner-1', 0)
+      ''');
+      // Simulate a stale, pre-redesign remote DB (schema version below the
+      // minimum this app version requires) rather than a current PC-built one.
+      await remoteDb.customStatement('PRAGMA user_version = 1');
+      await remoteDb.close();
+
+      final localDb = Drift(drift.DatabaseConnection(NativeDatabase.memory()));
+      await FaceMlSchema.ensureColumns(localDb, vectorsDbPath: ':memory:');
+      final localSvc = DbSyncService(s3Service: s3, dbPath: '/tmp/test.db', db: localDb);
+
+      when(() => s3.getObject('.meta/db-status.json')).thenThrow(Exception('NoSuchKey'));
+      when(() => s3.downloadAndDecompress('.meta/s3immich.db.gz', any())).thenAnswer((invocation) async {
+        final destPath = invocation.positionalArguments[1] as String;
+        await File(remoteDbPath).copy(destPath);
+      });
+
+      // Must complete without throwing, and without merging anything.
+      await localSvc.pull();
+
+      final assets = await localDb.customSelect(
+        "SELECT 1 FROM remote_asset_entity WHERE id = 'asset-stale'",
+      ).get();
+      expect(assets, isEmpty, reason: 'a stale-format remote DB must not be merged');
 
       await localDb.close();
     });

@@ -16,6 +16,17 @@ class DbSyncService {
   static const _remoteKey = '.meta/s3immich.db.gz';
   static const _statusKey = '.meta/db-status.json';
 
+  /// Minimum PRAGMA user_version a remote DB (built by the PC importer's
+  /// db_builder.py / DbBuilder.set_schema_version) must report for this app
+  /// version to merge it. Bumped 29 -> 30 for the scan-tracking-
+  /// simplification redesign: a breaking, coordinated format change (dates
+  /// epoch-ms -> ISO-8601; presence tracking's three per-kind tables -> one
+  /// asset_scan_entity table). Without this gate, an old-format remote DB
+  /// would merge its epoch-ms dates straight into this app's ISO-8601 TEXT
+  /// columns (SQLite's TEXT affinity accepts this silently) and only fail
+  /// later, confusingly, wherever that value is DateTime.parse()'d.
+  static const int _minRemoteSchemaVersion = 30;
+
   static DbSyncService? instance;
 
   bool _isPulling = false;
@@ -121,6 +132,27 @@ class DbSyncService {
     await db.customStatement('PRAGMA foreign_keys = OFF');
     await db.customStatement("ATTACH DATABASE '$remotePath' AS remote");
     try {
+      // Refuse to merge a stale, pre-redesign remote DB: this is a version
+      // gate/refusal, not dual-format support — it detects the old format
+      // and declines to touch it, it never tries to handle it. See
+      // _minRemoteSchemaVersion's doc comment for why this matters.
+      int remoteSchemaVersion = 0;
+      try {
+        final versionRows = await db.customSelect('PRAGMA remote.user_version').get();
+        remoteSchemaVersion = versionRows.isEmpty ? 0 : (versionRows.first.data['user_version'] as int? ?? 0);
+      } catch (e, st) {
+        print('[DbSync] failed to read remote DB schema version, skipping merge: $e\n$st');
+        return;
+      }
+      if (remoteSchemaVersion < _minRemoteSchemaVersion) {
+        print(
+          '[DbSync] remote DB schema version $remoteSchemaVersion is older than the minimum '
+          'required $_minRemoteSchemaVersion (pre scan-tracking-simplification format) — '
+          'skipping merge',
+        );
+        return;
+      }
+
       // Both sides write ISO-8601 text for every date column as of this
       // merge's coordinated cutover (PC importer: Task 1 of the
       // scan-tracking-simplification plan) — plain column-to-column copies,

@@ -115,13 +115,27 @@ class MlWorkerService {
       // The local file can vanish between enqueue and drain (e.g. freed from
       // device storage after backup). Retrying forever would just re-log the
       // same failure on every app start, so mark it done with no results.
-      // All three calls below no-op when remoteId is null (nothing uploaded
-      // yet to key a presence row on), same as the normal per-kind path.
+      //
+      // Critical: this must only ever *record presence* (asset_scan_entity),
+      // never touch the real data tables. OcrMlSchema.writeOcrText and
+      // AssetLabelRepository.replaceLabels both DELETE the existing
+      // asset_fts/asset_label_entity rows for the asset before writing —
+      // fine on the normal path (fresh results replace stale ones), but
+      // destructive here: an asset re-enqueued after a prior partial failure
+      // (e.g. label scan attempted but failed) may already have real
+      // OCR/label data from a previous on-device pass or the PC importer,
+      // and calling those methods with empty results would wipe it. So this
+      // branch calls only the shared presence-marking primitive
+      // (FaceMlSchema.markScanned), gated on remoteId != null (nothing
+      // uploaded yet means there's no remote id to key a presence row on,
+      // same as the normal per-kind path).
       if (!await imageFile.exists()) {
         _log.warning('Local file for $assetId no longer exists; marking ML processed with no results');
-        await _faceRepo.markFaceProcessed(remoteId);
-        await OcrMlSchema.writeOcrText(_db, assetId, '', remoteAssetId: remoteId);
-        await _labelRepo.replaceLabels([], remoteAssetId: remoteId);
+        if (remoteId != null) {
+          await FaceMlSchema.markScanned(_db, remoteId, 'face');
+          await FaceMlSchema.markScanned(_db, remoteId, 'ocr');
+          await FaceMlSchema.markScanned(_db, remoteId, 'label');
+        }
         _progressController.add(MlProgress(assetId: assetId, facesFound: 0, labelsFound: 0, ocrChars: 0));
         _log.info('ML drain: finished $assetId (file missing, no results)');
         continue;

@@ -69,6 +69,17 @@ void main() {
       expect(tables, isEmpty);
     });
 
+    test('migrates rows from the legacy asset_face_scan_entity table into asset_scan_entity before '
+        'dropping it, so a device\'s prior scan history survives the upgrade instead of being '
+        're-scanned (and, for labels, re-billed) by the sweep', () async {
+      await db.customStatement('CREATE TABLE asset_face_scan_entity (asset_id TEXT PRIMARY KEY)');
+      await db.customStatement("INSERT INTO asset_face_scan_entity (asset_id) VALUES ('asset-1')");
+
+      await FaceMlSchema.ensureColumns(db, vectorsDbPath: ':memory:');
+
+      expect(await FaceMlSchema.isScanned(db, 'asset-1', 'face'), isTrue);
+    });
+
     test('creates asset_scan_entity with a composite (asset_id, kind) primary key', () async {
       await FaceMlSchema.ensureColumns(db, vectorsDbPath: ':memory:');
 

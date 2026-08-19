@@ -428,7 +428,15 @@ def apply_pragmas(conn: sqlite3.Connection) -> None:
     conn.execute("PRAGMA temp_store = MEMORY")
 
 
-def set_schema_version(conn: sqlite3.Connection, version: int = 29) -> None:
+def set_schema_version(conn: sqlite3.Connection, version: int = 30) -> None:
+    """Stamps the generated DB's PRAGMA user_version. Bumped 29 -> 30 for the
+    scan-tracking-simplification redesign (dates switched from epoch-ms
+    INTEGER to ISO-8601 TEXT; presence tracking switched from three per-kind
+    tables to one asset_scan_entity table) — a breaking, coordinated format
+    change. The phone's DbSyncService merge code refuses to merge a remote DB
+    reporting a version below its own minimum, so this bump must happen
+    whenever a phone-incompatible format change like this one lands; bump by
+    exactly 1 next time, don't reuse a version number."""
     conn.execute(f"PRAGMA user_version = {version}")
 
 
@@ -466,7 +474,7 @@ class DbBuilder:
         apply_pragmas(self._conn)
         if create:
             self._create_schema()
-            set_schema_version(self._conn, 29)
+            set_schema_version(self._conn, 30)
 
     def _create_schema(self):
         for stmt in _ALL_TABLES:

@@ -105,6 +105,56 @@ void main() {
     expect(kinds, {'face', 'ocr', 'label'});
   });
 
+  test('a missing local file does not wipe real label/OCR data already recorded for its remote asset '
+      '— regression for the destructive writeOcrText/replaceLabels calls this branch used to make',
+      () async {
+    // Seed real data for the remote asset, as if a prior pass (by this
+    // device or the PC importer) had already found something, but that
+    // pass's other kind(s) hadn't been attempted yet (or had failed) — the
+    // exact case the sweep re-enqueues to retry.
+    final user = await ctx.newUser();
+    final remote = await ctx.newRemoteAsset(ownerId: user.id, checksum: 'has-real-data');
+    final asset = await ctx.newLocalAsset(checksum: 'has-real-data');
+    await ctx.db.customStatement(
+      "INSERT INTO asset_label_entity (asset_id, label, source, confidence) VALUES (?, 'cat', 'imageLabeler', 0.9)",
+      [remote.id],
+    );
+    await ctx.db.customStatement(
+      "INSERT INTO asset_fts (asset_id, ocr_text, labels) VALUES (?, 'hello world', 'cat')",
+      [remote.id],
+    );
+
+    final missingFile = File('/nonexistent/path/${DateTime.now().microsecondsSinceEpoch}.jpg');
+    expect(await missingFile.exists(), isFalse);
+
+    sut.enqueue(asset.id, missingFile);
+    await sut.start();
+    await Future.doWhile(() async {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      return sut.queue.isNotEmpty;
+    });
+
+    final labelRows = await ctx.db.customSelect(
+      'SELECT label FROM asset_label_entity WHERE asset_id = ?',
+      variables: [Variable.withString(remote.id)],
+    ).get();
+    expect(labelRows.map((r) => r.data['label'] as String), contains('cat'));
+
+    final ftsRow = await ctx.db.customSelect(
+      'SELECT ocr_text, labels FROM asset_fts WHERE asset_id = ?',
+      variables: [Variable.withString(remote.id)],
+    ).getSingle();
+    expect(ftsRow.data['ocr_text'], 'hello world');
+    expect(ftsRow.data['labels'], 'cat');
+
+    // Presence is still recorded even though the real data was untouched.
+    final scanKinds = await ctx.db.customSelect(
+      'SELECT kind FROM asset_scan_entity WHERE asset_id = ?',
+      variables: [Variable.withString(remote.id)],
+    ).get();
+    expect(scanKinds.map((r) => r.data['kind'] as String).toSet(), {'face', 'ocr', 'label'});
+  });
+
   test('a missing local file with no remote id yet records no scan rows', () async {
     // Without an uploaded counterpart there's no remote id to key a
     // presence row on, so nothing should be written for any kind — this is

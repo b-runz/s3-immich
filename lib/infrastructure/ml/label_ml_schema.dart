@@ -68,14 +68,18 @@ class LabelMlSchema {
       'CREATE INDEX IF NOT EXISTS idx_asset_label_label_lower ON asset_label_entity(LOWER(label))',
     );
 
-    // Legacy per-kind presence table, superseded by the shared
-    // asset_scan_entity table (kind = 'label'), owned by FaceMlSchema.
-    await db.customStatement('DROP TABLE IF EXISTS asset_label_scan_entity');
-
     // Guarantees asset_scan_entity exists even when this is the first (or
     // only) schema-ensure method a call site invokes — see
-    // FaceMlSchema.ensureScanEntity's doc comment.
+    // FaceMlSchema.ensureScanEntity's doc comment. Must run before the
+    // migration below, which copies into asset_scan_entity.
     await FaceMlSchema.ensureScanEntity(db);
+
+    // One-time migration, not dual-format support: preserves this device's
+    // scan history before the legacy per-kind table is dropped — see
+    // FaceMlSchema.migrateLegacyScanTable's doc comment for why. Superseded
+    // by the shared asset_scan_entity table (kind = 'label').
+    await FaceMlSchema.migrateLegacyScanTable(db, 'asset_label_scan_entity', 'label');
+    await db.customStatement('DROP TABLE IF EXISTS asset_label_scan_entity');
   }
 
   static Future<void> writeLabels(Drift db, String assetId, String labelText) async {

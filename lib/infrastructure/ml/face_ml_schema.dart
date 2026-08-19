@@ -30,11 +30,19 @@ class FaceMlSchema {
       await db.customStatement('ALTER TABLE local_asset_entity DROP COLUMN face_processed');
     }
 
-    // Legacy per-kind presence table, superseded by the shared
-    // asset_scan_entity table below (kind = 'face').
-    await db.customStatement('DROP TABLE IF EXISTS asset_face_scan_entity');
-
+    // asset_scan_entity must exist before the migration below can copy into
+    // it, and before the legacy table is dropped.
     await ensureScanEntity(db);
+
+    // One-time migration, not dual-format support: every asset this device
+    // already scanned (recorded in the legacy per-kind table) must survive
+    // the drop below, or the sweep will silently re-run real (paid, for
+    // labels) scans for this device's entire previously-scanned library on
+    // first upgrade — see the scan-tracking-simplification final-review
+    // finding on this. Superseded by the shared asset_scan_entity table
+    // (kind = 'face').
+    await migrateLegacyScanTable(db, 'asset_face_scan_entity', 'face');
+    await db.customStatement('DROP TABLE IF EXISTS asset_face_scan_entity');
 
     await ensureVectorsAttached(db, vectorsDbPath: vectorsDbPath);
 
@@ -90,6 +98,42 @@ class FaceMlSchema {
     await db.customStatement(
       'INSERT OR IGNORE INTO asset_scan_entity (asset_id, kind) VALUES (?, ?)',
       [remoteAssetId, kind],
+    );
+  }
+
+  /// One-time migration for devices upgrading from the old per-kind presence
+  /// tables (asset_face_scan_entity / asset_ocr_scan_entity /
+  /// asset_label_scan_entity — one row per asset_id, no kind column): copies
+  /// their rows into the shared asset_scan_entity table (asset_id, [kind])
+  /// before [legacyTable] is dropped, so a device's own scan history for
+  /// that kind survives the upgrade instead of silently disappearing. A
+  /// dropped, never-migrated table would mean the sweep re-enqueues and
+  /// re-runs every real (paid, for GCV labels) scan this device already did
+  /// — exactly the redundant work this whole redesign was built to avoid.
+  ///
+  /// This is preserving data through a one-time schema change, not
+  /// bridging two ongoing formats: nothing here changes normal read/write
+  /// behavior, and it's a no-op (via `INSERT OR IGNORE`) on every call after
+  /// the first, including on databases that never had [legacyTable] at all.
+  ///
+  /// Requires asset_scan_entity to already exist — callers must call
+  /// [ensureScanEntity] first.
+  static Future<void> migrateLegacyScanTable(
+    DatabaseConnectionUser db,
+    String legacyTable,
+    String kind,
+  ) async {
+    final tables = await db.customSelect(
+      "SELECT 1 FROM sqlite_master WHERE type='table' AND name = ?",
+      variables: [Variable.withString(legacyTable)],
+    ).get();
+    if (tables.isEmpty) {
+      return;
+    }
+    await db.customStatement(
+      'INSERT OR IGNORE INTO asset_scan_entity (asset_id, kind) '
+      'SELECT asset_id, ? FROM $legacyTable',
+      [kind],
     );
   }
 

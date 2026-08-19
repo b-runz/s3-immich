@@ -79,6 +79,19 @@ class DbBuilderScanPresenceTableTest(unittest.TestCase):
         self.assertGreater(by_name["kind"][5], 0)
         db.close()
 
+    def test_schema_version_bumped_for_the_breaking_scan_tracking_format_change(self):
+        # Regression test: this redesign is a breaking, coordinated format
+        # change (epoch-ms -> ISO-8601 dates; three per-kind presence tables
+        # -> one asset_scan_entity table). The phone's DbSyncService merge
+        # code refuses to merge a remote DB below its own minimum required
+        # version, so the schema version this DB reports must have been
+        # bumped past the pre-redesign value (29) for that guard to work.
+        db = DbBuilder(":memory:")
+        version = db.conn().execute("PRAGMA user_version").fetchone()[0]
+        self.assertEqual(version, 30)
+        self.assertGreater(version, 29)
+        db.close()
+
     def test_mark_scanned_records_presence_even_with_no_results_found(self):
         db = DbBuilder(":memory:")
         # No insert_face/insert_label/insert_ocr_text call at all — simulates

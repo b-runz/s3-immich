@@ -1,3 +1,4 @@
+import 'package:drift/drift.dart';
 import 'package:immich_mobile/infrastructure/ml/face_ml_schema.dart';
 import 'package:immich_mobile/infrastructure/repositories/db.repository.dart';
 
@@ -29,14 +30,18 @@ class OcrMlSchema {
       )
     ''');
 
-    // Legacy per-kind presence table, superseded by the shared
-    // asset_scan_entity table (kind = 'ocr'), owned by FaceMlSchema.
-    await db.customStatement('DROP TABLE IF EXISTS asset_ocr_scan_entity');
-
     // Guarantees asset_scan_entity exists even when this is the first (or
     // only) schema-ensure method a call site invokes — see
-    // FaceMlSchema.ensureScanEntity's doc comment.
+    // FaceMlSchema.ensureScanEntity's doc comment. Must run before the
+    // migration below, which copies into asset_scan_entity.
     await FaceMlSchema.ensureScanEntity(db);
+
+    // One-time migration, not dual-format support: preserves this device's
+    // scan history before the legacy per-kind table is dropped — see
+    // FaceMlSchema.migrateLegacyScanTable's doc comment for why. Superseded
+    // by the shared asset_scan_entity table (kind = 'ocr').
+    await FaceMlSchema.migrateLegacyScanTable(db, 'asset_ocr_scan_entity', 'ocr');
+    await db.customStatement('DROP TABLE IF EXISTS asset_ocr_scan_entity');
   }
 
   /// Writes the OCR result for [assetId] (a *local* asset id): [text] always
@@ -64,11 +69,23 @@ class OcrMlSchema {
     if (remoteAssetId == null) {
       return;
     }
-    await db.customStatement('DELETE FROM asset_fts WHERE asset_id = ?', [remoteAssetId]);
-    await db.customStatement(
-      'INSERT INTO asset_fts(asset_id, ocr_text, labels) VALUES (?, ?, ?)',
-      [remoteAssetId, text, ''],
-    );
+    // Update in place if a row already exists — preserving whatever the
+    // `labels` column already holds (PC-merged label text, or a prior
+    // on-device label pass) — and only INSERT a fresh row (labels='') when
+    // none exists yet. Mirrors LabelMlSchema.writeLabels' update-or-insert
+    // shape for the same reason: a DELETE+INSERT here would wipe the other
+    // column every time this one runs.
+    await db.customStatement('UPDATE asset_fts SET ocr_text = ? WHERE asset_id = ?', [text, remoteAssetId]);
+    final existing = await db.customSelect(
+      'SELECT rowid FROM asset_fts WHERE asset_id = ?',
+      variables: [Variable.withString(remoteAssetId)],
+    ).get();
+    if (existing.isEmpty) {
+      await db.customStatement(
+        'INSERT INTO asset_fts(asset_id, ocr_text, labels) VALUES (?, ?, ?)',
+        [remoteAssetId, text, ''],
+      );
+    }
     await FaceMlSchema.markScanned(db, remoteAssetId, 'ocr');
   }
 }
