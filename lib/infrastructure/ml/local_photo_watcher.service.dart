@@ -40,25 +40,35 @@ class LocalPhotoWatcherService {
     PhotoManager.stopChangeNotify();
   }
 
-  /// Re-enqueues any backed-up local asset whose label pass never completed
-  /// (e.g. a prior GCV call failed) — the gallery-change watcher below only
-  /// ever sees assets created after it started, so without this sweep a
-  /// failed label call is never retried.
-  Future<void> sweepUnlabeledAssets() async {
-    List<String> ids;
-    try {
-      ids = await _labelRepo.getUnlabeledAssetIds();
-    } catch (e, st) {
-      _log.warning('Failed to query unlabeled assets', e, st);
-      return;
+  static const _scanKinds = ['face', 'ocr', 'label'];
+
+  /// Re-enqueues any backed-up local asset that still needs a face, OCR, or
+  /// label scan (e.g. a prior on-device pass failed or never completed) —
+  /// the gallery-change watcher below only ever sees assets created after it
+  /// started, so without this sweep a failed/missed scan is never retried.
+  ///
+  /// An asset can be unscanned for more than one kind at once (e.g. both
+  /// face and label), but it's only enqueued once: `_handleNewAsset` below
+  /// hands the asset to `MlWorkerService`, whose drain loop already
+  /// checks/runs all three kinds per enqueued asset (see
+  /// `MlWorkerService._drain`), so enqueueing the same id three times would
+  /// just requeue the same work pointlessly.
+  Future<void> sweepUnscannedAssets() async {
+    final ids = <String>{};
+    for (final kind in _scanKinds) {
+      try {
+        ids.addAll(await _labelRepo.getUnscannedAssetIds(kind));
+      } catch (e, st) {
+        _log.warning('Failed to query unscanned assets for kind $kind', e, st);
+      }
     }
-    _log.info('Label sweep: found ${ids.length} unlabeled asset(s)');
+    _log.info('Unscanned sweep: found ${ids.length} unscanned asset(s)');
     for (final id in ids) {
       AssetEntity? entity;
       try {
         entity = await AssetEntity.fromId(id);
       } catch (e, st) {
-        _log.warning('Failed to resolve asset $id for label sweep', e, st);
+        _log.warning('Failed to resolve asset $id for unscanned sweep', e, st);
         continue;
       }
       if (entity == null) {
@@ -66,7 +76,7 @@ class LocalPhotoWatcherService {
       }
       await _handleNewAsset(entity);
     }
-    _log.info('Label sweep: finished enqueueing ${ids.length} asset(s)');
+    _log.info('Unscanned sweep: finished enqueueing ${ids.length} asset(s)');
   }
 
   Future<void> _onGalleryChange(MethodCall call) async {

@@ -15,6 +15,6 @@ final localPhotoWatcherServiceProvider = Provider<LocalPhotoWatcherService>((ref
   final service = LocalPhotoWatcherService(mlWorker, labelRepo, albumRepo);
   ref.onDispose(service.stop);
   service.start();
-  unawaited(service.sweepUnlabeledAssets());
+  unawaited(service.sweepUnscannedAssets());
   return service;
 });
