@@ -7,4 +7,8 @@ __pycache__/
 .migrate_temp.db
 .migrate_temp.db-shm
 .migrate_temp.db-wal
+.backfill_labels.db
+.backfill_labels.db-shm
+.backfill_labels.db-wal
+.backfill_labels.db.gz.bak
 blaze_face_short_range.tflite

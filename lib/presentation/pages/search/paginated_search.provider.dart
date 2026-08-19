@@ -39,6 +39,14 @@ class PaginatedSearchNotifier extends StateNotifier<SearchState> {
   final SearchService _searchService;
   final _assetCountController = StreamController<int>.broadcast();
 
+  // Last-resort safety net: if the underlying search hangs (e.g. queued
+  // behind DB contention from a background ML backlog), don't leave
+  // `isLoading` stuck forever — that silently no-ops every later search for
+  // the rest of the session (see the `state.isLoading` guard below). The
+  // real latency budget belongs to SearchHandler/SearchApiRepository; this
+  // is just the backstop.
+  static const _searchTimeout = Duration(seconds: 20);
+
   PaginatedSearchNotifier(this._searchService) : super(const SearchState());
 
   Stream<int> get assetCount => _assetCountController.stream;
@@ -50,7 +58,9 @@ class PaginatedSearchNotifier extends StateNotifier<SearchState> {
 
     state = SearchState(assets: state.assets, nextPage: state.nextPage, isLoading: true);
 
-    final result = await _searchService.search(filter, state.nextPage!);
+    final result = await _searchService
+        .search(filter, state.nextPage!)
+        .timeout(_searchTimeout, onTimeout: () => null);
 
     if (result == null) {
       state = SearchState(assets: state.assets, nextPage: state.nextPage);

@@ -229,4 +229,32 @@ void main() {
     expect(infoMessages, contains('ML drain: finished ${asset.id} (faces=0 ocrChars=11 labels=0)'));
     expect(sut.queueLength, 0);
   });
+
+  test('pauses between queue items instead of draining a backlog in one uninterrupted burst', () async {
+    final asset1 = await ctx.newLocalAsset(checksum: 'a1');
+    final asset2 = await ctx.newLocalAsset(checksum: 'a2');
+    final missingFile1 = File('/nonexistent/path/${DateTime.now().microsecondsSinceEpoch}_1.jpg');
+    final missingFile2 = File('/nonexistent/path/${DateTime.now().microsecondsSinceEpoch}_2.jpg');
+
+    final progressTimestamps = <DateTime>[];
+    sut.progress.listen((_) => progressTimestamps.add(DateTime.now()));
+
+    sut.enqueue(asset1.id, missingFile1);
+    sut.enqueue(asset2.id, missingFile2);
+    await sut.start();
+    // Poll on the progress stream, not `queue.isEmpty` — the queue empties
+    // as soon as the last item is dequeued, before its DB writes (and the
+    // trailing yield) actually finish, which would let tearDown close the
+    // database out from under a still-running _drain().
+    await Future.doWhile(() async {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      return progressTimestamps.length < 2;
+    });
+
+    expect(progressTimestamps.length, 2);
+    expect(
+      progressTimestamps[1].difference(progressTimestamps[0]),
+      greaterThanOrEqualTo(MlWorkerService.yieldInterval),
+    );
+  });
 }

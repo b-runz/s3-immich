@@ -1,7 +1,9 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:minio_new/minio.dart';
+import 'package:logging/logging.dart';
 import 'package:immich_mobile/services/s3/s3_config.dart';
 import 'package:immich_mobile/services/s3/s3_object_meta.dart';
 
@@ -14,6 +16,43 @@ class S3Service {
 
   Minio? _client;
   S3Config? _config;
+
+  static final _log = Logger('S3Service');
+
+  // Bounds how long we wait for a connection to establish (DNS lookup + TCP/
+  // TLS handshake) before treating the attempt as failed. Deliberately does
+  // NOT bound time spent streaming a response body afterward — large
+  // downloads on a slow connection should still be allowed to finish once
+  // they've actually started.
+  static const _connectTimeout = Duration(seconds: 10);
+  static const _maxAttempts = 3;
+  static const _retryBaseDelay = Duration(milliseconds: 500);
+
+  /// Retries [connect] on DNS/connection failures (`SocketException`) or a
+  /// stalled connection attempt (`TimeoutException`), with linear backoff.
+  /// [connect] must build its request fresh on every call — never pass a
+  /// closure that reuses an already-consumed `Stream`.
+  ///
+  /// Application-level errors (auth failures, 404s, malformed responses)
+  /// pass straight through unretried, since retrying can't change them.
+  Future<T> _withRetry<T>(Future<T> Function() connect) async {
+    for (var attempt = 1;; attempt++) {
+      try {
+        return await connect().timeout(_connectTimeout);
+      } on SocketException catch (e) {
+        if (attempt >= _maxAttempts) {
+          rethrow;
+        }
+        _log.warning('S3 connection attempt $attempt/$_maxAttempts failed (${e.message}), retrying');
+      } on TimeoutException {
+        if (attempt >= _maxAttempts) {
+          rethrow;
+        }
+        _log.warning('S3 connection attempt $attempt/$_maxAttempts timed out after $_connectTimeout, retrying');
+      }
+      await Future.delayed(_retryBaseDelay * attempt);
+    }
+  }
 
   // Global singleton set by main.dart so image loaders can presign without Riverpod.
   static S3Service? _global;
@@ -95,18 +134,18 @@ class S3Service {
   }) async {
     final client = _requireClient();
     final bytes = data is Uint8List ? data : Uint8List.fromList(data);
-    await client.putObject(
+    await _withRetry(() => client.putObject(
       _config!.bucket,
       s3Key,
       Stream.value(bytes),
       size: bytes.length,
       metadata: {'content-type': contentType},
-    );
+    ));
   }
 
   Future<List<int>> getObject(String s3Key) async {
     final client = _requireClient();
-    final stream = await client.getObject(_config!.bucket, s3Key);
+    final stream = await _withRetry(() => client.getObject(_config!.bucket, s3Key));
     return stream.fold<List<int>>(
       [],
       (acc, chunk) => acc..addAll(chunk),
@@ -116,7 +155,7 @@ class S3Service {
   /// Stream an S3 object directly to [destPath], avoiding loading it into RAM.
   Future<void> downloadToFile(String s3Key, String destPath) async {
     final client = _requireClient();
-    final stream = await client.getObject(_config!.bucket, s3Key);
+    final stream = await _withRetry(() => client.getObject(_config!.bucket, s3Key));
     final sink = File(destPath).openWrite();
     try {
       await sink.addStream(stream);
@@ -130,7 +169,7 @@ class S3Service {
   /// Never loads the full compressed or decompressed content into RAM.
   Future<void> downloadAndDecompress(String s3Key, String destPath) async {
     final client = _requireClient();
-    final compressedStream = await client.getObject(_config!.bucket, s3Key);
+    final compressedStream = await _withRetry(() => client.getObject(_config!.bucket, s3Key));
     final decompressedStream = compressedStream.transform(gzip.decoder);
     final sink = File(destPath).openWrite();
     try {
@@ -144,7 +183,7 @@ class S3Service {
   Future<S3ObjectMeta?> headObject(String s3Key) async {
     final client = _requireClient();
     try {
-      final stat = await client.statObject(_config!.bucket, s3Key);
+      final stat = await _withRetry(() => client.statObject(_config!.bucket, s3Key));
       return S3ObjectMeta(
         key: s3Key,
         etag: stat.etag ?? '',
@@ -187,22 +226,26 @@ class S3Service {
   /// grow large, e.g. the local SQLite DB backup.
   Future<void> uploadFileGzipped(String s3Key, String filePath) async {
     final client = _requireClient();
-    final compressedStream = File(filePath).openRead().transform(gzip.encoder).map(Uint8List.fromList);
-    await client.putObject(_config!.bucket, s3Key, compressedStream);
+    // Rebuild the read stream inside the retried closure — a Stream that
+    // already failed partway through can't be replayed from the top.
+    await _withRetry(() {
+      final compressedStream = File(filePath).openRead().transform(gzip.encoder).map(Uint8List.fromList);
+      return client.putObject(_config!.bucket, s3Key, compressedStream);
+    });
   }
 
   Future<void> deleteObject(String s3Key) async {
     final client = _requireClient();
-    await client.removeObject(_config!.bucket, s3Key);
+    await _withRetry(() => client.removeObject(_config!.bucket, s3Key));
   }
 
   Future<List<S3ObjectMeta>> listPrefix(String prefix) async {
     final client = _requireClient();
-    final result = await client.listAllObjectsV2(
+    final result = await _withRetry(() => client.listAllObjectsV2(
       _config!.bucket,
       prefix: prefix,
       recursive: true,
-    );
+    ));
     final metas = <S3ObjectMeta>[];
     for (final obj in result.objects) {
       final key = obj.key;

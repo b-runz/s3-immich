@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:drift/drift.dart' as drift;
 import 'package:drift/native.dart';
@@ -12,6 +13,7 @@ import 'package:immich_mobile/infrastructure/local_server/handlers/search_handle
 import 'package:immich_mobile/infrastructure/ml/label_ml_schema.dart';
 import 'package:immich_mobile/infrastructure/ml/ocr_ml_schema.dart';
 import 'package:immich_mobile/infrastructure/repositories/db.repository.dart';
+import 'package:immich_mobile/services/gcv/gcv_config.dart';
 
 void main() {
   late Drift db;
@@ -231,5 +233,110 @@ void main() {
     final items = (body['assets'] as Map<String, dynamic>)['items'] as List;
     expect(items, hasLength(1));
     expect(items.first['id'], 'asset-3');
+  });
+
+  Uint8List floatBlob(List<double> values) => Float32List.fromList(values).buffer.asUint8List();
+
+  // Mocks both the Cloud Translation endpoint and the Gemini embedding
+  // endpoint, returning a different fixed vector depending on whether the
+  // embedded text is [untranslated] or its translation [translated]. Each
+  // test must use a query/translation pair no earlier test has already used
+  // — SearchHandler's embedding and translation caches are static, so a
+  // repeated word would silently return a previous test's cached vector
+  // instead of hitting this mock.
+  http.Client mockTranslateAndEmbed({
+    required String untranslated,
+    required String translated,
+    required List<double> untranslatedEmbedding,
+    required List<double> translatedEmbedding,
+  }) => MockClient((request) async {
+    if (request.url.host == 'translation.googleapis.com') {
+      return http.Response(
+        jsonEncode({
+          'data': {
+            'translations': [
+              {'translatedText': translated},
+            ],
+          },
+        }),
+        200,
+      );
+    }
+    if (request.url.host == 'generativelanguage.googleapis.com') {
+      final requestBody = jsonDecode(request.body) as Map<String, dynamic>;
+      final text = ((requestBody['content'] as Map)['parts'] as List).first['text'] as String;
+      final values = text == untranslated ? untranslatedEmbedding : translatedEmbedding;
+      return http.Response(jsonEncode({'embedding': {'values': values}}), 200);
+    }
+    return http.Response('[]', 404);
+  });
+
+  test('"kat" (Danish, untranslated) surfaces its English-translation "did you mean" suggestion', () async {
+    // The "Cat" label's stored embedding sits at [1, 0, 0]. Embedding the
+    // untranslated Danish query "kat" lands at [0, 1, 0] (cosine similarity
+    // 0, below the suggestion threshold), while embedding its English
+    // translation "cat" lands exactly on the label's vector (cosine 1).
+    await db.customStatement(
+      'INSERT INTO label_embedding_entity (label, embedding, model, resolved_at) VALUES (?, ?, ?, ?)',
+      ['Cat', floatBlob([1, 0, 0]), 'gemini-embedding-001', 0],
+    );
+
+    final handler = SearchHandler(
+      db,
+      httpClient: mockTranslateAndEmbed(
+        untranslated: 'kat',
+        translated: 'cat',
+        untranslatedEmbedding: [0, 1, 0],
+        translatedEmbedding: [1, 0, 0],
+      ),
+      loadConfig: () async => const GcvConfig(apiKey: 'test-key'),
+    );
+
+    final suggestions = await handler.semanticSuggestions('kat');
+
+    expect(
+      suggestions,
+      contains('Cat'),
+      reason: 'the untranslated query embeds nothing like the label, but its English translation ("cat") does — '
+          'suggestions should reuse the same bilingual path as the deterministic search above it',
+    );
+  });
+
+  test('the pass with the closer neighbour wins outright, discarding the other pass\'s own above-threshold match', () async {
+    // "Dog" sits at [1, 0, 0], "Doghouse" at [0, 1, 0]. The untranslated
+    // query "hund" embeds to [0, 0.8, 0.6] — a decent, above-threshold match
+    // for "Doghouse" (cosine 0.8) but nothing like "Dog" (cosine 0). Its
+    // translation "dog" embeds exactly onto "Dog" (cosine 1) — a closer
+    // neighbour than the untranslated pass found anywhere. The translated
+    // pass should win outright: "Doghouse" must not leak through just
+    // because it separately cleared the threshold in the losing pass.
+    await db.customStatement(
+      'INSERT INTO label_embedding_entity (label, embedding, model, resolved_at) VALUES (?, ?, ?, ?)',
+      ['Dog', floatBlob([1, 0, 0]), 'gemini-embedding-001', 0],
+    );
+    await db.customStatement(
+      'INSERT INTO label_embedding_entity (label, embedding, model, resolved_at) VALUES (?, ?, ?, ?)',
+      ['Doghouse', floatBlob([0, 1, 0]), 'gemini-embedding-001', 0],
+    );
+
+    final handler = SearchHandler(
+      db,
+      httpClient: mockTranslateAndEmbed(
+        untranslated: 'hund',
+        translated: 'dog',
+        untranslatedEmbedding: [0, 0.8, 0.6],
+        translatedEmbedding: [1, 0, 0],
+      ),
+      loadConfig: () async => const GcvConfig(apiKey: 'test-key'),
+    );
+
+    final suggestions = await handler.semanticSuggestions('hund');
+
+    expect(
+      suggestions,
+      equals(['Dog']),
+      reason: 'the translated pass found a closer neighbour (cosine 1.0) than the untranslated pass did anywhere '
+          '(its best was 0.8), so the translated pass should win outright rather than being merged label-by-label',
+    );
   });
 }

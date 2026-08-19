@@ -60,6 +60,12 @@ class MlWorkerService {
   bool _running = false;
   final _progressController = StreamController<MlProgress>.broadcast();
 
+  // Paced between queue items so a large backlog doesn't monopolize the
+  // single shared Drift connection (`shareAcrossIsolates: true`) and starve
+  // latency-sensitive interactive queries — e.g. search — that share it.
+  @visibleForTesting
+  static const yieldInterval = Duration(milliseconds: 50);
+
   MlWorkerService(
     this._faceDetector,
     this._embedder,
@@ -138,6 +144,7 @@ class MlWorkerService {
         }
         _progressController.add(MlProgress(assetId: assetId, facesFound: 0, labelsFound: 0, ocrChars: 0));
         _log.info('ML drain: finished $assetId (file missing, no results)');
+        await Future.delayed(yieldInterval);
         continue;
       }
 
@@ -248,6 +255,7 @@ class MlWorkerService {
         ocrChars: ocrChars,
       ));
       _log.info('ML drain: finished $assetId (faces=$facesFound ocrChars=$ocrChars labels=$labelsFound)');
+      await Future.delayed(yieldInterval);
     }
     _running = false;
   }
