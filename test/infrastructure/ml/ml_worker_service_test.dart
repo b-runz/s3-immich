@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:ui' show Rect;
 
 import 'package:drift/drift.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -76,6 +77,11 @@ void main() {
   });
 
   test('a missing local file is marked processed without invoking any detector', () async {
+    // A remote asset with the matching checksum is required: under the new
+    // asset_scan_entity model, "processed" is recorded keyed by the *remote*
+    // id, and all three kinds no-op when there's no remote id to key on.
+    final user = await ctx.newUser();
+    final remote = await ctx.newRemoteAsset(ownerId: user.id, checksum: 'abc');
     final asset = await ctx.newLocalAsset(checksum: 'abc');
     final missingFile = File('/nonexistent/path/${DateTime.now().microsecondsSinceEpoch}.jpg');
     expect(await missingFile.exists(), isFalse);
@@ -91,13 +97,30 @@ void main() {
     verifyNever(() => textRecognizer.recognize(any()));
     verifyNever(() => imageLabeler.label(any()));
 
-    final row = await ctx.db.customSelect(
-      'SELECT face_processed, ocr_processed, labels_processed FROM local_asset_entity WHERE id = ?',
-      variables: [Variable.withString(asset.id)],
-    ).getSingle();
-    expect(row.data['face_processed'], 1);
-    expect(row.data['ocr_processed'], 1);
-    expect(row.data['labels_processed'], 1);
+    final rows = await ctx.db.customSelect(
+      'SELECT kind FROM asset_scan_entity WHERE asset_id = ?',
+      variables: [Variable.withString(remote.id)],
+    ).get();
+    final kinds = rows.map((r) => r.data['kind'] as String).toSet();
+    expect(kinds, {'face', 'ocr', 'label'});
+  });
+
+  test('a missing local file with no remote id yet records no scan rows', () async {
+    // Without an uploaded counterpart there's no remote id to key a
+    // presence row on, so nothing should be written for any kind — this is
+    // the "wait for upload" behavior OCR/label now share with face.
+    final asset = await ctx.newLocalAsset(checksum: 'no-remote-yet');
+    final missingFile = File('/nonexistent/path/${DateTime.now().microsecondsSinceEpoch}.jpg');
+
+    sut.enqueue(asset.id, missingFile);
+    await sut.start();
+    await Future.doWhile(() async {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      return sut.queue.isNotEmpty;
+    });
+
+    final rows = await ctx.db.customSelect('SELECT kind FROM asset_scan_entity').get();
+    expect(rows, isEmpty);
   });
 
   test('logs a start and finish line for a missing-file pass', () async {
@@ -122,11 +145,20 @@ void main() {
   });
 
   test('logs a start and finish line with result counts for a normal pass', () async {
+    // A matching remote asset is required: all three kinds now wait for a
+    // resolved remote id before scanning (face already did; OCR/label now
+    // do too), so a "normal pass" that actually runs the detectors needs an
+    // uploaded counterpart.
+    final user = await ctx.newUser();
+    await ctx.newRemoteAsset(ownerId: user.id, checksum: 'log-normal');
     final asset = await ctx.newLocalAsset(checksum: 'log-normal');
     final tempDir = await Directory.systemTemp.createTemp('ml_worker_log_test');
     addTearDown(() => tempDir.delete(recursive: true));
     final file = File('${tempDir.path}/photo.jpg')..writeAsBytesSync([0xFF, 0xD8, 0xFF]);
 
+    when(() => faceDetector.detect(any())).thenAnswer((_) async => <Rect>[]);
+    when(() => embedder.ensureReady()).thenAnswer((_) async {});
+    when(() => embedder.isAvailable).thenReturn(false);
     when(() => textRecognizer.recognize(any())).thenAnswer((_) async => 'hello world');
     when(() => imageLabeler.label(any())).thenAnswer((_) async => []);
     when(() => labelEmbedder.resolve(any())).thenAnswer((_) async {});

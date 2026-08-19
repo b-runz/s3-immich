@@ -11,6 +11,7 @@ import 'package:logging/logging.dart';
 import 'package:immich_mobile/infrastructure/ml/document_classifier.dart';
 import 'package:immich_mobile/infrastructure/ml/face_detector.dart';
 import 'package:immich_mobile/infrastructure/ml/face_embedder.dart';
+import 'package:immich_mobile/infrastructure/ml/face_ml_schema.dart';
 import 'package:immich_mobile/infrastructure/ml/gcv_image_labeler.dart';
 import 'package:immich_mobile/infrastructure/ml/label_embedder.dart';
 import 'package:immich_mobile/infrastructure/ml/ocr_ml_schema.dart';
@@ -98,8 +99,8 @@ class MlWorkerService {
       String? freshOcrText;
 
       // Resolved once per asset and reused by the face/OCR/label blocks
-      // below so each can record a presence-table row (asset_face_scan_entity
-      // / asset_ocr_scan_entity / asset_label_scan_entity) keyed by the
+      // below so each can record a presence-table row (the shared
+      // asset_scan_entity, one row per (asset_id, kind)) keyed by the
       // *remote* id when the photo has been uploaded — that's what lets a
       // "scanned, nothing found" result propagate to other devices on the
       // next push(), instead of looking indistinguishable from "never
@@ -114,107 +115,114 @@ class MlWorkerService {
       // The local file can vanish between enqueue and drain (e.g. freed from
       // device storage after backup). Retrying forever would just re-log the
       // same failure on every app start, so mark it done with no results.
+      // All three calls below no-op when remoteId is null (nothing uploaded
+      // yet to key a presence row on), same as the normal per-kind path.
       if (!await imageFile.exists()) {
         _log.warning('Local file for $assetId no longer exists; marking ML processed with no results');
-        await _faceRepo.markFaceProcessed(assetId, found: false, remoteAssetId: remoteId);
+        await _faceRepo.markFaceProcessed(remoteId);
         await OcrMlSchema.writeOcrText(_db, assetId, '', remoteAssetId: remoteId);
-        await _labelRepo.replaceLabels(assetId, [], remoteAssetId: remoteId);
+        await _labelRepo.replaceLabels([], remoteAssetId: remoteId);
         _progressController.add(MlProgress(assetId: assetId, facesFound: 0, labelsFound: 0, ocrChars: 0));
         _log.info('ML drain: finished $assetId (file missing, no results)');
         continue;
       }
 
+      // Each kind shares the same outer shape — skip if already scanned or
+      // if there's no remote id yet, otherwise run the kind-specific action
+      // and record that a scan was attempted (found or not). Face's action
+      // is a lot more involved than OCR/label's (crop upload, person
+      // matching, sidecar upload), so it's kept as its own closure rather
+      // than forced into a shared body — only the gate/skip shape is shared.
       try {
-        if (!await _faceRepo.isFaceProcessed(assetId)) {
-          if (remoteId != null) {
-            final faces = await _faceDetector.detect(imageFile);
-            await _embedder.ensureReady();
-            for (final bbox in faces) {
-              final personId = const Uuid().v4();
-              Uint8List? cropBytes;
-              try {
-                cropBytes = await _cropFace(imageFile, bbox);
-              } catch (e) {
-                _log.warning('Face crop failed', e);
-              }
-              final faceId = await _faceRepo.insertFace(assetId: remoteId, normBoundingBox: bbox);
-              if (_embedder.isAvailable && cropBytes != null) {
-                final embedding = await _embedder.embed(cropBytes);
-                final (assignedId, created) = await _faceRepo.assignOrCreatePerson(
-                  faceId: faceId,
-                  embedding: embedding,
-                  remoteAssetId: remoteId,
-                  personId: personId,
-                );
-                if (created) {
-                  final cropKey = 'faces/$assignedId.jpg';
-                  try {
-                    await _s3.putObject('.thumbs/$cropKey', cropBytes, contentType: 'image/jpeg');
-                    await _faceRepo.setPersonThumbnail(assignedId, cropKey);
-                  } catch (e) {
-                    _log.warning('Face crop upload failed for $assignedId', e);
-                  }
-                }
-              } else {
-                String? uploadedCropKey;
-                if (cropBytes != null) {
-                  final cropKey = 'faces/$personId.jpg';
-                  try {
-                    await _s3.putObject('.thumbs/$cropKey', cropBytes, contentType: 'image/jpeg');
-                    uploadedCropKey = cropKey;
-                  } catch (e) {
-                    _log.warning('Face crop upload failed for $personId', e);
-                  }
-                }
-                await _faceRepo.createPersonForFace(
-                  faceId: faceId,
-                  remoteAssetId: remoteId,
-                  faceThumbnailKey: uploadedCropKey,
-                  personId: personId,
-                );
-              }
+        await _runIfUnscanned('face', remoteId, (rid) async {
+          final faces = await _faceDetector.detect(imageFile);
+          await _embedder.ensureReady();
+          for (final bbox in faces) {
+            final personId = const Uuid().v4();
+            Uint8List? cropBytes;
+            try {
+              cropBytes = await _cropFace(imageFile, bbox);
+            } catch (e) {
+              _log.warning('Face crop failed', e);
             }
-            if (_embedder.isAvailable && faces.isNotEmpty) {
-              try {
-                final sidecarFaces = await _faceRepo.getEmbeddingsForSidecar(remoteId);
-                if (sidecarFaces.isNotEmpty) {
-                  final gzipped = gzip.encode(utf8.encode(jsonEncode(sidecarFaces)));
-                  await _s3.putObject('.faces/$remoteId.json.gz', gzipped, contentType: 'application/json');
+            final faceId = await _faceRepo.insertFace(assetId: rid, normBoundingBox: bbox);
+            if (_embedder.isAvailable && cropBytes != null) {
+              final embedding = await _embedder.embed(cropBytes);
+              final (assignedId, created) = await _faceRepo.assignOrCreatePerson(
+                faceId: faceId,
+                embedding: embedding,
+                remoteAssetId: rid,
+                personId: personId,
+              );
+              if (created) {
+                final cropKey = 'faces/$assignedId.jpg';
+                try {
+                  await _s3.putObject('.thumbs/$cropKey', cropBytes, contentType: 'image/jpeg');
+                  await _faceRepo.setPersonThumbnail(assignedId, cropKey);
+                } catch (e) {
+                  _log.warning('Face crop upload failed for $assignedId', e);
                 }
-              } catch (e) {
-                _log.warning('Face sidecar upload failed for $remoteId', e);
               }
+            } else {
+              String? uploadedCropKey;
+              if (cropBytes != null) {
+                final cropKey = 'faces/$personId.jpg';
+                try {
+                  await _s3.putObject('.thumbs/$cropKey', cropBytes, contentType: 'image/jpeg');
+                  uploadedCropKey = cropKey;
+                } catch (e) {
+                  _log.warning('Face crop upload failed for $personId', e);
+                }
+              }
+              await _faceRepo.createPersonForFace(
+                faceId: faceId,
+                remoteAssetId: rid,
+                faceThumbnailKey: uploadedCropKey,
+                personId: personId,
+              );
             }
-            await _faceRepo.markFaceProcessed(assetId, found: faces.isNotEmpty, remoteAssetId: remoteId);
-            facesFound = faces.length;
           }
-          // If remoteId is null the photo isn't uploaded yet — leave face_processed=0
-          // so the upload service re-enqueues it after backup completes.
-        }
+          if (_embedder.isAvailable && faces.isNotEmpty) {
+            try {
+              final sidecarFaces = await _faceRepo.getEmbeddingsForSidecar(rid);
+              if (sidecarFaces.isNotEmpty) {
+                final gzipped = gzip.encode(utf8.encode(jsonEncode(sidecarFaces)));
+                await _s3.putObject('.faces/$rid.json.gz', gzipped, contentType: 'application/json');
+              }
+            } catch (e) {
+              _log.warning('Face sidecar upload failed for $rid', e);
+            }
+          }
+          await _faceRepo.markFaceProcessed(rid);
+          facesFound = faces.length;
+        });
+        // If remoteId is null the photo isn't uploaded yet — _runIfUnscanned
+        // skips entirely, so no scan row is recorded and the upload service
+        // re-enqueues it after backup completes.
       } catch (e, st) {
         _log.warning('Face detection failed for $assetId', e, st);
       }
 
       try {
-        if (!await _isOcrProcessed(assetId)) {
+        await _runIfUnscanned('ocr', remoteId, (rid) async {
           freshOcrText = await _textRecognizer.recognize(imageFile);
-          await OcrMlSchema.writeOcrText(_db, assetId, freshOcrText, remoteAssetId: remoteId);
-          ocrChars = freshOcrText.length;
-        }
+          await OcrMlSchema.writeOcrText(_db, assetId, freshOcrText!, remoteAssetId: rid);
+          ocrChars = freshOcrText!.length;
+        });
       } catch (e, st) {
         _log.warning('OCR failed for $assetId', e, st);
       }
 
       try {
-        if (!await _labelRepo.isLabelsProcessed(assetId)) {
+        await _runIfUnscanned('label', remoteId, (rid) async {
           final mlLabels = await _imageLabeler.label(imageFile);
           final ocrText = freshOcrText ?? await _readOcrText(assetId);
           final docLabels = DocumentClassifier.classify(ocrText ?? '');
           final allLabels = [...mlLabels, ...docLabels];
-          await _labelRepo.replaceLabels(assetId, allLabels, remoteAssetId: remoteId);
+          await _labelRepo.replaceLabels(allLabels, remoteAssetId: rid);
           labelsFound = allLabels.length;
           unawaited(_labelEmbedder.resolve(allLabels.map((l) => l.label)));
-        }
+        });
       } catch (e, st) {
         _log.warning('Image labeling failed for $assetId', e, st);
       }
@@ -259,12 +267,24 @@ class MlWorkerService {
     }
   }
 
-  Future<bool> _isOcrProcessed(String assetId) async {
-    final rows = await _db.customSelect(
-      'SELECT ocr_processed FROM local_asset_entity WHERE id = ?',
-      variables: [Variable.withString(assetId)],
-    ).get();
-    return rows.isNotEmpty && (rows.first.data['ocr_processed'] as int) != 0;
+  /// Shared "check processed, maybe scan, mark processed" shape for all
+  /// three kinds ('face' | 'ocr' | 'label'): skips [action] if there's no
+  /// resolved [remoteId] yet (nothing uploaded to key a presence row on) or
+  /// if a scan of [kind] has already been attempted for it, regardless of
+  /// outcome. [action] receives the non-null remote id so callers don't need
+  /// their own null check.
+  Future<void> _runIfUnscanned(
+    String kind,
+    String? remoteId,
+    Future<void> Function(String remoteId) action,
+  ) async {
+    if (remoteId == null) {
+      return;
+    }
+    if (await FaceMlSchema.isScanned(_db, remoteId, kind)) {
+      return;
+    }
+    await action(remoteId);
   }
 
   Future<String?> _readOcrText(String assetId) async {
