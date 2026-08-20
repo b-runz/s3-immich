@@ -27,8 +27,15 @@ words. Confirmed live against Nominatim for "guggenheim":
 | Bilboko Guggenheim museoa | Guggenheim Museum Bilbao | tourism/museum | Bilbao |
 | Guggenheim | — | amenity/bar | St. Petersburg |
 
-None of these equal `"guggenheim"`, so today's search returns zero place
-results for that query, silently.
+Three of these (the Sydney footpath, the rural-NY service road, the St.
+Petersburg bar) are literally named "Guggenheim" — and `matchesExactName()`
+is case-insensitive, so the auto-search path actually *does* exact-match
+one of them today (whichever Nominatim returns first). The practical
+effect is the same as a non-match for almost every user — that candidate's
+tiny bbox is empty of their photos — but the failure mode is "silently
+matched the wrong irrelevant place," not "no match found." Only the two
+real museums (New York, Bilbao) never match at all, because their names
+carry extra words.
 
 An earlier direction considered loosening the match to "whole word inside
 the name" and unioning every matching candidate's bbox into the live search.

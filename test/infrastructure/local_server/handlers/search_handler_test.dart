@@ -134,12 +134,35 @@ void main() {
       suggestions,
       equals([
         ('Guggenheim Museum (United States)', 'Guggenheim Museum'),
-        ('Guggenheim (Australia)', 'Guggenheim'),
         ('Guggenheim Museum Bilbao (Spain)', 'Guggenheim Museum Bilbao'),
       ]),
-      reason: 'the rural-NY service road and the St. Petersburg bar both share the bare name "Guggenheim" with the '
-          'Australian path, which appears first, so they dedup away — each surviving suggestion resubmits a '
-          'distinct, exactly-matchable query',
+      reason: 'the three candidates literally named "Guggenheim" (Australia footpath, rural-NY service road, '
+          'St. Petersburg bar) all case-insensitively equal the query itself, and matchesExactName() is '
+          'case-insensitive too, so re-suggesting the bare query would produce a dead-end chip that resubmits '
+          'to the exact same result the deterministic auto-search path already reaches for this query',
+    );
+  });
+
+  test('placeSuggestions filters out a candidate that case-insensitively equals the query itself', () async {
+    final selfMatchResponse = jsonEncode([
+      {
+        "name": "Denmark",
+        "address": {"country": "Denmark"},
+        "lat": "56.26",
+        "lon": "9.50",
+        "display_name": "Denmark",
+        "boundingbox": ["54.5", "57.9", "8.0", "15.5"],
+      },
+    ]);
+    final handler = SearchHandler(db, httpClient: mockNominatimFor('nominatim.openstreetmap.org', selfMatchResponse));
+
+    final suggestions = await handler.placeSuggestions('denmark');
+
+    expect(
+      suggestions,
+      isEmpty,
+      reason: 'the only candidate is named exactly "Denmark", case-insensitively identical to the query "denmark" '
+          'the user already typed — suggesting it back would be a no-op tap',
     );
   });
 

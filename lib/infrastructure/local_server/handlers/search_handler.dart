@@ -526,12 +526,21 @@ class SearchHandler {
         addressDetails: true,
         acceptLanguage: 'en',
       );
+      final normalizedQuery = trimmed.toLowerCase();
       final seen = <String>{};
       final out = <(String, String)>[];
       for (final place in places) {
         final name = place.nameEn ?? place.name;
         if (name == null) continue;
-        if (!seen.add(name.toLowerCase())) continue;
+        final normalizedName = name.toLowerCase();
+        // matchesExactName() is case-insensitive, so a candidate whose name
+        // equals the query the user already typed (ignoring case) is one
+        // the deterministic auto-search path already considered — tapping
+        // it as a suggestion would resubmit the identical string and
+        // deterministically reproduce the same result. Skip it rather than
+        // offer a chip that provably cannot change anything.
+        if (normalizedName == normalizedQuery) continue;
+        if (!seen.add(normalizedName)) continue;
         final display = place.country != null ? '$name (${place.country})' : name;
         out.add((display, name));
         if (out.length >= _placeSuggestionLimit) break;
