@@ -80,6 +80,91 @@ void main() {
 
   http.Client mockNominatim() => mockNominatimFor('nominatim.openstreetmap.org', catalunyaResponse);
 
+  final guggenheimResponse = jsonEncode([
+    {
+      "name": "Guggenheim Museum",
+      "namedetails": {"name:en": "Guggenheim Museum"},
+      "address": {"country": "United States"},
+      "lat": "40.7830",
+      "lon": "-73.9590",
+      "display_name": "Guggenheim Museum, New York, United States",
+      "boundingbox": ["40.78", "40.79", "-73.96", "-73.95"],
+    },
+    {
+      "name": "Guggenheim",
+      "address": {"country": "Australia"},
+      "lat": "-33.68",
+      "lon": "151.22",
+      "display_name": "Guggenheim, Terrey Hills, Australia",
+      "boundingbox": ["-33.69", "-33.67", "151.21", "151.23"],
+    },
+    {
+      "name": "Guggenheim",
+      "address": {"country": "United States"},
+      "lat": "44.32",
+      "lon": "-74.13",
+      "display_name": "Guggenheim, Franklin County, United States",
+      "boundingbox": ["44.31", "44.33", "-74.14", "-74.12"],
+    },
+    {
+      "name": "Bilboko Guggenheim museoa",
+      "namedetails": {"name:en": "Guggenheim Museum Bilbao"},
+      "address": {"country": "Spain"},
+      "lat": "43.2688",
+      "lon": "-2.9340",
+      "display_name": "Bilboko Guggenheim museoa, Bilbao, Spain",
+      "boundingbox": ["43.26", "43.27", "-2.94", "-2.93"],
+    },
+    {
+      "name": "Guggenheim",
+      "address": {"country": "Russia"},
+      "lat": "59.93",
+      "lon": "30.33",
+      "display_name": "Guggenheim, Saint Petersburg, Russia",
+      "boundingbox": ["59.92", "59.94", "30.32", "30.34"],
+    },
+  ]);
+
+  test('placeSuggestions dedupes same-named candidates and adds a country qualifier', () async {
+    final handler = SearchHandler(db, httpClient: mockNominatimFor('nominatim.openstreetmap.org', guggenheimResponse));
+
+    final suggestions = await handler.placeSuggestions('guggenheim');
+
+    expect(
+      suggestions,
+      equals([
+        ('Guggenheim Museum (United States)', 'Guggenheim Museum'),
+        ('Guggenheim (Australia)', 'Guggenheim'),
+        ('Guggenheim Museum Bilbao (Spain)', 'Guggenheim Museum Bilbao'),
+      ]),
+      reason: 'the rural-NY service road and the St. Petersburg bar both share the bare name "Guggenheim" with the '
+          'Australian path, which appears first, so they dedup away — each surviving suggestion resubmits a '
+          'distinct, exactly-matchable query',
+    );
+  });
+
+  test('placeSuggestions skips the network entirely for a too-short query', () async {
+    final handler = SearchHandler(
+      db,
+      httpClient: MockClient((request) async => throw Exception('should not be called for a 2-char query')),
+    );
+
+    final suggestions = await handler.placeSuggestions('ca');
+
+    expect(suggestions, isEmpty);
+  });
+
+  test('placeSuggestions returns an empty list, never throws, when Nominatim errors', () async {
+    final handler = SearchHandler(
+      db,
+      httpClient: MockClient((request) async => http.Response('Internal Server Error', 500)),
+    );
+
+    final suggestions = await handler.placeSuggestions('guggenheim');
+
+    expect(suggestions, isEmpty);
+  });
+
   // A cathedral in Barcelona (41.404, 2.175) — inside Catalunya's bbox but
   // with no cat-related label.
   Future<void> insertBarcelonaCathedral() async {

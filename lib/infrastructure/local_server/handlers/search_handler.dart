@@ -496,6 +496,53 @@ class SearchHandler {
     return dot / (sqrt(na) * sqrt(nb));
   }
 
+  // ── Place-name "did you mean" suggestions ─────────────────────────────────
+  //
+  // Advisory only, same contract as semanticSuggestions above: returns
+  // (display, query) pairs for a query that found no exact place match via
+  // the deterministic path in _searchByBboxUncached. `query` is always the
+  // bare nameEn/name Nominatim itself will exact-match, so tapping a
+  // suggestion in the UI (which resubmits `query` as the next search) finds
+  // that specific place deterministically — no unioning multiple places'
+  // regions, no loosening of matchesExactName.
+
+  static const _placeSuggestionLimit = 5;
+
+  /// Advisory (display, query) pairs for [query], for use as "did you mean"
+  /// suggestions when the deterministic place search above (exact-name
+  /// match) finds nothing. `display` includes a country qualifier to
+  /// disambiguate same-named places (e.g. "Guggenheim Museum" exists in
+  /// multiple countries); `query` never does, since it must exactly match
+  /// what Nominatim itself reports as that candidate's name. Never throws;
+  /// returns an empty list on any failure.
+  Future<List<(String display, String query)>> placeSuggestions(String rawQuery) async {
+    final trimmed = rawQuery.trim();
+    if (trimmed.length < _minPlaceQueryLength) return [];
+
+    try {
+      final places = await searchNominatim(
+        trimmed,
+        client: _http,
+        addressDetails: true,
+        acceptLanguage: 'en',
+      );
+      final seen = <String>{};
+      final out = <(String, String)>[];
+      for (final place in places) {
+        final name = place.nameEn ?? place.name;
+        if (name == null) continue;
+        if (!seen.add(name.toLowerCase())) continue;
+        final display = place.country != null ? '$name (${place.country})' : name;
+        out.add((display, name));
+        if (out.length >= _placeSuggestionLimit) break;
+      }
+      return out;
+    } catch (e, st) {
+      _log.warning('Place suggestions failed: ${e.runtimeType}', null, st);
+      return [];
+    }
+  }
+
   // ── Place / bounding-box search ───────────────────────────────────────────
 
   Future<List<Map<String, dynamic>>> _searchByBbox(String query) async {
