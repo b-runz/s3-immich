@@ -50,5 +50,16 @@ void main() {
       final bbox = withBbox.first.boundingBox!;
       expect(bbox.length, equals(4));
     });
+
+    test('country is null by default, populated in English when addressDetails+acceptLanguage are requested', () async {
+      final withoutAddress = await searchNominatim('aarhus');
+      expect(withoutAddress, isNotEmpty);
+      expect(withoutAddress.first.country, isNull,
+          reason: 'address details were not requested, so country must stay unpopulated');
+
+      final withAddress = await searchNominatim('aarhus', addressDetails: true, acceptLanguage: 'en');
+      expect(withAddress, isNotEmpty);
+      expect(withAddress.first.country, equals('Denmark'));
+    });
   });
 }

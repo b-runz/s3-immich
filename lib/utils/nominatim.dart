@@ -14,6 +14,7 @@ class NominatimPlace {
     this.name,
     this.nameEn,
     this.nameDa,
+    this.country,
     this.boundingBox,
     this.geojson,
   });
@@ -25,11 +26,13 @@ class NominatimPlace {
       bbox = raw.map((e) => double.parse(e.toString())).toList();
     }
     final namedetails = json['namedetails'] as Map<String, dynamic>?;
+    final address = json['address'] as Map<String, dynamic>?;
     return NominatimPlace(
       displayName: json['display_name'] as String,
       name: json['name'] as String?,
       nameEn: namedetails?['name:en'] as String?,
       nameDa: namedetails?['name:da'] as String?,
+      country: address?['country'] as String?,
       lat: double.parse(json['lat'] as String),
       lon: double.parse(json['lon'] as String),
       boundingBox: bbox,
@@ -54,6 +57,12 @@ class NominatimPlace {
   // "Россия"), so an English or Danish query needs these instead.
   final String? nameEn;
   final String? nameDa;
+
+  // The place's country in English, e.g. "Spain", "Russia" — only populated
+  // when [searchNominatim] was called with addressDetails: true and
+  // acceptLanguage: 'en'. Used to disambiguate same-named places in "did you
+  // mean" suggestions (see SearchHandler.placeSuggestions).
+  final String? country;
 
   /// Whether [query] (trimmed, case-insensitive) names this place exactly —
   /// in its native name or its English/Danish name — as opposed to merely
@@ -152,9 +161,16 @@ class NominatimPlace {
 /// Searches Nominatim (OpenStreetMap) for places matching [query].
 ///
 /// Pass a custom [client] for testing; otherwise a one-shot client is used.
+///
+/// [addressDetails] and [acceptLanguage] are off by default so the
+/// auto-search path's request (and therefore its results) stay unchanged —
+/// only SearchHandler.placeSuggestions opts into them, to get an English
+/// country name for disambiguating same-named places.
 Future<List<NominatimPlace>> searchNominatim(
   String query, {
   http.Client? client,
+  bool addressDetails = false,
+  String? acceptLanguage,
 }) async {
   final ownClient = client == null;
   final c = client ?? http.Client();
@@ -178,6 +194,8 @@ Future<List<NominatimPlace>> searchNominatim(
         // photo's GPS point in this country" — a ~1km border fuzz is a
         // non-issue for that.
         'polygon_threshold': '0.01',
+        if (addressDetails) 'addressdetails': '1',
+        if (acceptLanguage != null) 'accept-language': acceptLanguage,
       },
     );
     final response = await c
