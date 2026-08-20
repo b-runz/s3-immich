@@ -809,13 +809,32 @@ class _SearchResultGrid extends ConsumerWidget {
 }
 
 // Advisory-only "did you mean" candidates for a query that returned no exact/
-// translated-term matches. Resolves via embedding similarity (see
-// SearchHandler.semanticSuggestions) but never feeds results directly — the
-// user picks a suggestion, which re-searches via the deterministic path.
-final _noResultsSuggestionsProvider = FutureProvider.autoDispose.family<List<String>, String>((ref, query) async {
+// translated-term matches: place names (SearchHandler.placeSuggestions) and
+// label names (SearchHandler.semanticSuggestions), merged. Each candidate is
+// a (display, query) pair rather than a bare string because a place
+// suggestion's displayed text includes a disambiguating country ("Guggenheim
+// Museum (United States)") while the resubmitted search text must not --
+// only the bare name exactly matches on the deterministic place-search path.
+// Label suggestions have no such distinction, so display and query are the
+// same string for them. Never feeds results directly — the user picks a
+// suggestion, which re-searches via the deterministic path.
+final _noResultsSuggestionsProvider =
+    FutureProvider.autoDispose.family<List<(String display, String query)>, String>((ref, query) async {
   if (query.trim().isEmpty) return [];
   final db = ref.watch(driftProvider);
-  return SearchHandler(db).semanticSuggestions(query);
+  final handler = SearchHandler(db);
+  final results = await Future.wait([
+    handler.placeSuggestions(query),
+    handler.semanticSuggestions(query).then((labels) => labels.map((l) => (l, l)).toList()),
+  ]);
+  final seen = <String>{};
+  final merged = <(String, String)>[];
+  for (final list in results) {
+    for (final pair in list) {
+      if (seen.add(pair.$2.toLowerCase())) merged.add(pair);
+    }
+  }
+  return merged;
 });
 
 class _SearchNoResults extends ConsumerWidget {
@@ -855,8 +874,8 @@ class _SearchNoResults extends ConsumerWidget {
                 spacing: 8,
                 runSpacing: 8,
                 children: [
-                  for (final label in suggestions)
-                    ActionChip(label: Text(label), onPressed: () => onSuggestionTap(label)),
+                  for (final (display, query) in suggestions)
+                    ActionChip(label: Text(display), onPressed: () => onSuggestionTap(query)),
                 ],
               ),
             ],
