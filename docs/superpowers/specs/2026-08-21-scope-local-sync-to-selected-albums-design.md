@@ -95,11 +95,11 @@ anything already uploaded to S3.)
 ### 4. Existing bloat is cleared by clearing app data, not by a migration
 
 **No devices are in the field for this app** — it's a personal fork with a single known dev device. So change #1's
-schema bump is treated as an initial-design change, not a production migration: the `from28To29` Drift step adds
-the column and does no data work (no backfill, no cleanup `DELETE`). The device gets the new column via a
-fresh-install create-table path, because its app data is cleared before/after installing the build containing this
-change (see the implementation plan's Task 7) — the upgrade path is structurally valid but never actually runs
-against real data. The ~3,000 already-synced rows for non-selected albums are gone simply because the DB is
+schema addition is treated as an initial-design change, not a production migration: `assetCount` is added directly
+to `LocalAlbumEntity` with no `schemaVersion` bump and no migration step at all. The device gets the new column
+via Drift's fresh-install `createAll()` path, because its app data is cleared before/after installing the build
+containing this change (see the implementation plan's Task 7) — the upgrade path (`schemaVersion`/`migrationSteps`)
+is never exercised. The ~3,000 already-synced rows for non-selected albums are gone simply because the DB is
 recreated from scratch on that device, not because any code deletes them.
 
 ## Non-goals
