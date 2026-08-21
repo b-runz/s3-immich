@@ -36,6 +36,8 @@ void main() {
     TestWidgetsFlutterBinding.ensureInitialized();
     debugDefaultTargetPlatformOverride = TargetPlatform.android;
 
+    registerFallbackValue(LocalAlbum(id: 'fallback', name: 'fallback', updatedAt: DateTime.timestamp()));
+
     db = Drift(drift.DatabaseConnection(NativeDatabase.memory(), closeStreamsSynchronously: true));
     await StoreService.init(storeRepository: DriftStoreRepository(db));
   });
@@ -266,6 +268,95 @@ void main() {
               .captured
               .single as List<LocalAsset>;
       expect(upsertedAssets.map((a) => a.id), [platformAsset.id]);
+    });
+  });
+
+  group('LocalSyncService - diff gating', () {
+    test('checkAddition refreshes metadata without fetching assets for a none-selection album', () async {
+      final dbAlbum = LocalAlbum(
+        id: 'album-none',
+        name: 'None selection album',
+        updatedAt: DateTime.timestamp(),
+        assetCount: 2,
+        backupSelection: BackupSelection.none,
+      );
+      final deviceAlbum = dbAlbum.copyWith(
+        assetCount: 5,
+        updatedAt: dbAlbum.updatedAt.add(const Duration(minutes: 1)),
+      );
+      when(() => mockLocalAlbumRepository.upsert(any())).thenAnswer((_) async {});
+
+      final result = await sut.checkAddition(dbAlbum, deviceAlbum);
+
+      expect(result, isTrue);
+      verifyNever(() => mockNativeSyncApi.getAssetsCountSince(any(), any()));
+      verifyNever(() => mockNativeSyncApi.getAssetsForAlbum(any(), updatedTimeCond: any(named: 'updatedTimeCond')));
+      verify(
+        () => mockLocalAlbumRepository.upsert(deviceAlbum.copyWith(backupSelection: dbAlbum.backupSelection)),
+      ).called(1);
+    });
+
+    test('fullDiff refreshes metadata without diffing assets for an excluded album', () async {
+      final dbAlbum = LocalAlbum(
+        id: 'album-excluded',
+        name: 'Excluded album',
+        updatedAt: DateTime.timestamp(),
+        assetCount: 2,
+        backupSelection: BackupSelection.excluded,
+      );
+      final deviceAlbum = dbAlbum.copyWith(
+        assetCount: 5,
+        updatedAt: dbAlbum.updatedAt.add(const Duration(minutes: 1)),
+      );
+      when(() => mockLocalAlbumRepository.upsert(any())).thenAnswer((_) async {});
+
+      final result = await sut.fullDiff(dbAlbum, deviceAlbum);
+
+      expect(result, isTrue);
+      verifyNever(() => mockLocalAlbumRepository.getAssets(any()));
+      verifyNever(() => mockNativeSyncApi.getAssetsForAlbum(any(), updatedTimeCond: any(named: 'updatedTimeCond')));
+      verify(
+        () => mockLocalAlbumRepository.upsert(deviceAlbum.copyWith(backupSelection: dbAlbum.backupSelection)),
+      ).called(1);
+    });
+
+    test('sync() does not call getAssetIdsForAlbum for a non-selected album on Android', () async {
+      when(() => mockNativeSyncApi.getMediaChanges()).thenAnswer(
+        (_) async => SyncDelta(hasChanges: true, updates: const [], deletes: const [], assetAlbums: const {}),
+      );
+      when(() => mockNativeSyncApi.getAlbums()).thenAnswer((_) async => []);
+      when(() => mockLocalAlbumRepository.updateAll(any())).thenAnswer((_) async {});
+      when(
+        () => mockLocalAlbumRepository.processDelta(
+          updates: any(named: 'updates'),
+          deletes: any(named: 'deletes'),
+          assetAlbums: any(named: 'assetAlbums'),
+        ),
+      ).thenAnswer((_) async {});
+
+      final noneAlbum = LocalAlbum(
+        id: 'album-none',
+        name: 'None selection album',
+        updatedAt: DateTime.timestamp(),
+        assetCount: 1,
+        backupSelection: BackupSelection.none,
+      );
+      final selectedAlbum = LocalAlbum(
+        id: 'album-selected',
+        name: 'Selected album',
+        updatedAt: DateTime.timestamp(),
+        assetCount: 1,
+        backupSelection: BackupSelection.selected,
+      );
+      when(() => mockLocalAlbumRepository.getAll()).thenAnswer((_) async => [noneAlbum, selectedAlbum]);
+      when(() => mockNativeSyncApi.getAssetIdsForAlbum(any())).thenAnswer((_) async => []);
+      when(() => mockLocalAlbumRepository.syncDeletes(any(), any())).thenAnswer((_) async {});
+      when(() => mockNativeSyncApi.checkpointSync()).thenAnswer((_) async {});
+
+      await sut.sync();
+
+      verify(() => mockNativeSyncApi.getAssetIdsForAlbum(selectedAlbum.id)).called(1);
+      verifyNever(() => mockNativeSyncApi.getAssetIdsForAlbum(noneAlbum.id));
     });
   });
 

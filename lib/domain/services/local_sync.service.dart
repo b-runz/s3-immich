@@ -81,6 +81,9 @@ class LocalSyncService {
       // detect album deletions from the native side
       if (CurrentPlatform.isAndroid) {
         for (final album in dbAlbums) {
+          if (album.backupSelection != BackupSelection.selected) {
+            continue;
+          }
           final deviceIds = await _nativeSyncApi.getAssetIdsForAlbum(album.id);
           await _localAlbumRepository.syncDeletes(album.id, deviceIds);
         }
@@ -198,6 +201,12 @@ class LocalSyncService {
         return false;
       }
 
+      if (dbAlbum.backupSelection != BackupSelection.selected) {
+        _log.fine("Device album ${dbAlbum.name} is not selected for backup. Refreshing metadata only.");
+        await _localAlbumRepository.upsert(deviceAlbum.copyWith(backupSelection: dbAlbum.backupSelection));
+        return true;
+      }
+
       final updatedTime = (dbAlbum.updatedAt.millisecondsSinceEpoch ~/ 1000) + 1;
       final newAssetsCount = await _nativeSyncApi.getAssetsCountSince(deviceAlbum.id, updatedTime);
 
@@ -235,6 +244,12 @@ class LocalSyncService {
   // with modified time and asset count
   Future<bool> fullDiff(LocalAlbum dbAlbum, LocalAlbum deviceAlbum) async {
     try {
+      if (dbAlbum.backupSelection != BackupSelection.selected) {
+        _log.fine("Device album ${dbAlbum.name} is not selected for backup. Refreshing metadata only.");
+        await _localAlbumRepository.upsert(deviceAlbum.copyWith(backupSelection: dbAlbum.backupSelection));
+        return true;
+      }
+
       final assetsInDevice = deviceAlbum.assetCount > 0
           ? await _nativeSyncApi.getAssetsForAlbum(deviceAlbum.id).then((a) => a.toLocalAssets())
           : <LocalAsset>[];
