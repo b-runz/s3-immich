@@ -22,7 +22,10 @@ final localAlbumServiceProvider = Provider<LocalAlbumService>(
 final localAlbumProvider = FutureProvider<List<LocalAlbum>>(
   (ref) => LocalAlbumService(ref.watch(localAlbumRepository))
       .getAll(sortBy: {SortLocalAlbumsBy.newestAsset})
-      .then((albums) => albums.where((album) => album.assetCount > 0).toList()),
+      // Only albums with backupSelection == selected have tracked local_album_asset_entity rows
+      // to show in the Library tab; assetCount now reflects the native device photo count
+      // regardless of tracking, so filtering on it alone would surface albums that open empty.
+      .then((albums) => albums.where((album) => album.backupSelection == BackupSelection.selected).toList()),
 );
 
 final localAlbumThumbnailProvider = FutureProvider.family<LocalAsset?, String>(

@@ -30,6 +30,7 @@ void main() {
     // state, it doesn't insert new ones. Calling getAll() again (awaited) in the test body
     // avoids racing the constructor's un-awaited getAll() call for this same stub.
     when(() => mockLocalAlbumService.getAll(sortBy: any(named: 'sortBy'))).thenAnswer((_) async => [testAlbum]);
+    when(() => mockLocalAlbumService.update(any())).thenAnswer((_) async {});
     when(() => mockLocalSyncService.addAlbum(any())).thenAnswer((_) async {});
 
     sut = BackupAlbumNotifier(mockLocalAlbumService, mockLocalSyncService);
@@ -45,9 +46,25 @@ void main() {
       ),
     ).called(1);
 
-    expect(
-      sut.state.any((a) => a.id == testAlbum.id && a.backupSelection == BackupSelection.selected),
-      isTrue,
-    );
+    expect(sut.state.any((a) => a.id == testAlbum.id && a.backupSelection == BackupSelection.selected), isTrue);
+  });
+
+  test('selectAlbum persists the selection durably even if addAlbum throws', () async {
+    when(() => mockLocalSyncService.addAlbum(any())).thenThrow(Exception('native fetch failed'));
+
+    await sut.getAll();
+    await sut.selectAlbum(testAlbum);
+
+    verify(
+      () => mockLocalAlbumService.update(
+        any(that: predicate((LocalAlbum a) => a.id == testAlbum.id && a.backupSelection == BackupSelection.selected)),
+      ),
+    ).called(1);
+
+    verify(
+      () => mockLocalSyncService.addAlbum(
+        any(that: predicate((LocalAlbum a) => a.id == testAlbum.id && a.backupSelection == BackupSelection.selected)),
+      ),
+    ).called(1);
   });
 }

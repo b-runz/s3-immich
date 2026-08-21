@@ -281,6 +281,11 @@ class Drift extends $Drift {
           },
           from27To28: (m, v28) async {
             await m.addColumn(v28.remoteAssetEntity, v28.remoteAssetEntity.sourceDeviceId);
+            // This addColumn was folded into v28 retroactively — it was not present when v28
+            // originally shipped on 2026-05-21. It only benefits a device upgrading from v27 or
+            // earlier: a device already at v28 (the realistic case for this fork's dev device)
+            // never runs this migration step at all, since 28->28 is a no-op for Drift's
+            // onUpgrade, and needs app data cleared (or a manual ALTER TABLE) instead.
             await m.addColumn(v28.localAlbumEntity, v28.localAlbumEntity.assetCount);
             // remote_album_entity.created_at/updated_at lost their SQL-level
             // `DEFAULT CURRENT_TIMESTAMP` when the column type moved from a

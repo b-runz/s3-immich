@@ -24,7 +24,18 @@ class BackupAlbumNotifier extends StateNotifier<List<LocalAlbum>> {
 
   Future<void> selectAlbum(LocalAlbum album) async {
     album = album.copyWith(backupSelection: BackupSelection.selected);
-    await _localSyncService.addAlbum(album);
+
+    // Persist the selection durably first, via a simple single-row upsert with no native
+    // calls involved. addAlbum() below does its own native getAssetsForAlbum fetch before
+    // persisting, and normally swallows any error internally (see LocalSyncService.addAlbum) -
+    // but it's treated as best-effort here regardless, so its failure can never undo (or
+    // prevent) the selection already persisted above.
+    await _localAlbumService.update(album);
+    try {
+      await _localSyncService.addAlbum(album);
+    } catch (_) {
+      // Best-effort asset population only; the selection itself is already durable.
+    }
 
     state = state
         .map(
