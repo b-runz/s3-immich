@@ -40,16 +40,20 @@ change" between syncs) is computed as `COUNT(*)` over `local_album_asset_entity`
 per-asset rows stop being written for non-selected albums, this join would report `0` for everything not selected —
 breaking both the picker's photo-count display and the sync engine's own change-detection.
 
-Add a real, persisted `asset_count INTEGER NOT NULL DEFAULT 0` column to `local_album_entity` (Drift schema
-migration, bumping the schema version). Populate it directly from the native `PlatformAlbum.assetCount` value the
-device already reports for every album, on every sync pass (`toLocalAlbums()` already carries this value through;
-it just needs to be written to the new column instead of discarded). This becomes the single source of truth for
-album photo counts everywhere — selected or not — decoupling "how many photos does this album have" from "do we
-track those photos individually."
+Add a real, persisted `asset_count INTEGER NOT NULL DEFAULT 0` column to `local_album_entity`. Populate it directly
+from the native `PlatformAlbum.assetCount` value the device already reports for every album, on every sync pass
+(`toLocalAlbums()` already carries this value through; it just needs to be written to the new column instead of
+discarded). This becomes the single source of truth for album photo counts everywhere — selected or not —
+decoupling "how many photos does this album have" from "do we track those photos individually."
 
-Migration also backfills the new column for existing rows via
-`UPDATE local_album_entity SET asset_count = (SELECT COUNT(*) FROM local_album_asset_entity WHERE album_id = local_album_entity.id)`
-so it starts accurate immediately, before the next sync pass corrects it from native truth.
+`schemaVersion` stays at its current value (28) — there is no new version. Instead, the column is folded into the
+existing `from27To28` migration step and the v28 schema snapshot (`drift_schemas/main/drift_schema_v28.json`,
+`test/drift/main/generated/schema_v28.dart`, regenerated via `dart run drift_dev schema dump`/`schema generate`
+against the already-updated entity, then wired into `from27To28` with an extra `m.addColumn` call). This keeps a
+fresh install (`createAll()`, which reflects whatever the entity currently declares) and an in-place upgrade from
+an older version fully consistent — both end up with the same v28 shape. No manual backfill `UPDATE` is needed:
+`m.addColumn` with the column's own `withDefault(0)` populates existing rows with `0` automatically, exactly as a
+fresh install starts at `0` until the first sync pass corrects it from native truth.
 
 ### 2. Gate per-asset sync on `backupSelection == selected`
 
@@ -94,13 +98,12 @@ anything already uploaded to S3.)
 
 ### 4. Existing bloat is cleared by clearing app data, not by a migration
 
-**No devices are in the field for this app** — it's a personal fork with a single known dev device. So change #1's
-schema addition is treated as an initial-design change, not a production migration: `assetCount` is added directly
-to `LocalAlbumEntity` with no `schemaVersion` bump and no migration step at all. The device gets the new column
-via Drift's fresh-install `createAll()` path, because its app data is cleared before/after installing the build
-containing this change (see the implementation plan's Task 7) — the upgrade path (`schemaVersion`/`migrationSteps`)
-is never exercised. The ~3,000 already-synced rows for non-selected albums are gone simply because the DB is
-recreated from scratch on that device, not because any code deletes them.
+**No devices are in the field for this app** — it's a personal fork with a single known dev device. This is
+independent of change #1's schema mechanics (which now works correctly via either the fresh-install or upgrade
+path — see change #1): clearing app data here is purely about discarding the ~3,000 already-synced
+`local_asset_entity`/`local_album_asset_entity` rows for non-selected albums (see the implementation plan's Task 7),
+since there's no reason to carry that dead weight forward when there's no user base depending on an in-place
+upgrade preserving it. No code deletes those rows — the DB is simply recreated from scratch on that device.
 
 ## Non-goals
 
@@ -113,8 +116,10 @@ recreated from scratch on that device, not because any code deletes them.
   (`docs/superpowers/specs/2026-08-18-ml-background-diagnostic-logging-design.md`) — confirmed as a real bug via
   on-device logs during this same investigation, but it's an independent problem with its own fix, tracked
   separately.
-- No migration data-correctness testing — change #4 is a no-op data migration (see above), so there is no
-  backfill/cleanup behavior to verify beyond the existing generic schema-shape migration test.
+- No dedicated data-correctness migration test beyond the existing generic schema-shape test
+  (`test/drift/main/migration_test.dart`) — that test already validates the `from27To28` step produces a schema
+  exactly matching the (now corrected) v28 snapshot for every version pair ending at 28, which is the only
+  correctness property change #1's migration mechanics need.
 
 ## Verification
 

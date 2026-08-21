@@ -4,7 +4,7 @@
 
 **Goal:** Stop syncing individual photos (and hashing them) for device albums that are not explicitly selected for backup, while keeping one lightweight per-album row so the backup picker keeps working. The ~3,000 rows already synced under the old behavior are cleared by clearing app data on the (single, non-production) device before this ships, not by a data migration — see Task 1 and Task 7.
 
-**Architecture:** A new persisted `asset_count` column on `local_album_entity` decouples "how many photos does this album have" (always refreshed from the native device, for every album) from "do we track those photos individually" (only for `backupSelection == selected` albums). Every code path that currently writes per-asset rows unconditionally — `LocalSyncService.addAlbum`/`checkAddition`/`fullDiff` (the full-sync path) and `DriftLocalAlbumRepository.processDelta` (the far more frequent delta-sync path that's the actual source of the WhatsApp/Screenshots bloat) — gets gated on that selection. Selecting a previously-unselected album in the UI now triggers an immediate on-demand asset sync for just that album. The Task 1 schema change has no version bump or migration step at all (no devices in the field); existing bloat is cleared by clearing app data, not by migration logic.
+**Architecture:** A new persisted `asset_count` column on `local_album_entity` decouples "how many photos does this album have" (always refreshed from the native device, for every album) from "do we track those photos individually" (only for `backupSelection == selected` albums). Every code path that currently writes per-asset rows unconditionally — `LocalSyncService.addAlbum`/`checkAddition`/`fullDiff` (the full-sync path) and `DriftLocalAlbumRepository.processDelta` (the far more frequent delta-sync path that's the actual source of the WhatsApp/Screenshots bloat) — gets gated on that selection. Selecting a previously-unselected album in the UI now triggers an immediate on-demand asset sync for just that album. Task 1's schema change stays at `schemaVersion` 28 — no new version — with the column folded into the existing `from27To28` step and its snapshot, so the schema is fully self-consistent whether a device installs fresh or upgrades. Existing bloat is separately cleared by clearing app data (no devices in the field for this app), which is about removing the already-synced rows, not a schema requirement.
 
 **Tech Stack:** Dart/Flutter, Drift (schema migration, generated entities), Riverpod (`hooks_riverpod` 2.6.1), `mocktail` for unit tests, `flutter_test`.
 
@@ -14,38 +14,43 @@
 - Deselecting/excluding a previously-selected album never deletes already-synced rows or touches anything already uploaded to S3 (explicit decision in the spec) — no task in this plan should add cleanup-on-deselect logic.
 - On iOS, one photo can belong to multiple device albums (unlike Android's one-to-one mapping). Any logic that decides whether to keep/delete/insert a `local_asset_entity` or `local_album_asset_entity` row must not do so based on a single album's selection state alone if the asset is also reachable through a `selected` album.
 - `HashService`, the main-timeline visibility rules in `merged_asset.drift`, and trashed-asset handling are already correctly scoped to `selected` albums — do not modify them.
-- Don't add cleanup/deletion logic beyond what's explicitly specified (the "leave as-is" delta behavior in Task 5). No devices are in the field for this app — Task 1 adds the new column with no schema-version bump and no migration step at all (see Task 1); existing bloat is cleared by clearing app data (Task 7), not by migration logic.
+- Don't add cleanup/deletion logic beyond what's explicitly specified (the "leave as-is" delta behavior in Task 5). No devices are in the field for this app — existing bloat is cleared by clearing app data (Task 7), not by migration logic. Task 1's `asset_count` column stays folded into the existing v28 schema (via the `from27To28` step and its snapshot, not a new version) — see Task 1.
 
 ---
 
 ### Task 1: Add persisted `asset_count` column to `local_album_entity`
 
-**No devices are in the field for this app** (a personal fork with a single known dev device) — so this is treated as an initial-design schema change, exactly as if `assetCount` had always been part of `LocalAlbumEntity`. There is no schema-version bump and no migration step at all: the device this ships to will have its app data cleared before/after installing the build containing this change, so it always goes through Drift's fresh-install `createAll()` path (which reflects whatever the entity currently declares), never the upgrade path that `schemaVersion`/`migrationSteps` govern.
+**No devices are in the field for this app** (a personal fork with a single known dev device) — so this is treated as an initial-design schema change, exactly as if `assetCount` had always been part of `LocalAlbumEntity` at v28. `schemaVersion` stays `28` — there is no new version — but v28 itself is corrected so it fully and consistently describes the column everywhere: the entity, the `from27To28` migration step, and the versioned schema snapshot used by the migration test all agree. (An earlier pass at this task tried "no migration step at all," which left the `from27To28` step and the `drift_schema_v28.json`/`schema_v28.dart` snapshot silently missing the column — inconsistent with what a fresh install actually produces. That's corrected here.)
 
 **Files:**
-- Modify: `lib/infrastructure/entities/local_album.entity.dart` (add the column)
-- Regenerated by tooling (do not hand-edit): `lib/infrastructure/entities/local_album.entity.drift.dart` (and any other generated file `build_runner` touches as a side effect of the new column)
+- Modify: `lib/infrastructure/entities/local_album.entity.dart` (already has the column — no change needed here, done previously)
+- Modify: `lib/infrastructure/repositories/db.repository.dart`'s existing `from27To28` migration step (add the column there)
+- Regenerated by tooling (do not hand-edit): `drift_schemas/main/drift_schema_v28.json`, `test/drift/main/generated/schema_v28.dart` (and the barrel `schema.dart` if the tool touches it)
 
 **Interfaces:**
-- Consumes: nothing new.
-- Produces: `LocalAlbumEntity.assetCount` (new `IntColumn`, `integer().withDefault(const Constant(0))()`, so the entity's generated `LocalAlbumEntityData.assetCount` field and `LocalAlbumEntityCompanion.assetCount` field exist for Task 2 to use.
+- Consumes: `LocalAlbumEntity.assetCount` (already added).
+- Produces: `v28.localAlbumEntity.assetCount` inside the migration step's scope — the versioned table accessor the `from27To28` step needs to reference the column when adding it.
 
-- [ ] **Step 1: Add the column to the entity**
+- [ ] **Step 1: Regenerate the v28 snapshot from the current entity code in place**
 
-  In `lib/infrastructure/entities/local_album.entity.dart`, add an `assetCount` `IntColumn` getter to `LocalAlbumEntity`, following the same style as the existing `backupSelection`/`isIosSharedAlbum` getters, defaulting to `0`.
+  Run `dart run drift_dev schema dump lib/infrastructure/repositories/db.repository.dart drift_schemas/main/drift_schema_v28.json` — this overwrites the existing v28 JSON snapshot with a fresh dump of the *current* schema (which already includes `assetCount`, from the entity change already committed), without bumping `schemaVersion` or creating a new version. Then run `dart run drift_dev schema generate drift_schemas/main/ test/drift/main/generated/` to regenerate the Dart snapshot helper classes (`schema_v28.dart`, and the `schema.dart` barrel if it changes) from the updated JSON. Confirm via `git diff` that only `drift_schema_v28.json` and `test/drift/main/generated/schema_v28.dart` (plus possibly `schema.dart`) changed — no other version's snapshot should be touched, and `db.repository.dart`'s `schemaVersion`/`migrationSteps` scaffolding should be untouched by these two commands (you'll edit the migration step by hand in the next step).
 
-- [ ] **Step 2: Regenerate generated code**
+- [ ] **Step 2: Add the column to the existing `from27To28` migration step**
 
-  Run `dart run build_runner build --delete-conflicting-outputs` to regenerate `local_album.entity.drift.dart` with the new column. Do **not** run `mise run migration` (`dart run drift_dev make-migrations`) — that command creates a new versioned schema snapshot and a new migration-step stub, which this task deliberately avoids. Do **not** change `int get schemaVersion` in `lib/infrastructure/repositories/db.repository.dart`, and do not touch its `migration` getter — leave both exactly as they are. No new files under `drift_schemas/` or `test/drift/main/generated/`.
+  In `lib/infrastructure/repositories/db.repository.dart`'s `migration` getter, find the existing `from27To28: (m, v28) async { ... }` entry (it currently does `m.addColumn(v28.remoteAssetEntity, v28.remoteAssetEntity.sourceDeviceId)` and `m.alterTable(TableMigration(v28.remoteAlbumEntity))`). Add a third statement: `await m.addColumn(v28.localAlbumEntity, v28.localAlbumEntity.assetCount);`. This is now valid because Step 1's regenerated `v28` schema class carries the `assetCount` column.
 
 - [ ] **Step 3: Run the generic schema-shape migration test**
 
   Run: `flutter test test/drift/main/migration_test.dart`
-  Expected: PASS, completely unchanged from before this task (same version pairs as today — there is no new version to add).
+  Expected: PASS for every version pair, in particular every pair whose `to` is `28` (e.g. `27→28`, `20→28`) — these now apply the new `addColumn` and must end up matching the corrected v28 snapshot exactly, which is what `migrateAndValidate` checks.
 
-- [ ] **Step 4: Commit**
+- [ ] **Step 4: Verify a fresh install still matches**
 
-  Stage the entity file and whatever `build_runner` regenerated for it. Commit message: `feat: add asset_count column to local_album_entity`.
+  Run `dart run build_runner build --delete-conflicting-outputs` once more and confirm it produces no diff in `lib/infrastructure/entities/local_album.entity.drift.dart` (the live entity code didn't change in this task, only the historical snapshot did) — this confirms the fresh-install path and the now-corrected migration path agree.
+
+- [ ] **Step 5: Commit**
+
+  Stage `db.repository.dart` and the regenerated snapshot files. Commit message: `fix: fold local_album_entity.asset_count into the v28 migration and snapshot`.
 
 ---
 
@@ -268,7 +273,7 @@ No code changes — this closes the loop the same way the earlier ML-diagnostic-
 
 - [ ] **Step 1: Clear app data, then build and install**
 
-  Since Task 1's schema change ships with no upgrade-path data migration (no devices in the field — see Task 1), clear the app's data on the device first (`adb shell pm clear app.alextran.immich.debug`, or uninstall/reinstall), so it gets the new `local_album_entity.asset_count` column via a fresh create-table path rather than an untested in-place upgrade. Then run `flutter build apk --debug` (forces a real Gradle `assembleDebug` — confirm that line appears in the output) and `adb install -r build/app/outputs/flutter-apk/app-debug.apk`.
+  Task 1's `asset_count` column is now correctly present via either path (fresh install or the `from27To28` upgrade), so clearing app data isn't required for the column itself — but do it anyway to get rid of the ~3,000 already-synced bloat rows for non-selected albums, since no devices are in the field and there's no reason to carry that dead weight forward. Clear the app's data on the device (`adb shell pm clear app.alextran.immich.debug`, or uninstall/reinstall). Then run `flutter build apk --debug` (forces a real Gradle `assembleDebug` — confirm that line appears in the output) and `adb install -r build/app/outputs/flutter-apk/app-debug.apk`.
 
 - [ ] **Step 2: Confirm the bloat doesn't come back**
 
@@ -286,6 +291,6 @@ No code changes — this closes the loop the same way the earlier ML-diagnostic-
 
 ## Self-Review Notes
 
-- **Spec coverage:** Change #1 (persisted `asset_count`) → Task 1 + Task 2. Change #2 (gate per-asset sync) → Tasks 3, 4, and 5 — Task 5 covers `processDelta`, a path the committed spec didn't name explicitly by file but which is squarely within its stated intent ("no per-asset DB rows... no per-asset diffing on every sync cycle") and was discovered to be the actual primary ingestion path during planning; it's the most consequential task in this plan. Change #3 (on-demand sync on select) → Task 6. Change #4 (cleanup migration) is superseded — per the "no devices in the field" decision, existing bloat is cleared by clearing app data (Task 1's note, Task 7 Step 1) rather than a data migration; Task 1 adds the column with no schema-version bump or migration step at all. Non-goals are respected — no task touches `HashService`, `merged_asset.drift`, or trashed-asset handling, and no task adds cleanup-on-deselect.
+- **Spec coverage:** Change #1 (persisted `asset_count`) → Task 1 + Task 2 — the column is folded into the existing v28 schema (via `from27To28` and its snapshot), not a new version, so fresh-install and upgrade paths agree. Change #2 (gate per-asset sync) → Tasks 3, 4, and 5 — Task 5 covers `processDelta`, a path the committed spec didn't name explicitly by file but which is squarely within its stated intent ("no per-asset DB rows... no per-asset diffing on every sync cycle") and was discovered to be the actual primary ingestion path during planning; it's the most consequential task in this plan. Change #3 (on-demand sync on select) → Task 6. Change #4 (cleanup migration) is superseded — per the "no devices in the field" decision, existing bloat is cleared by clearing app data (Task 7 Step 1) rather than a data migration; this is orthogonal to Task 1's schema fix, which is about consistency, not bloat cleanup. Non-goals are respected — no task touches `HashService`, `merged_asset.drift`, or trashed-asset handling, and no task adds cleanup-on-deselect.
 - **Placeholder scan:** no TBD/TODO. Every step states exact file, exact method/field names, and exact expected before/after behavior, even though implementation code itself is intentionally left for the implementing agent to write, per explicit instruction for this plan.
 - **Type consistency:** `addAlbum(LocalAlbum)`, `checkAddition(LocalAlbum, LocalAlbum)`, `fullDiff(LocalAlbum, LocalAlbum)` signatures are unchanged across Tasks 3–4 and match `local_sync.service.dart`'s current signatures. `processDelta({required updates, required deletes, required assetAlbums})` in Task 5 matches the current signature in `local_album.repository.dart`. `BackupAlbumNotifier`'s new second constructor argument (Task 6) is consistently a `LocalSyncService` calling `addAlbum`, matching Task 3's (gated) implementation.
