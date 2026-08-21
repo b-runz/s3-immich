@@ -98,12 +98,18 @@ anything already uploaded to S3.)
 
 ### 4. Existing bloat is cleared by clearing app data, not by a migration
 
-**No devices are in the field for this app** — it's a personal fork with a single known dev device. This is
-independent of change #1's schema mechanics (which now works correctly via either the fresh-install or upgrade
-path — see change #1): clearing app data here is purely about discarding the ~3,000 already-synced
+**No devices are in the field for this app** — it's a personal fork with a single known dev device. Clearing app
+data before this ships is required, for two separate reasons. First, discarding the ~3,000 already-synced
 `local_asset_entity`/`local_album_asset_entity` rows for non-selected albums (see the implementation plan's Task 7),
 since there's no reason to carry that dead weight forward when there's no user base depending on an in-place
-upgrade preserving it. No code deletes those rows — the DB is simply recreated from scratch on that device.
+upgrade preserving it. Second, and independently, change #1's schema mechanics do **not** self-heal on the real
+device: `schemaVersion` reached 28 back on 2026-05-21 (commit `e2ffef4f`), months before this branch, so the dev
+device is almost certainly already sitting at `PRAGMA user_version = 28`. Drift's `onUpgrade` never runs for a
+28→28 no-op, and there is no schema self-healing in `beforeOpen`, so the `from27To28` step that adds `asset_count`
+never executes on that device — it only benefits a device upgrading from v27 or earlier. Without clearing app data
+(or running a manual `ALTER TABLE`), the app would throw `no such column: asset_count` on the very first
+`local_album_entity` read. No code deletes those rows or migrates that device in place — the DB is simply
+recreated from scratch on that device, which resolves both problems at once.
 
 ## Non-goals
 
