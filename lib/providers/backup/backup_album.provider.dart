@@ -1,19 +1,22 @@
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:immich_mobile/domain/models/album/local_album.model.dart';
 import 'package:immich_mobile/domain/services/local_album.service.dart';
+import 'package:immich_mobile/domain/services/local_sync.service.dart';
 import 'package:immich_mobile/infrastructure/repositories/local_album.repository.dart';
 import 'package:immich_mobile/providers/infrastructure/album.provider.dart';
+import 'package:immich_mobile/providers/infrastructure/sync.provider.dart';
 
 final backupAlbumProvider = StateNotifierProvider<BackupAlbumNotifier, List<LocalAlbum>>(
-  (ref) => BackupAlbumNotifier(ref.watch(localAlbumServiceProvider)),
+  (ref) => BackupAlbumNotifier(ref.watch(localAlbumServiceProvider), ref.watch(localSyncServiceProvider)),
 );
 
 class BackupAlbumNotifier extends StateNotifier<List<LocalAlbum>> {
-  BackupAlbumNotifier(this._localAlbumService) : super([]) {
+  BackupAlbumNotifier(this._localAlbumService, this._localSyncService) : super([]) {
     getAll();
   }
 
   final LocalAlbumService _localAlbumService;
+  final LocalSyncService _localSyncService;
 
   Future<void> getAll() async {
     state = await _localAlbumService.getAll(sortBy: {SortLocalAlbumsBy.assetCount});
@@ -21,7 +24,7 @@ class BackupAlbumNotifier extends StateNotifier<List<LocalAlbum>> {
 
   Future<void> selectAlbum(LocalAlbum album) async {
     album = album.copyWith(backupSelection: BackupSelection.selected);
-    await _localAlbumService.update(album);
+    await _localSyncService.addAlbum(album);
 
     state = state
         .map(
