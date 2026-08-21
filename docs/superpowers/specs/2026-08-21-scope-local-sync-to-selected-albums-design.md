@@ -53,9 +53,22 @@ so it starts accurate immediately, before the next sync pass corrects it from na
 
 ### 2. Gate per-asset sync on `backupSelection == selected`
 
-In `lib/domain/services/local_sync.service.dart`:
+This applies to every path that currently writes per-asset rows unconditionally — both the full-sync path in
+`lib/domain/services/local_sync.service.dart` and, most importantly, the far more frequent delta-sync path in
+`lib/infrastructure/repositories/local_album.repository.dart`, which is what actually produced the WhatsApp
+Images/Screenshots bloat in production (the full-sync methods below run comparatively rarely — only when
+`shouldFullSync()` or an explicit full resync is requested):
 
-- **`addAlbum(album)`**: only fetch (`getAssetsForAlbum`) and upsert per-asset rows when
+- **`DriftLocalAlbumRepository.processDelta(updates, deletes, assetAlbums)`**: this runs on every ordinary delta
+  sync (`LocalSyncService.sync(full: false)`, the periodic background/foreground path) and today unconditionally
+  upserts every asset the native `getMediaChanges()` delta reports, plus its album memberships, regardless of
+  selection. Gate it: only upsert an asset (and write its `local_album_asset_entity` mappings) if at least one of
+  its reported album memberships (`assetAlbums[assetId]`) is a `selected` album. An asset reachable through a
+  `selected` album keeps mapping rows for *all* of its listed albums, not just the selected one (iOS many-to-many
+  safety). An asset whose delta event reports no `selected` membership is a complete no-op — its existing row (if
+  any, from back when it was in scope) is left exactly as-is, consistent with the "no cleanup on deselect" decision
+  below, rather than partially updated.
+- **`LocalSyncService.addAlbum(album)`**: only fetch (`getAssetsForAlbum`) and upsert per-asset rows when
   `album.backupSelection == BackupSelection.selected`. Otherwise upsert just the album row (name, native
   `assetCount`, `updatedAt`) with no `toUpsert` assets.
 - **`checkAddition(dbAlbum, deviceAlbum)`** and **`fullDiff(dbAlbum, deviceAlbum)`**: same gate. For a non-selected
