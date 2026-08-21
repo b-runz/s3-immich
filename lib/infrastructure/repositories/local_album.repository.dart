@@ -201,25 +201,35 @@ class DriftLocalAlbumRepository extends DriftDatabaseRepository {
     return _db.transaction(() async {
       await _deleteAssets(deletes);
 
-      await _upsertAssets(updates);
-      // The ugly casting below is required for now because the generated code
-      // casts the returned values from the platform during decoding them
-      // and iterating over them causes the type to be List<Object?> instead of
-      // List<String>
+      final selectedAlbumIdsQuery = _db.localAlbumEntity.selectOnly()
+        ..addColumns([_db.localAlbumEntity.id])
+        ..where(_db.localAlbumEntity.backupSelection.equalsValue(BackupSelection.selected));
+      final selectedAlbumIds = (await selectedAlbumIdsQuery.map((row) => row.read(_db.localAlbumEntity.id)!).get())
+          .toSet();
+
+      // Only assets that are reachable through at least one currently-selected album are in scope.
+      // Everything else is a complete no-op: we neither upsert the asset nor touch its mappings.
+      final inScopeAssetAlbums = Map<String, List<String>>.fromEntries(
+        assetAlbums.cast<String, List<Object?>>().entries.where(
+          (entry) => entry.value.cast<String?>().nonNulls.any(selectedAlbumIds.contains),
+        ).map((entry) => MapEntry(entry.key, entry.value.cast<String?>().nonNulls.toList())),
+      );
+
+      final inScopeUpdates = updates.where((asset) => inScopeAssetAlbums.containsKey(asset.id)).toList();
+      await _upsertAssets(inScopeUpdates);
+
       await _db.batch((batch) async {
-        assetAlbums.cast<String, List<Object?>>().forEach((assetId, albumIds) {
-          for (final albumId in albumIds.cast<String?>().nonNulls) {
+        inScopeAssetAlbums.forEach((assetId, albumIds) {
+          for (final albumId in albumIds) {
             batch.deleteWhere(_db.localAlbumAssetEntity, (f) => f.albumId.equals(albumId) & f.assetId.equals(assetId));
           }
         });
       });
       await _db.batch((batch) async {
-        assetAlbums.cast<String, List<Object?>>().forEach((assetId, albumIds) {
+        inScopeAssetAlbums.forEach((assetId, albumIds) {
           batch.insertAll(
             _db.localAlbumAssetEntity,
-            albumIds.cast<String?>().nonNulls.map(
-              (albumId) => LocalAlbumAssetEntityCompanion.insert(assetId: assetId, albumId: albumId),
-            ),
+            albumIds.map((albumId) => LocalAlbumAssetEntityCompanion.insert(assetId: assetId, albumId: albumId)),
             onConflict: DoNothing(),
           );
         });

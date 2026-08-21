@@ -64,4 +64,96 @@ void main() {
       expect(albums[0].backupSelection, BackupSelection.selected);
     });
   });
+
+  group('processDelta gating', () {
+    test('does not insert an asset or its mapping when its only album membership is none', () async {
+      final localAlbumRepo = mediumFactory.getRepository<DriftLocalAlbumRepository>();
+      await localAlbumRepo.upsert(mediumFactory.localAlbum(id: 'none-album-id', backupSelection: BackupSelection.none));
+
+      await localAlbumRepo.processDelta(
+        updates: [mediumFactory.localAsset(id: 'a1')],
+        deletes: const [],
+        assetAlbums: const {'a1': ['none-album-id']},
+      );
+
+      final albums = await localAlbumRepo.getAll();
+      expect(albums.length, 1);
+      final assetIds = await localAlbumRepo.getAssetIds('none-album-id');
+      expect(assetIds, isEmpty);
+      final asset = await db.localAssetEntity.select().get();
+      expect(asset.where((a) => a.id == 'a1'), isEmpty);
+    });
+
+    test('inserts an asset and its mapping when its album membership is selected', () async {
+      final localAlbumRepo = mediumFactory.getRepository<DriftLocalAlbumRepository>();
+      await localAlbumRepo.upsert(
+        mediumFactory.localAlbum(id: 'selected-album-id', backupSelection: BackupSelection.selected),
+      );
+
+      await localAlbumRepo.processDelta(
+        updates: [mediumFactory.localAsset(id: 'a1')],
+        deletes: const [],
+        assetAlbums: const {'a1': ['selected-album-id']},
+      );
+
+      final assetIds = await localAlbumRepo.getAssetIds('selected-album-id');
+      expect(assetIds, contains('a1'));
+    });
+
+    test("inserts an asset's mapping to every listed album when at least one membership is selected", () async {
+      final localAlbumRepo = mediumFactory.getRepository<DriftLocalAlbumRepository>();
+      await localAlbumRepo.upsert(
+        mediumFactory.localAlbum(id: 'selected-album-id', backupSelection: BackupSelection.selected),
+      );
+      await localAlbumRepo.upsert(
+        mediumFactory.localAlbum(id: 'excluded-album-id', backupSelection: BackupSelection.excluded),
+      );
+
+      await localAlbumRepo.processDelta(
+        updates: [mediumFactory.localAsset(id: 'a1')],
+        deletes: const [],
+        assetAlbums: const {
+          'a1': ['selected-album-id', 'excluded-album-id'],
+        },
+      );
+
+      final selectedAssetIds = await localAlbumRepo.getAssetIds('selected-album-id');
+      final excludedAssetIds = await localAlbumRepo.getAssetIds('excluded-album-id');
+      expect(selectedAssetIds, contains('a1'));
+      expect(excludedAssetIds, contains('a1'));
+    });
+
+    test(
+      'leaves a previously-tracked asset untouched when a later delta reports only a non-selected membership',
+      () async {
+        final localAlbumRepo = mediumFactory.getRepository<DriftLocalAlbumRepository>();
+        await localAlbumRepo.upsert(
+          mediumFactory.localAlbum(id: 'selected-album-id', backupSelection: BackupSelection.selected),
+        );
+        await localAlbumRepo.upsert(
+          mediumFactory.localAlbum(id: 'none-album-id', backupSelection: BackupSelection.none),
+        );
+
+        await localAlbumRepo.processDelta(
+          updates: [mediumFactory.localAsset(id: 'a1', name: 'original.jpg')],
+          deletes: const [],
+          assetAlbums: const {'a1': ['selected-album-id']},
+        );
+
+        await localAlbumRepo.processDelta(
+          updates: [mediumFactory.localAsset(id: 'a1', name: 'renamed.jpg')],
+          deletes: const [],
+          assetAlbums: const {'a1': ['none-album-id']},
+        );
+
+        final asset = (await db.localAssetEntity.select().get()).firstWhere((a) => a.id == 'a1');
+        expect(asset.name, 'original.jpg');
+
+        final selectedAssetIds = await localAlbumRepo.getAssetIds('selected-album-id');
+        expect(selectedAssetIds, contains('a1'));
+        final noneAssetIds = await localAlbumRepo.getAssetIds('none-album-id');
+        expect(noneAssetIds, isEmpty);
+      },
+    );
+  });
 }
