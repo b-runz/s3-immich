@@ -18,6 +18,7 @@ typedef $$LocalAlbumEntityTableCreateCompanionBuilder =
       i0.Value<DateTime> updatedAt,
       required i2.BackupSelection backupSelection,
       i0.Value<bool> isIosSharedAlbum,
+      i0.Value<int> assetCount,
       i0.Value<String?> linkedRemoteAlbumId,
       i0.Value<bool?> marker_,
     });
@@ -28,6 +29,7 @@ typedef $$LocalAlbumEntityTableUpdateCompanionBuilder =
       i0.Value<DateTime> updatedAt,
       i0.Value<i2.BackupSelection> backupSelection,
       i0.Value<bool> isIosSharedAlbum,
+      i0.Value<int> assetCount,
       i0.Value<String?> linkedRemoteAlbumId,
       i0.Value<bool?> marker_,
     });
@@ -114,6 +116,11 @@ class $$LocalAlbumEntityTableFilterComposer
     builder: (column) => i0.ColumnFilters(column),
   );
 
+  i0.ColumnFilters<int> get assetCount => $composableBuilder(
+    column: $table.assetCount,
+    builder: (column) => i0.ColumnFilters(column),
+  );
+
   i0.ColumnFilters<bool> get marker_ => $composableBuilder(
     column: $table.marker_,
     builder: (column) => i0.ColumnFilters(column),
@@ -181,6 +188,11 @@ class $$LocalAlbumEntityTableOrderingComposer
     builder: (column) => i0.ColumnOrderings(column),
   );
 
+  i0.ColumnOrderings<int> get assetCount => $composableBuilder(
+    column: $table.assetCount,
+    builder: (column) => i0.ColumnOrderings(column),
+  );
+
   i0.ColumnOrderings<bool> get marker_ => $composableBuilder(
     column: $table.marker_,
     builder: (column) => i0.ColumnOrderings(column),
@@ -241,6 +253,11 @@ class $$LocalAlbumEntityTableAnnotationComposer
 
   i0.GeneratedColumn<bool> get isIosSharedAlbum => $composableBuilder(
     column: $table.isIosSharedAlbum,
+    builder: (column) => column,
+  );
+
+  i0.GeneratedColumn<int> get assetCount => $composableBuilder(
+    column: $table.assetCount,
     builder: (column) => column,
   );
 
@@ -315,6 +332,7 @@ class $$LocalAlbumEntityTableTableManager
                 i0.Value<i2.BackupSelection> backupSelection =
                     const i0.Value.absent(),
                 i0.Value<bool> isIosSharedAlbum = const i0.Value.absent(),
+                i0.Value<int> assetCount = const i0.Value.absent(),
                 i0.Value<String?> linkedRemoteAlbumId = const i0.Value.absent(),
                 i0.Value<bool?> marker_ = const i0.Value.absent(),
               }) => i1.LocalAlbumEntityCompanion(
@@ -323,6 +341,7 @@ class $$LocalAlbumEntityTableTableManager
                 updatedAt: updatedAt,
                 backupSelection: backupSelection,
                 isIosSharedAlbum: isIosSharedAlbum,
+                assetCount: assetCount,
                 linkedRemoteAlbumId: linkedRemoteAlbumId,
                 marker_: marker_,
               ),
@@ -333,6 +352,7 @@ class $$LocalAlbumEntityTableTableManager
                 i0.Value<DateTime> updatedAt = const i0.Value.absent(),
                 required i2.BackupSelection backupSelection,
                 i0.Value<bool> isIosSharedAlbum = const i0.Value.absent(),
+                i0.Value<int> assetCount = const i0.Value.absent(),
                 i0.Value<String?> linkedRemoteAlbumId = const i0.Value.absent(),
                 i0.Value<bool?> marker_ = const i0.Value.absent(),
               }) => i1.LocalAlbumEntityCompanion.insert(
@@ -341,6 +361,7 @@ class $$LocalAlbumEntityTableTableManager
                 updatedAt: updatedAt,
                 backupSelection: backupSelection,
                 isIosSharedAlbum: isIosSharedAlbum,
+                assetCount: assetCount,
                 linkedRemoteAlbumId: linkedRemoteAlbumId,
                 marker_: marker_,
               ),
@@ -480,6 +501,18 @@ class $LocalAlbumEntityTable extends i3.LocalAlbumEntity
         ),
         defaultValue: const i4.Constant(false),
       );
+  static const i0.VerificationMeta _assetCountMeta = const i0.VerificationMeta(
+    'assetCount',
+  );
+  @override
+  late final i0.GeneratedColumn<int> assetCount = i0.GeneratedColumn<int>(
+    'asset_count',
+    aliasedName,
+    false,
+    type: i0.DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultValue: const i4.Constant(0),
+  );
   static const i0.VerificationMeta _linkedRemoteAlbumIdMeta =
       const i0.VerificationMeta('linkedRemoteAlbumId');
   @override
@@ -515,6 +548,7 @@ class $LocalAlbumEntityTable extends i3.LocalAlbumEntity
     updatedAt,
     backupSelection,
     isIosSharedAlbum,
+    assetCount,
     linkedRemoteAlbumId,
     marker_,
   ];
@@ -556,6 +590,12 @@ class $LocalAlbumEntityTable extends i3.LocalAlbumEntity
           data['is_ios_shared_album']!,
           _isIosSharedAlbumMeta,
         ),
+      );
+    }
+    if (data.containsKey('asset_count')) {
+      context.handle(
+        _assetCountMeta,
+        assetCount.isAcceptableOrUnknown(data['asset_count']!, _assetCountMeta),
       );
     }
     if (data.containsKey('linked_remote_album_id')) {
@@ -608,6 +648,10 @@ class $LocalAlbumEntityTable extends i3.LocalAlbumEntity
         i0.DriftSqlType.bool,
         data['${effectivePrefix}is_ios_shared_album'],
       )!,
+      assetCount: attachedDatabase.typeMapping.read(
+        i0.DriftSqlType.int,
+        data['${effectivePrefix}asset_count'],
+      )!,
       linkedRemoteAlbumId: attachedDatabase.typeMapping.read(
         i0.DriftSqlType.string,
         data['${effectivePrefix}linked_remote_album_id'],
@@ -641,6 +685,7 @@ class LocalAlbumEntityData extends i0.DataClass
   final DateTime updatedAt;
   final i2.BackupSelection backupSelection;
   final bool isIosSharedAlbum;
+  final int assetCount;
   final String? linkedRemoteAlbumId;
   final bool? marker_;
   const LocalAlbumEntityData({
@@ -649,6 +694,7 @@ class LocalAlbumEntityData extends i0.DataClass
     required this.updatedAt,
     required this.backupSelection,
     required this.isIosSharedAlbum,
+    required this.assetCount,
     this.linkedRemoteAlbumId,
     this.marker_,
   });
@@ -666,6 +712,7 @@ class LocalAlbumEntityData extends i0.DataClass
       );
     }
     map['is_ios_shared_album'] = i0.Variable<bool>(isIosSharedAlbum);
+    map['asset_count'] = i0.Variable<int>(assetCount);
     if (!nullToAbsent || linkedRemoteAlbumId != null) {
       map['linked_remote_album_id'] = i0.Variable<String>(linkedRemoteAlbumId);
     }
@@ -687,6 +734,7 @@ class LocalAlbumEntityData extends i0.DataClass
       backupSelection: i1.$LocalAlbumEntityTable.$converterbackupSelection
           .fromJson(serializer.fromJson<int>(json['backupSelection'])),
       isIosSharedAlbum: serializer.fromJson<bool>(json['isIosSharedAlbum']),
+      assetCount: serializer.fromJson<int>(json['assetCount']),
       linkedRemoteAlbumId: serializer.fromJson<String?>(
         json['linkedRemoteAlbumId'],
       ),
@@ -706,6 +754,7 @@ class LocalAlbumEntityData extends i0.DataClass
         ),
       ),
       'isIosSharedAlbum': serializer.toJson<bool>(isIosSharedAlbum),
+      'assetCount': serializer.toJson<int>(assetCount),
       'linkedRemoteAlbumId': serializer.toJson<String?>(linkedRemoteAlbumId),
       'marker_': serializer.toJson<bool?>(marker_),
     };
@@ -717,6 +766,7 @@ class LocalAlbumEntityData extends i0.DataClass
     DateTime? updatedAt,
     i2.BackupSelection? backupSelection,
     bool? isIosSharedAlbum,
+    int? assetCount,
     i0.Value<String?> linkedRemoteAlbumId = const i0.Value.absent(),
     i0.Value<bool?> marker_ = const i0.Value.absent(),
   }) => i1.LocalAlbumEntityData(
@@ -725,6 +775,7 @@ class LocalAlbumEntityData extends i0.DataClass
     updatedAt: updatedAt ?? this.updatedAt,
     backupSelection: backupSelection ?? this.backupSelection,
     isIosSharedAlbum: isIosSharedAlbum ?? this.isIosSharedAlbum,
+    assetCount: assetCount ?? this.assetCount,
     linkedRemoteAlbumId: linkedRemoteAlbumId.present
         ? linkedRemoteAlbumId.value
         : this.linkedRemoteAlbumId,
@@ -741,6 +792,9 @@ class LocalAlbumEntityData extends i0.DataClass
       isIosSharedAlbum: data.isIosSharedAlbum.present
           ? data.isIosSharedAlbum.value
           : this.isIosSharedAlbum,
+      assetCount: data.assetCount.present
+          ? data.assetCount.value
+          : this.assetCount,
       linkedRemoteAlbumId: data.linkedRemoteAlbumId.present
           ? data.linkedRemoteAlbumId.value
           : this.linkedRemoteAlbumId,
@@ -756,6 +810,7 @@ class LocalAlbumEntityData extends i0.DataClass
           ..write('updatedAt: $updatedAt, ')
           ..write('backupSelection: $backupSelection, ')
           ..write('isIosSharedAlbum: $isIosSharedAlbum, ')
+          ..write('assetCount: $assetCount, ')
           ..write('linkedRemoteAlbumId: $linkedRemoteAlbumId, ')
           ..write('marker_: $marker_')
           ..write(')'))
@@ -769,6 +824,7 @@ class LocalAlbumEntityData extends i0.DataClass
     updatedAt,
     backupSelection,
     isIosSharedAlbum,
+    assetCount,
     linkedRemoteAlbumId,
     marker_,
   );
@@ -781,6 +837,7 @@ class LocalAlbumEntityData extends i0.DataClass
           other.updatedAt == this.updatedAt &&
           other.backupSelection == this.backupSelection &&
           other.isIosSharedAlbum == this.isIosSharedAlbum &&
+          other.assetCount == this.assetCount &&
           other.linkedRemoteAlbumId == this.linkedRemoteAlbumId &&
           other.marker_ == this.marker_);
 }
@@ -792,6 +849,7 @@ class LocalAlbumEntityCompanion
   final i0.Value<DateTime> updatedAt;
   final i0.Value<i2.BackupSelection> backupSelection;
   final i0.Value<bool> isIosSharedAlbum;
+  final i0.Value<int> assetCount;
   final i0.Value<String?> linkedRemoteAlbumId;
   final i0.Value<bool?> marker_;
   const LocalAlbumEntityCompanion({
@@ -800,6 +858,7 @@ class LocalAlbumEntityCompanion
     this.updatedAt = const i0.Value.absent(),
     this.backupSelection = const i0.Value.absent(),
     this.isIosSharedAlbum = const i0.Value.absent(),
+    this.assetCount = const i0.Value.absent(),
     this.linkedRemoteAlbumId = const i0.Value.absent(),
     this.marker_ = const i0.Value.absent(),
   });
@@ -809,6 +868,7 @@ class LocalAlbumEntityCompanion
     this.updatedAt = const i0.Value.absent(),
     required i2.BackupSelection backupSelection,
     this.isIosSharedAlbum = const i0.Value.absent(),
+    this.assetCount = const i0.Value.absent(),
     this.linkedRemoteAlbumId = const i0.Value.absent(),
     this.marker_ = const i0.Value.absent(),
   }) : id = i0.Value(id),
@@ -820,6 +880,7 @@ class LocalAlbumEntityCompanion
     i0.Expression<DateTime>? updatedAt,
     i0.Expression<int>? backupSelection,
     i0.Expression<bool>? isIosSharedAlbum,
+    i0.Expression<int>? assetCount,
     i0.Expression<String>? linkedRemoteAlbumId,
     i0.Expression<bool>? marker_,
   }) {
@@ -829,6 +890,7 @@ class LocalAlbumEntityCompanion
       if (updatedAt != null) 'updated_at': updatedAt,
       if (backupSelection != null) 'backup_selection': backupSelection,
       if (isIosSharedAlbum != null) 'is_ios_shared_album': isIosSharedAlbum,
+      if (assetCount != null) 'asset_count': assetCount,
       if (linkedRemoteAlbumId != null)
         'linked_remote_album_id': linkedRemoteAlbumId,
       if (marker_ != null) 'marker': marker_,
@@ -841,6 +903,7 @@ class LocalAlbumEntityCompanion
     i0.Value<DateTime>? updatedAt,
     i0.Value<i2.BackupSelection>? backupSelection,
     i0.Value<bool>? isIosSharedAlbum,
+    i0.Value<int>? assetCount,
     i0.Value<String?>? linkedRemoteAlbumId,
     i0.Value<bool?>? marker_,
   }) {
@@ -850,6 +913,7 @@ class LocalAlbumEntityCompanion
       updatedAt: updatedAt ?? this.updatedAt,
       backupSelection: backupSelection ?? this.backupSelection,
       isIosSharedAlbum: isIosSharedAlbum ?? this.isIosSharedAlbum,
+      assetCount: assetCount ?? this.assetCount,
       linkedRemoteAlbumId: linkedRemoteAlbumId ?? this.linkedRemoteAlbumId,
       marker_: marker_ ?? this.marker_,
     );
@@ -877,6 +941,9 @@ class LocalAlbumEntityCompanion
     if (isIosSharedAlbum.present) {
       map['is_ios_shared_album'] = i0.Variable<bool>(isIosSharedAlbum.value);
     }
+    if (assetCount.present) {
+      map['asset_count'] = i0.Variable<int>(assetCount.value);
+    }
     if (linkedRemoteAlbumId.present) {
       map['linked_remote_album_id'] = i0.Variable<String>(
         linkedRemoteAlbumId.value,
@@ -896,6 +963,7 @@ class LocalAlbumEntityCompanion
           ..write('updatedAt: $updatedAt, ')
           ..write('backupSelection: $backupSelection, ')
           ..write('isIosSharedAlbum: $isIosSharedAlbum, ')
+          ..write('assetCount: $assetCount, ')
           ..write('linkedRemoteAlbumId: $linkedRemoteAlbumId, ')
           ..write('marker_: $marker_')
           ..write(')'))

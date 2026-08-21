@@ -12,6 +12,7 @@ class LocalAlbumEntity extends Table with DriftDefaultsMixin {
   DateTimeColumn get updatedAt => dateTime().withDefault(currentDateAndTime)();
   IntColumn get backupSelection => intEnum<BackupSelection>()();
   BoolColumn get isIosSharedAlbum => boolean().withDefault(const Constant(false))();
+  IntColumn get assetCount => integer().withDefault(const Constant(0))();
 
   // // Linked album for putting assets to the remote album after finished uploading
   TextColumn get linkedRemoteAlbumId =>
