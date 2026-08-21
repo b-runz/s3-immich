@@ -92,25 +92,15 @@ change needed there.
 selected. (Per explicit decision: toggling selection off does not delete already-synced local rows or touch
 anything already uploaded to S3.)
 
-### 4. One-time cleanup migration for existing bloat
+### 4. Existing bloat is cleared by clearing app data, not by a migration
 
-Part of the same Drift schema migration as change #1: delete `local_asset_entity` rows that are only reachable
-through albums whose `backup_selection` is currently `none` or `excluded` — i.e. rows with no path to any
-`selected` album via `local_album_asset_entity`. `local_album_asset_entity` mapping rows cascade-delete
-automatically (existing `ON DELETE CASCADE` on the asset FK).
-
-The "only reachable through" qualifier matters on iOS, where one photo can belong to multiple device albums
-(unlike Android's one-to-one asset↔album mapping, per the existing comment in `local_album.repository.dart:delete()`).
-The migration must not delete an asset that's also reachable through a `selected` album, e.g.:
-
-```sql
-DELETE FROM local_asset_entity
-WHERE id NOT IN (
-  SELECT laa.asset_id FROM local_album_asset_entity laa
-  JOIN local_album_entity la ON la.id = laa.album_id
-  WHERE la.backup_selection = 0 -- selected
-);
-```
+**No devices are in the field for this app** — it's a personal fork with a single known dev device. So change #1's
+schema bump is treated as an initial-design change, not a production migration: the `from28To29` Drift step adds
+the column and does no data work (no backfill, no cleanup `DELETE`). The device gets the new column via a
+fresh-install create-table path, because its app data is cleared before/after installing the build containing this
+change (see the implementation plan's Task 7) — the upgrade path is structurally valid but never actually runs
+against real data. The ~3,000 already-synced rows for non-selected albums are gone simply because the DB is
+recreated from scratch on that device, not because any code deletes them.
 
 ## Non-goals
 
@@ -123,9 +113,8 @@ WHERE id NOT IN (
   (`docs/superpowers/specs/2026-08-18-ml-background-diagnostic-logging-design.md`) — confirmed as a real bug via
   on-device logs during this same investigation, but it's an independent problem with its own fix, tracked
   separately.
-- No iOS-specific testing beyond preserving the existing many-to-many-safe deletion logic already present
-  elsewhere in the codebase (`local_album.repository.dart:delete()`) — this spec generalizes that same safety
-  property to the new migration.
+- No migration data-correctness testing — change #4 is a no-op data migration (see above), so there is no
+  backfill/cleanup behavior to verify beyond the existing generic schema-shape migration test.
 
 ## Verification
 
@@ -133,8 +122,7 @@ WHERE id NOT IN (
   `local_album_asset_entity` rows are written for `none`/`excluded` albums, while `local_album_entity.asset_count`
   still reflects the native count.
 - Unit test for `selectAlbum()`: assert per-asset rows populate immediately after selection.
-- Migration test: seed rows for a mix of `selected`/`none`/`excluded` albums (including an iOS-style asset shared
-  between a `selected` and a `none` album), run the migration, assert only truly-orphaned rows are purged.
-- Manual: on the real device, select only "Camera" (as today), confirm `SELECT COUNT(*) FROM local_asset_entity`
-  drops to roughly the Camera-only count after the migration runs, and that toggling a new album's selection in
-  the picker populates its rows and eventually gets hashed/uploaded.
+- Manual: clear app data on the real device, install the build containing this change, select only "Camera" (as
+  today), confirm `SELECT COUNT(*) FROM local_asset_entity` stays close to the Camera-only count rather than
+  regrowing to ~4,000+ after a sync cycle, and that toggling a new album's selection in the picker populates its
+  rows and eventually gets hashed/uploaded.
