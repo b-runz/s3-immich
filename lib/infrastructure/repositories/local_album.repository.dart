@@ -33,7 +33,14 @@ class DriftLocalAlbumRepository extends DriftDatabaseRepository {
           SortLocalAlbumsBy.newestAsset => OrderingTerm.desc(_db.localAlbumEntity.updatedAt),
         });
       }
-      query.orderBy(orderings.map((o) => (_) => o).toList());
+      query.orderBy(
+        orderings
+            .map(
+              (o) =>
+                  (_) => o,
+            )
+            .toList(),
+      );
     }
 
     return query.map((row) => row.toDto()).get();
@@ -209,10 +216,17 @@ class DriftLocalAlbumRepository extends DriftDatabaseRepository {
 
       // Only assets that are reachable through at least one currently-selected album are in scope.
       // Everything else is a complete no-op: we neither upsert the asset nor touch its mappings.
+      //
+      // The casting below (`.cast<String, List<Object?>>()`/`.cast<String?>().nonNulls`) is
+      // required because the Pigeon-generated platform channel code decodes the map's values as
+      // List<Object?> even though the Dart-side type is declared as List<String> - iterating
+      // over them without the cast throws a runtime TypeError.
       final inScopeAssetAlbums = Map<String, List<String>>.fromEntries(
-        assetAlbums.cast<String, List<Object?>>().entries.where(
-          (entry) => entry.value.cast<String?>().nonNulls.any(selectedAlbumIds.contains),
-        ).map((entry) => MapEntry(entry.key, entry.value.cast<String?>().nonNulls.toList())),
+        assetAlbums
+            .cast<String, List<Object?>>()
+            .entries
+            .where((entry) => entry.value.cast<String?>().nonNulls.any(selectedAlbumIds.contains))
+            .map((entry) => MapEntry(entry.key, entry.value.cast<String?>().nonNulls.toList())),
       );
 
       final inScopeUpdates = updates.where((asset) => inScopeAssetAlbums.containsKey(asset.id)).toList();

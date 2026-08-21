@@ -34,6 +34,18 @@ void main() {
       expect(albums[2].id, '1'); // none
       expect(albums[3].id, '2'); // excluded
     });
+
+    test('sorts albums by assetCount descending using the persisted column', () async {
+      final localAlbumRepo = mediumFactory.getRepository<DriftLocalAlbumRepository>();
+      await localAlbumRepo.upsert(mediumFactory.localAlbum(id: 'low', assetCount: 5));
+      await localAlbumRepo.upsert(mediumFactory.localAlbum(id: 'high', assetCount: 50));
+
+      final albums = await localAlbumRepo.getAll(sortBy: {SortLocalAlbumsBy.assetCount});
+
+      expect(albums.length, 2);
+      expect(albums[0].id, 'high');
+      expect(albums[1].id, 'low');
+    });
   });
 
   group('assetCount persistence', () {
@@ -73,7 +85,9 @@ void main() {
       await localAlbumRepo.processDelta(
         updates: [mediumFactory.localAsset(id: 'a1')],
         deletes: const [],
-        assetAlbums: const {'a1': ['none-album-id']},
+        assetAlbums: const {
+          'a1': ['none-album-id'],
+        },
       );
 
       final albums = await localAlbumRepo.getAll();
@@ -93,7 +107,9 @@ void main() {
       await localAlbumRepo.processDelta(
         updates: [mediumFactory.localAsset(id: 'a1')],
         deletes: const [],
-        assetAlbums: const {'a1': ['selected-album-id']},
+        assetAlbums: const {
+          'a1': ['selected-album-id'],
+        },
       );
 
       final assetIds = await localAlbumRepo.getAssetIds('selected-album-id');
@@ -137,13 +153,17 @@ void main() {
         await localAlbumRepo.processDelta(
           updates: [mediumFactory.localAsset(id: 'a1', name: 'original.jpg')],
           deletes: const [],
-          assetAlbums: const {'a1': ['selected-album-id']},
+          assetAlbums: const {
+            'a1': ['selected-album-id'],
+          },
         );
 
         await localAlbumRepo.processDelta(
           updates: [mediumFactory.localAsset(id: 'a1', name: 'renamed.jpg')],
           deletes: const [],
-          assetAlbums: const {'a1': ['none-album-id']},
+          assetAlbums: const {
+            'a1': ['none-album-id'],
+          },
         );
 
         final asset = (await db.localAssetEntity.select().get()).firstWhere((a) => a.id == 'a1');

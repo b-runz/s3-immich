@@ -264,9 +264,8 @@ void main() {
 
       verify(() => mockNativeSyncApi.getAssetsForAlbum(album.id)).called(1);
       final upsertedAssets =
-          verify(() => mockLocalAlbumRepository.upsert(album, toUpsert: captureAny(named: 'toUpsert')))
-              .captured
-              .single as List<LocalAsset>;
+          verify(() => mockLocalAlbumRepository.upsert(album, toUpsert: captureAny(named: 'toUpsert'))).captured.single
+              as List<LocalAsset>;
       expect(upsertedAssets.map((a) => a.id), [platformAsset.id]);
     });
   });
@@ -280,10 +279,7 @@ void main() {
         assetCount: 2,
         backupSelection: BackupSelection.none,
       );
-      final deviceAlbum = dbAlbum.copyWith(
-        assetCount: 5,
-        updatedAt: dbAlbum.updatedAt.add(const Duration(minutes: 1)),
-      );
+      final deviceAlbum = dbAlbum.copyWith(assetCount: 5, updatedAt: dbAlbum.updatedAt.add(const Duration(minutes: 1)));
       when(() => mockLocalAlbumRepository.upsert(any())).thenAnswer((_) async {});
 
       final result = await sut.checkAddition(dbAlbum, deviceAlbum);
@@ -304,10 +300,7 @@ void main() {
         assetCount: 2,
         backupSelection: BackupSelection.excluded,
       );
-      final deviceAlbum = dbAlbum.copyWith(
-        assetCount: 5,
-        updatedAt: dbAlbum.updatedAt.add(const Duration(minutes: 1)),
-      );
+      final deviceAlbum = dbAlbum.copyWith(assetCount: 5, updatedAt: dbAlbum.updatedAt.add(const Duration(minutes: 1)));
       when(() => mockLocalAlbumRepository.upsert(any())).thenAnswer((_) async {});
 
       final result = await sut.fullDiff(dbAlbum, deviceAlbum);
