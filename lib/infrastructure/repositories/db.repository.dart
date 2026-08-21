@@ -281,6 +281,7 @@ class Drift extends $Drift {
           },
           from27To28: (m, v28) async {
             await m.addColumn(v28.remoteAssetEntity, v28.remoteAssetEntity.sourceDeviceId);
+            await m.addColumn(v28.localAlbumEntity, v28.localAlbumEntity.assetCount);
             // remote_album_entity.created_at/updated_at lost their SQL-level
             // `DEFAULT CURRENT_TIMESTAMP` when the column type moved from a
             // native DateTimeColumn to a TextColumn+EpochOrIsoConverter (see

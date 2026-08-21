@@ -14247,7 +14247,7 @@ final class Schema28 extends i0.VersionedSchema {
     ),
     alias: null,
   );
-  late final Shape38 localAlbumEntity = Shape38(
+  late final Shape52 localAlbumEntity = Shape52(
     source: i0.VersionedTable(
       entityName: 'local_album_entity',
       withoutRowId: true,
@@ -14259,6 +14259,7 @@ final class Schema28 extends i0.VersionedSchema {
         _column_115,
         _column_142,
         _column_143,
+        _column_216,
         _column_144,
         _column_145,
       ],
@@ -14696,6 +14697,36 @@ i1.GeneratedColumn<String> _column_215(String aliasedName) =>
       false,
       type: i1.DriftSqlType.string,
       $customConstraints: 'NOT NULL',
+    );
+
+class Shape52 extends i0.VersionedTable {
+  Shape52({required super.source, required super.alias}) : super.aliased();
+  i1.GeneratedColumn<String> get id =>
+      columnsByName['id']! as i1.GeneratedColumn<String>;
+  i1.GeneratedColumn<String> get name =>
+      columnsByName['name']! as i1.GeneratedColumn<String>;
+  i1.GeneratedColumn<String> get updatedAt =>
+      columnsByName['updated_at']! as i1.GeneratedColumn<String>;
+  i1.GeneratedColumn<int> get backupSelection =>
+      columnsByName['backup_selection']! as i1.GeneratedColumn<int>;
+  i1.GeneratedColumn<int> get isIosSharedAlbum =>
+      columnsByName['is_ios_shared_album']! as i1.GeneratedColumn<int>;
+  i1.GeneratedColumn<int> get assetCount =>
+      columnsByName['asset_count']! as i1.GeneratedColumn<int>;
+  i1.GeneratedColumn<String> get linkedRemoteAlbumId =>
+      columnsByName['linked_remote_album_id']! as i1.GeneratedColumn<String>;
+  i1.GeneratedColumn<int> get marker =>
+      columnsByName['marker']! as i1.GeneratedColumn<int>;
+}
+
+i1.GeneratedColumn<int> _column_216(String aliasedName) =>
+    i1.GeneratedColumn<int>(
+      'asset_count',
+      aliasedName,
+      false,
+      type: i1.DriftSqlType.int,
+      $customConstraints: 'NOT NULL DEFAULT 0',
+      defaultValue: const i1.CustomExpression('0'),
     );
 i0.MigrationStepWithVersion migrationSteps({
   required Future<void> Function(i1.Migrator m, Schema2 schema) from1To2,
