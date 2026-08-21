@@ -200,6 +200,10 @@ class DriftLocalAlbumRepository extends DriftDatabaseRepository {
     return query.map((row) => row.read(_db.localAlbumAssetEntity.assetId)!).get();
   }
 
+  Future<int> getTrackedAssetCount(String albumId) {
+    return _db.localAlbumAssetEntity.count(where: (row) => row.albumId.equals(albumId)).getSingle();
+  }
+
   Future<void> processDelta({
     required List<LocalAsset> updates,
     required List<String> deletes,

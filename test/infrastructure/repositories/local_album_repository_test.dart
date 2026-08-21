@@ -176,4 +176,38 @@ void main() {
       },
     );
   });
+
+  group('getTrackedAssetCount', () {
+    test('counts only the mapping rows for the given album', () async {
+      final localAlbumRepo = mediumFactory.getRepository<DriftLocalAlbumRepository>();
+      await localAlbumRepo.upsert(mediumFactory.localAlbum(id: 'album-a', backupSelection: BackupSelection.selected));
+      await localAlbumRepo.upsert(mediumFactory.localAlbum(id: 'album-b', backupSelection: BackupSelection.selected));
+
+      await localAlbumRepo.processDelta(
+        updates: [mediumFactory.localAsset(id: 'a1'), mediumFactory.localAsset(id: 'a2')],
+        deletes: const [],
+        assetAlbums: const {
+          'a1': ['album-a'],
+          'a2': ['album-a'],
+        },
+      );
+      await localAlbumRepo.processDelta(
+        updates: [mediumFactory.localAsset(id: 'b1')],
+        deletes: const [],
+        assetAlbums: const {
+          'b1': ['album-b'],
+        },
+      );
+
+      expect(await localAlbumRepo.getTrackedAssetCount('album-a'), 2);
+      expect(await localAlbumRepo.getTrackedAssetCount('album-b'), 1);
+    });
+
+    test('returns 0 for an album with no tracked rows', () async {
+      final localAlbumRepo = mediumFactory.getRepository<DriftLocalAlbumRepository>();
+      await localAlbumRepo.upsert(mediumFactory.localAlbum(id: 'empty-album', backupSelection: BackupSelection.none));
+
+      expect(await localAlbumRepo.getTrackedAssetCount('empty-album'), 0);
+    });
+  });
 }

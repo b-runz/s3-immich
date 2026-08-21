@@ -168,7 +168,7 @@ class LocalSyncService {
     try {
       _log.fine("Syncing device album ${dbAlbum.name}");
 
-      if (_albumsEqual(deviceAlbum, dbAlbum)) {
+      if (_albumsEqual(deviceAlbum, dbAlbum) && await _isFullyTracked(dbAlbum)) {
         _log.fine("Device album ${dbAlbum.name} has not changed. Skipping sync.");
         return false;
       }
@@ -362,6 +362,21 @@ class LocalSyncService {
 
   bool _albumsEqual(LocalAlbum a, LocalAlbum b) {
     return a.name == b.name && a.assetCount == b.assetCount && a.updatedAt.isAtSameMomentAs(b.updatedAt);
+  }
+
+  /// `dbAlbum.assetCount` is now the native device count, refreshed on every
+  /// sync regardless of selection - so it can match the device's reported
+  /// count while the album's actual tracked `local_album_asset_entity` rows
+  /// still lag behind (e.g. an interrupted delta ingest). Without this check,
+  /// `_albumsEqual` would short-circuit `updateAlbum` and the gap would never
+  /// get repaired. Only selected albums have tracked rows to compare against,
+  /// so non-selected albums are trivially "fully tracked".
+  Future<bool> _isFullyTracked(LocalAlbum dbAlbum) async {
+    if (dbAlbum.backupSelection != BackupSelection.selected) {
+      return true;
+    }
+    final trackedCount = await _localAlbumRepository.getTrackedAssetCount(dbAlbum.id);
+    return trackedCount == dbAlbum.assetCount;
   }
 
   Future<void> _syncTrashedAssets() async {

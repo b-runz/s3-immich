@@ -353,6 +353,110 @@ void main() {
     });
   });
 
+  group('LocalSyncService - selected album tracked-row repair', () {
+    test(
+      'updateAlbum repairs a selected album whose tracked rows are incomplete despite matching assetCount and metadata',
+      () async {
+        final now = DateTime.timestamp();
+        final dbAlbum = LocalAlbum(
+          id: 'album-selected',
+          name: 'Selected album',
+          updatedAt: now,
+          assetCount: 5,
+          backupSelection: BackupSelection.selected,
+        );
+        final deviceAlbum = dbAlbum.copyWith();
+
+        final createdAtSeconds = now.millisecondsSinceEpoch ~/ 1000;
+        final deviceAssets = List.generate(
+          5,
+          (i) => PlatformAsset(
+            id: 'a$i',
+            name: 'a$i.jpg',
+            type: AssetType.image.index,
+            // Fixed, not omitted: PlatformAsset.createdAt/updatedAt are
+            // nullable, and toLocalAsset() falls back to DateTime.timestamp()
+            // (evaluated fresh each call) when null - which would make the
+            // two independent .toLocalAsset() conversions below (one for
+            // trackedAssets, one inside fullDiff) compare unequal even for
+            // assets that are otherwise identical.
+            createdAt: createdAtSeconds,
+            updatedAt: createdAtSeconds,
+            durationMs: 0,
+            orientation: 0,
+            isFavorite: false,
+            playbackStyle: PlatformAssetPlaybackStyle.image,
+          ),
+        );
+        // Only the first 3 of 5 device assets are actually tracked locally -
+        // derived from the same PlatformAssets so they compare equal to their
+        // device-side counterparts and only the missing 2 show up as new.
+        final trackedAssets = deviceAssets.take(3).map((p) => p.toLocalAsset()).toList();
+
+        when(() => mockLocalAlbumRepository.getTrackedAssetCount(dbAlbum.id)).thenAnswer((_) async => 3);
+        when(() => mockLocalAlbumRepository.getAssets(dbAlbum.id)).thenAnswer((_) async => trackedAssets);
+        when(() => mockNativeSyncApi.getAssetsForAlbum(dbAlbum.id)).thenAnswer((_) async => deviceAssets);
+        when(
+          () => mockLocalAlbumRepository.upsert(
+            any(),
+            toUpsert: any(named: 'toUpsert'),
+            toDelete: any(named: 'toDelete'),
+          ),
+        ).thenAnswer((_) async {});
+
+        final result = await sut.updateAlbum(dbAlbum, deviceAlbum);
+
+        expect(result, isTrue);
+        final upserted =
+            verify(
+                  () => mockLocalAlbumRepository.upsert(
+                    any(),
+                    toUpsert: captureAny(named: 'toUpsert'),
+                    toDelete: any(named: 'toDelete'),
+                  ),
+                ).captured.single
+                as List<LocalAsset>;
+        expect(upserted.map((a) => a.id).toSet(), {'a3', 'a4'});
+      },
+    );
+
+    test('updateAlbum does not repair a selected album whose tracked rows already match assetCount', () async {
+      final now = DateTime.timestamp();
+      final dbAlbum = LocalAlbum(
+        id: 'album-selected',
+        name: 'Selected album',
+        updatedAt: now,
+        assetCount: 5,
+        backupSelection: BackupSelection.selected,
+      );
+      final deviceAlbum = dbAlbum.copyWith();
+      when(() => mockLocalAlbumRepository.getTrackedAssetCount(dbAlbum.id)).thenAnswer((_) async => 5);
+
+      final result = await sut.updateAlbum(dbAlbum, deviceAlbum);
+
+      expect(result, isFalse);
+      verifyNever(() => mockLocalAlbumRepository.getAssets(any()));
+      verifyNever(() => mockNativeSyncApi.getAssetsForAlbum(any()));
+    });
+
+    test('updateAlbum skips the tracked-row check entirely for a non-selected album', () async {
+      final now = DateTime.timestamp();
+      final dbAlbum = LocalAlbum(
+        id: 'album-none',
+        name: 'None album',
+        updatedAt: now,
+        assetCount: 5,
+        backupSelection: BackupSelection.none,
+      );
+      final deviceAlbum = dbAlbum.copyWith();
+
+      final result = await sut.updateAlbum(dbAlbum, deviceAlbum);
+
+      expect(result, isFalse);
+      verifyNever(() => mockLocalAlbumRepository.getTrackedAssetCount(any()));
+    });
+  });
+
   group('LocalSyncService - PlatformAsset conversion', () {
     test('toLocalAsset uses correct updatedAt timestamp', () {
       final platformAsset = PlatformAsset(
