@@ -2,6 +2,7 @@ import 'package:drift/drift.dart' as drift;
 import 'package:drift/native.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:immich_mobile/domain/models/album/local_album.model.dart';
 import 'package:immich_mobile/domain/models/asset/base_asset.model.dart';
 import 'package:immich_mobile/domain/models/store.model.dart';
 import 'package:immich_mobile/domain/services/local_sync.service.dart';
@@ -217,6 +218,54 @@ void main() {
 
       verifyNever(() => mockAssetMediaRepository.deleteAll(any()));
       verifyNever(() => mockTrashedLocalAssetRepository.trashLocalAsset(any()));
+    });
+  });
+
+  group('LocalSyncService - addAlbum gating', () {
+    test('does not fetch or upsert assets for a none-selection album', () async {
+      final album = LocalAlbum(
+        id: 'album-none',
+        name: 'None selection album',
+        updatedAt: DateTime.timestamp(),
+        assetCount: 5,
+        backupSelection: BackupSelection.none,
+      );
+      when(() => mockLocalAlbumRepository.upsert(album, toUpsert: any(named: 'toUpsert'))).thenAnswer((_) async {});
+
+      await sut.addAlbum(album);
+
+      verifyNever(() => mockNativeSyncApi.getAssetsForAlbum(any()));
+      verify(() => mockLocalAlbumRepository.upsert(album, toUpsert: const <LocalAsset>[])).called(1);
+    });
+
+    test('fetches and upserts assets for a selected album', () async {
+      final album = LocalAlbum(
+        id: 'album-selected',
+        name: 'Selected album',
+        updatedAt: DateTime.timestamp(),
+        assetCount: 2,
+        backupSelection: BackupSelection.selected,
+      );
+      final platformAsset = PlatformAsset(
+        id: 'device-asset-1',
+        name: 'device-asset-1.jpg',
+        type: AssetType.image.index,
+        durationMs: 0,
+        orientation: 0,
+        isFavorite: false,
+        playbackStyle: PlatformAssetPlaybackStyle.image,
+      );
+      when(() => mockNativeSyncApi.getAssetsForAlbum(album.id)).thenAnswer((_) async => [platformAsset]);
+      when(() => mockLocalAlbumRepository.upsert(album, toUpsert: any(named: 'toUpsert'))).thenAnswer((_) async {});
+
+      await sut.addAlbum(album);
+
+      verify(() => mockNativeSyncApi.getAssetsForAlbum(album.id)).called(1);
+      final upsertedAssets =
+          verify(() => mockLocalAlbumRepository.upsert(album, toUpsert: captureAny(named: 'toUpsert')))
+              .captured
+              .single as List<LocalAsset>;
+      expect(upsertedAssets.map((a) => a.id), [platformAsset.id]);
     });
   });
 

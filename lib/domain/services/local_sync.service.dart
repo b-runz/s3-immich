@@ -138,7 +138,7 @@ class LocalSyncService {
     try {
       _log.fine("Adding device album ${album.name}");
 
-      final assets = album.assetCount > 0
+      final assets = album.assetCount > 0 && album.backupSelection == BackupSelection.selected
           ? await _nativeSyncApi.getAssetsForAlbum(album.id).then((a) => a.toLocalAssets())
           : <LocalAsset>[];
 
