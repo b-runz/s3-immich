@@ -35,4 +35,33 @@ void main() {
       expect(albums[3].id, '2'); // excluded
     });
   });
+
+  group('assetCount persistence', () {
+    test('getAll returns the persisted assetCount with no tracked per-asset rows', () async {
+      final localAlbumRepo = mediumFactory.getRepository<DriftLocalAlbumRepository>();
+      await localAlbumRepo.upsert(mediumFactory.localAlbum(id: '1', assetCount: 42));
+
+      final albums = await localAlbumRepo.getAll();
+
+      expect(albums.length, 1);
+      expect(albums[0].assetCount, 42);
+    });
+
+    test('updateAll refreshes assetCount without clobbering an existing backupSelection', () async {
+      final localAlbumRepo = mediumFactory.getRepository<DriftLocalAlbumRepository>();
+      await localAlbumRepo.upsert(
+        mediumFactory.localAlbum(id: '1', assetCount: 10, backupSelection: BackupSelection.selected),
+      );
+
+      await localAlbumRepo.updateAll([
+        mediumFactory.localAlbum(id: '1', assetCount: 99, backupSelection: BackupSelection.none),
+      ]);
+
+      final albums = await localAlbumRepo.getAll();
+
+      expect(albums.length, 1);
+      expect(albums[0].assetCount, 99);
+      expect(albums[0].backupSelection, BackupSelection.selected);
+    });
+  });
 }

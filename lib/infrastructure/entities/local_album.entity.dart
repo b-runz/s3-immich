@@ -26,7 +26,7 @@ class LocalAlbumEntity extends Table with DriftDefaultsMixin {
 }
 
 extension LocalAlbumEntityDataHelper on LocalAlbumEntityData {
-  LocalAlbum toDto({int assetCount = 0}) {
+  LocalAlbum toDto() {
     return LocalAlbum(
       id: id,
       name: name,

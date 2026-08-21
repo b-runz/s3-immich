@@ -19,18 +19,7 @@ class DriftLocalAlbumRepository extends DriftDatabaseRepository {
   const DriftLocalAlbumRepository(this._db) : super(_db);
 
   Future<List<LocalAlbum>> getAll({Set<SortLocalAlbumsBy> sortBy = const {}}) {
-    final assetCount = _db.localAlbumAssetEntity.assetId.count();
-
-    final query = _db.localAlbumEntity.select().join([
-      leftOuterJoin(
-        _db.localAlbumAssetEntity,
-        _db.localAlbumAssetEntity.albumId.equalsExp(_db.localAlbumEntity.id),
-        useColumns: false,
-      ),
-    ]);
-    query
-      ..addColumns([assetCount])
-      ..groupBy([_db.localAlbumEntity.id]);
+    final query = _db.localAlbumEntity.select();
 
     if (sortBy.isNotEmpty) {
       final orderings = <OrderingTerm>[];
@@ -40,14 +29,14 @@ class DriftLocalAlbumRepository extends DriftDatabaseRepository {
           SortLocalAlbumsBy.backupSelection => OrderingTerm.asc(_db.localAlbumEntity.backupSelection),
           SortLocalAlbumsBy.isIosSharedAlbum => OrderingTerm.asc(_db.localAlbumEntity.isIosSharedAlbum),
           SortLocalAlbumsBy.name => OrderingTerm.asc(_db.localAlbumEntity.name),
-          SortLocalAlbumsBy.assetCount => OrderingTerm.desc(assetCount),
+          SortLocalAlbumsBy.assetCount => OrderingTerm.desc(_db.localAlbumEntity.assetCount),
           SortLocalAlbumsBy.newestAsset => OrderingTerm.desc(_db.localAlbumEntity.updatedAt),
         });
       }
-      query.orderBy(orderings);
+      query.orderBy(orderings.map((o) => (_) => o).toList());
     }
 
-    return query.map((row) => row.readTable(_db.localAlbumEntity).toDto(assetCount: row.read(assetCount) ?? 0)).get();
+    return query.map((row) => row.toDto()).get();
   }
 
   Future<List<LocalAlbum>> getBackupAlbums() async {
@@ -114,6 +103,7 @@ class DriftLocalAlbumRepository extends DriftDatabaseRepository {
       updatedAt: Value(localAlbum.updatedAt),
       backupSelection: localAlbum.backupSelection,
       isIosSharedAlbum: Value(localAlbum.isIosSharedAlbum),
+      assetCount: Value(localAlbum.assetCount),
     );
 
     return _db.transaction(() async {
@@ -141,6 +131,7 @@ class DriftLocalAlbumRepository extends DriftDatabaseRepository {
             updatedAt: Value(album.updatedAt),
             backupSelection: album.backupSelection,
             isIosSharedAlbum: Value(album.isIosSharedAlbum),
+            assetCount: Value(album.assetCount),
             marker_: const Value(null),
           );
 
@@ -153,6 +144,7 @@ class DriftLocalAlbumRepository extends DriftDatabaseRepository {
                 name: companion.name,
                 updatedAt: companion.updatedAt,
                 isIosSharedAlbum: companion.isIosSharedAlbum,
+                assetCount: companion.assetCount,
                 marker_: companion.marker_,
               ),
             ),
