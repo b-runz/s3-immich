@@ -9,7 +9,11 @@ import 'package:immich_mobile/constants/constants.dart';
 import 'package:immich_mobile/domain/services/log.service.dart';
 import 'package:immich_mobile/entities/store.entity.dart';
 import 'package:immich_mobile/extensions/platform_extensions.dart';
+import 'package:immich_mobile/infrastructure/ml/local_photo_watcher.service.dart';
+import 'package:immich_mobile/infrastructure/ml/ml_worker.service.dart';
+import 'package:immich_mobile/infrastructure/repositories/asset_label.repository.dart';
 import 'package:immich_mobile/infrastructure/repositories/db.repository.dart';
+import 'package:immich_mobile/infrastructure/repositories/local_album.repository.dart';
 import 'package:immich_mobile/infrastructure/repositories/logger_db.repository.dart';
 import 'package:immich_mobile/infrastructure/repositories/settings.repository.dart';
 import 'package:immich_mobile/platform/background_worker_api.g.dart';
@@ -298,6 +302,23 @@ class BackgroundWorkerLockService {
       return _hostApi.unlock();
     }
   }
+}
+
+/// Feeds any asset still missing a face/OCR/label scan (per
+/// [AssetLabelRepository.getUnscannedAssetIds], regardless of why it's
+/// missing — never attempted, or killed mid-flight by a prior isolate
+/// teardown) into [mlWorker] via a throwaway [LocalPhotoWatcherService].
+/// Deliberately does not call [LocalPhotoWatcherService.start] — that
+/// registers a PhotoManager gallery-change watcher, which has nothing to
+/// watch for in a background isolate that tears down at the end of this
+/// cycle.
+@visibleForTesting
+Future<void> sweepUnscannedMlAssets(
+  MlWorkerService mlWorker,
+  AssetLabelRepository labelRepo,
+  DriftLocalAlbumRepository albumRepo,
+) {
+  return LocalPhotoWatcherService(mlWorker, labelRepo, albumRepo).sweepUnscannedAssets();
 }
 
 /// Native entry invoked from the background worker. If renaming or moving this to a different
