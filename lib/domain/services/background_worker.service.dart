@@ -19,6 +19,7 @@ import 'package:immich_mobile/infrastructure/repositories/settings.repository.da
 import 'package:immich_mobile/platform/background_worker_api.g.dart';
 import 'package:immich_mobile/platform/background_worker_lock_api.g.dart';
 import 'package:immich_mobile/providers/infrastructure/album.provider.dart';
+import 'package:immich_mobile/providers/infrastructure/asset_label.provider.dart';
 import 'package:immich_mobile/providers/background_sync.provider.dart';
 import 'package:immich_mobile/providers/backup/drift_backup.provider.dart';
 import 'package:immich_mobile/providers/infrastructure/db.provider.dart';
@@ -131,13 +132,20 @@ class BackgroundWorkerBgService extends BackgroundWorkerFlutterApi {
   }
 
   Future<void> _sweepUnscannedMlAssets() async {
-    final mlWorker = _ref?.read(mlWorkerServiceProvider);
-    final db = _ref?.read(driftProvider);
-    final albumRepo = _ref?.read(localAlbumRepository);
-    if (mlWorker == null || db == null || albumRepo == null) {
+    if (_isCleanedUp) {
       return;
     }
-    await sweepUnscannedMlAssets(mlWorker, AssetLabelRepository(db), albumRepo);
+    try {
+      final mlWorker = _ref?.read(mlWorkerServiceProvider);
+      final labelRepo = _ref?.read(driftAssetLabelRepositoryProvider);
+      final albumRepo = _ref?.read(localAlbumRepository);
+      if (mlWorker == null || labelRepo == null || albumRepo == null) {
+        return;
+      }
+      await sweepUnscannedMlAssets(mlWorker, labelRepo, albumRepo);
+    } catch (error, stack) {
+      _logger.warning('ML sweep failed', error, stack);
+    }
   }
 
   Future<void> _backgroundLoop({
@@ -150,7 +158,7 @@ class BackgroundWorkerBgService extends BackgroundWorkerFlutterApi {
     );
     final sw = Stopwatch()..start();
     try {
-      await _sweepUnscannedMlAssets();
+      unawaited(_sweepUnscannedMlAssets());
 
       if (!await _syncAssets(hashTimeout: hashTimeout)) {
         _logger.warning("Remote sync did not complete successfully, skipping backup");
@@ -325,6 +333,14 @@ class BackgroundWorkerLockService {
 /// registers a PhotoManager gallery-change watcher, which has nothing to
 /// watch for in a background isolate that tears down at the end of this
 /// cycle.
+///
+/// This is the actual production code path, invoked from
+/// [BackgroundWorkerBgService._sweepUnscannedMlAssets] on every background
+/// cycle. It's a top-level function — rather than a private method on
+/// [BackgroundWorkerBgService] — solely so it can be unit-tested directly,
+/// without going through that class's platform-channel-dependent
+/// constructor; [visibleForTesting] here is about that extraction, not
+/// about this being a test-only helper.
 @visibleForTesting
 Future<void> sweepUnscannedMlAssets(
   MlWorkerService mlWorker,
