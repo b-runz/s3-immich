@@ -18,6 +18,7 @@ import 'package:immich_mobile/infrastructure/repositories/logger_db.repository.d
 import 'package:immich_mobile/infrastructure/repositories/settings.repository.dart';
 import 'package:immich_mobile/platform/background_worker_api.g.dart';
 import 'package:immich_mobile/platform/background_worker_lock_api.g.dart';
+import 'package:immich_mobile/providers/infrastructure/album.provider.dart';
 import 'package:immich_mobile/providers/background_sync.provider.dart';
 import 'package:immich_mobile/providers/backup/drift_backup.provider.dart';
 import 'package:immich_mobile/providers/infrastructure/db.provider.dart';
@@ -129,6 +130,16 @@ class BackgroundWorkerBgService extends BackgroundWorkerFlutterApi {
     return _backgroundLoop(hashTimeout: hashTimeout, backupTimeout: backupTimeout, debugLabel: 'iOS background upload');
   }
 
+  Future<void> _sweepUnscannedMlAssets() async {
+    final mlWorker = _ref?.read(mlWorkerServiceProvider);
+    final db = _ref?.read(driftProvider);
+    final albumRepo = _ref?.read(localAlbumRepository);
+    if (mlWorker == null || db == null || albumRepo == null) {
+      return;
+    }
+    await sweepUnscannedMlAssets(mlWorker, AssetLabelRepository(db), albumRepo);
+  }
+
   Future<void> _backgroundLoop({
     required Duration hashTimeout,
     required Duration? backupTimeout,
@@ -139,6 +150,8 @@ class BackgroundWorkerBgService extends BackgroundWorkerFlutterApi {
     );
     final sw = Stopwatch()..start();
     try {
+      await _sweepUnscannedMlAssets();
+
       if (!await _syncAssets(hashTimeout: hashTimeout)) {
         _logger.warning("Remote sync did not complete successfully, skipping backup");
         return;
