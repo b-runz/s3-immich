@@ -148,6 +148,28 @@ class BackgroundWorkerBgService extends BackgroundWorkerFlutterApi {
     }
   }
 
+  Future<void> _awaitMlDrain({required Duration? backupTimeout, required Duration backupElapsed}) async {
+    if (backupTimeout == null) {
+      return;
+    }
+    final remaining = backupTimeout - backupElapsed;
+    if (remaining <= Duration.zero) {
+      return;
+    }
+    if (!(_ref?.exists(mlWorkerServiceProvider) ?? false)) {
+      return;
+    }
+    final mlWorker = _ref!.read(mlWorkerServiceProvider);
+    _logger.info('Waiting up to ${remaining.inSeconds}s for ML drain to catch up');
+    final waitSw = Stopwatch()..start();
+    await mlWorker.awaitIdle().timeout(remaining, onTimeout: () {});
+    _logger.info(
+      mlWorker.queueLength == 0
+          ? 'ML drain caught up after ${waitSw.elapsed.inSeconds}s'
+          : 'ML drain wait timed out after ${waitSw.elapsed.inSeconds}s (${mlWorker.queueLength} still queued)',
+    );
+  }
+
   Future<void> _backgroundLoop({
     required Duration hashTimeout,
     required Duration? backupTimeout,
@@ -166,6 +188,7 @@ class BackgroundWorkerBgService extends BackgroundWorkerFlutterApi {
       }
 
       final backupFuture = _handleBackup();
+      final backupSw = Stopwatch()..start();
       Timer? cancelTimer;
       if (backupTimeout != null) {
         cancelTimer = Timer(backupTimeout, () {
@@ -180,6 +203,8 @@ class BackgroundWorkerBgService extends BackgroundWorkerFlutterApi {
       } finally {
         cancelTimer?.cancel();
       }
+
+      await _awaitMlDrain(backupTimeout: backupTimeout, backupElapsed: backupSw.elapsed);
     } catch (error, stack) {
       _logger.severe("Failed to complete $debugLabel", error, stack);
     } finally {
