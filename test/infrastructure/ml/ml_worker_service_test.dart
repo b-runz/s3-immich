@@ -73,6 +73,9 @@ void main() {
   });
 
   tearDown(() async {
+    await sut.awaitIdle();
+    // Allow any in-flight database operations to settle before disposal
+    await Future<void>.delayed(const Duration(milliseconds: 50));
     await ctx.dispose();
   });
 
@@ -259,7 +262,6 @@ void main() {
   });
 
   test('awaitIdle completes immediately when nothing is running', () async {
-    await Future<void>.delayed(const Duration(milliseconds: 100));
     await sut.awaitIdle().timeout(const Duration(seconds: 1));
   });
 
