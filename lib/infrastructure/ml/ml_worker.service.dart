@@ -97,6 +97,16 @@ class MlWorkerService {
     _running = false;
   }
 
+  /// Completes once the drain loop has fully finished processing (queue
+  /// empty, nothing mid-flight) or immediately if nothing is running.
+  /// Used by the background worker to wait for outstanding ML work before
+  /// tearing down, bounded by its own caller-supplied timeout.
+  Future<void> awaitIdle() async {
+    while (_running) {
+      await Future.delayed(const Duration(milliseconds: 100));
+    }
+  }
+
   Future<void> _drain() async {
     while (_running && queue.isNotEmpty) {
       final (assetId, imageFile) = queue.removeAt(0);

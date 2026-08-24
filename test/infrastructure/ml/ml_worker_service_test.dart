@@ -257,4 +257,30 @@ void main() {
       greaterThanOrEqualTo(MlWorkerService.yieldInterval),
     );
   });
+
+  test('awaitIdle completes immediately when nothing is running', () async {
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    await sut.awaitIdle().timeout(const Duration(seconds: 1));
+  });
+
+  test('awaitIdle blocks until the drain loop has fully finished, not just until the queue looks momentarily empty', () async {
+    final asset1 = await ctx.newLocalAsset(checksum: 'idle-1');
+    final asset2 = await ctx.newLocalAsset(checksum: 'idle-2');
+    final missingFile1 = File('/nonexistent/path/${DateTime.now().microsecondsSinceEpoch}_1.jpg');
+    final missingFile2 = File('/nonexistent/path/${DateTime.now().microsecondsSinceEpoch}_2.jpg');
+
+    sut.enqueue(asset1.id, missingFile1);
+    sut.enqueue(asset2.id, missingFile2);
+    await sut.start();
+
+    final sw = Stopwatch()..start();
+    await sut.awaitIdle().timeout(const Duration(seconds: 5));
+
+    // Two queued items means at least one yieldInterval pause happens
+    // between them before the drain loop exits — a broken awaitIdle()
+    // that returned immediately (without actually polling _running)
+    // would complete in near-zero time and fail this bound.
+    expect(sw.elapsed, greaterThanOrEqualTo(MlWorkerService.yieldInterval));
+    expect(sut.queue, isEmpty);
+  });
 }
