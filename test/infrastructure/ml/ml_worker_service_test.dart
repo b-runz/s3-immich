@@ -74,9 +74,23 @@ void main() {
 
   tearDown(() async {
     await sut.awaitIdle();
-    // awaitIdle() only tracks the per-item loop, not detached work like
-    // unawaited(_labelEmbedder.resolve(...)) which makes network requests
-    // and database writes. Give those in-flight operations time to complete.
+    // awaitIdle() only tracks MlWorkerService's own drain loop. It does not
+    // cover the schema-migration calls that AssetFaceMlRepository and
+    // AssetLabelRepository fire off from their own constructors above (both
+    // marked `// ignore: discarded_futures`, per
+    // asset_face_ml.repository.dart:41 and asset_label.repository.dart:22) —
+    // those are unawaited by design and unrelated to the ML queue this
+    // service drains. Empirically, without this delay, `flutter test` on
+    // this file fails almost every run (reproduced 3/3 clean runs) with
+    // "Bad state: Can't re-open a database after closing it" thrown from
+    // inside one of those discarded futures — it loses the race against
+    // ctx.dispose() below closing the in-memory sqlite connection out from
+    // under it, and the resulting unhandled async error surfaces attributed
+    // to whichever test happens to be running when it settles. This is a
+    // different mechanism than the previous comment here claimed (that one
+    // blamed unawaited(_labelEmbedder.resolve(...)), which in this test file
+    // is a trivial mocked no-op with no real delay to wait out). Give the
+    // discarded schema calls time to finish before the connection closes.
     await Future<void>.delayed(const Duration(milliseconds: 50));
     await ctx.dispose();
   });
@@ -102,17 +116,18 @@ void main() {
     verifyNever(() => textRecognizer.recognize(any()));
     verifyNever(() => imageLabeler.label(any()));
 
-    final rows = await ctx.db.customSelect(
-      'SELECT kind FROM asset_scan_entity WHERE asset_id = ?',
-      variables: [Variable.withString(remote.id)],
-    ).get();
+    final rows = await ctx.db
+        .customSelect(
+          'SELECT kind FROM asset_scan_entity WHERE asset_id = ?',
+          variables: [Variable.withString(remote.id)],
+        )
+        .get();
     final kinds = rows.map((r) => r.data['kind'] as String).toSet();
     expect(kinds, {'face', 'ocr', 'label'});
   });
 
   test('a missing local file does not wipe real label/OCR data already recorded for its remote asset '
-      '— regression for the destructive writeOcrText/replaceLabels calls this branch used to make',
-      () async {
+      '— regression for the destructive writeOcrText/replaceLabels calls this branch used to make', () async {
     // Seed real data for the remote asset, as if a prior pass (by this
     // device or the PC importer) had already found something, but that
     // pass's other kind(s) hadn't been attempted yet (or had failed) — the
@@ -139,24 +154,30 @@ void main() {
       return sut.queue.isNotEmpty;
     });
 
-    final labelRows = await ctx.db.customSelect(
-      'SELECT label FROM asset_label_entity WHERE asset_id = ?',
-      variables: [Variable.withString(remote.id)],
-    ).get();
+    final labelRows = await ctx.db
+        .customSelect(
+          'SELECT label FROM asset_label_entity WHERE asset_id = ?',
+          variables: [Variable.withString(remote.id)],
+        )
+        .get();
     expect(labelRows.map((r) => r.data['label'] as String), contains('cat'));
 
-    final ftsRow = await ctx.db.customSelect(
-      'SELECT ocr_text, labels FROM asset_fts WHERE asset_id = ?',
-      variables: [Variable.withString(remote.id)],
-    ).getSingle();
+    final ftsRow = await ctx.db
+        .customSelect(
+          'SELECT ocr_text, labels FROM asset_fts WHERE asset_id = ?',
+          variables: [Variable.withString(remote.id)],
+        )
+        .getSingle();
     expect(ftsRow.data['ocr_text'], 'hello world');
     expect(ftsRow.data['labels'], 'cat');
 
     // Presence is still recorded even though the real data was untouched.
-    final scanKinds = await ctx.db.customSelect(
-      'SELECT kind FROM asset_scan_entity WHERE asset_id = ?',
-      variables: [Variable.withString(remote.id)],
-    ).get();
+    final scanKinds = await ctx.db
+        .customSelect(
+          'SELECT kind FROM asset_scan_entity WHERE asset_id = ?',
+          variables: [Variable.withString(remote.id)],
+        )
+        .get();
     expect(scanKinds.map((r) => r.data['kind'] as String).toSet(), {'face', 'ocr', 'label'});
   });
 
@@ -267,24 +288,31 @@ void main() {
     await sut.awaitIdle().timeout(const Duration(seconds: 1));
   });
 
-  test('awaitIdle blocks until the drain loop has fully finished, not just until the queue looks momentarily empty', () async {
-    final asset1 = await ctx.newLocalAsset(checksum: 'idle-1');
-    final asset2 = await ctx.newLocalAsset(checksum: 'idle-2');
-    final missingFile1 = File('/nonexistent/path/${DateTime.now().microsecondsSinceEpoch}_1.jpg');
-    final missingFile2 = File('/nonexistent/path/${DateTime.now().microsecondsSinceEpoch}_2.jpg');
+  test(
+    'awaitIdle blocks until the drain loop has fully finished, not just until the queue looks momentarily empty',
+    () async {
+      final asset1 = await ctx.newLocalAsset(checksum: 'idle-1');
+      final asset2 = await ctx.newLocalAsset(checksum: 'idle-2');
+      final missingFile1 = File('/nonexistent/path/${DateTime.now().microsecondsSinceEpoch}_1.jpg');
+      final missingFile2 = File('/nonexistent/path/${DateTime.now().microsecondsSinceEpoch}_2.jpg');
 
-    sut.enqueue(asset1.id, missingFile1);
-    sut.enqueue(asset2.id, missingFile2);
-    await sut.start();
+      final events = <MlProgress>[];
+      final sub = sut.progress.listen(events.add);
+      addTearDown(sub.cancel);
 
-    final sw = Stopwatch()..start();
-    await sut.awaitIdle().timeout(const Duration(seconds: 5));
+      sut.enqueue(asset1.id, missingFile1);
+      sut.enqueue(asset2.id, missingFile2);
+      await sut.start();
 
-    // Two queued items means at least one yieldInterval pause happens
-    // between them before the drain loop exits — a broken awaitIdle()
-    // that returned immediately (without actually polling _running)
-    // would complete in near-zero time and fail this bound.
-    expect(sw.elapsed, greaterThanOrEqualTo(MlWorkerService.yieldInterval));
-    expect(sut.queue, isEmpty);
-  });
+      await sut.awaitIdle().timeout(const Duration(seconds: 5));
+
+      // progress fires once per item, only after that item's processing is
+      // fully done (right before ml_worker.service.dart's trailing per-item
+      // yield) — a broken awaitIdle() that returned before the drain loop
+      // truly finished would observe fewer than 2 events here, even though
+      // sut.queue would already look empty.
+      expect(events, hasLength(2));
+      expect(sut.queue, isEmpty);
+    },
+  );
 }
