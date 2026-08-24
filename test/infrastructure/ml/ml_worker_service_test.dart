@@ -74,7 +74,9 @@ void main() {
 
   tearDown(() async {
     await sut.awaitIdle();
-    // Allow any in-flight database operations to settle before disposal
+    // awaitIdle() only tracks the per-item loop, not detached work like
+    // unawaited(_labelEmbedder.resolve(...)) which makes network requests
+    // and database writes. Give those in-flight operations time to complete.
     await Future<void>.delayed(const Duration(milliseconds: 50));
     await ctx.dispose();
   });

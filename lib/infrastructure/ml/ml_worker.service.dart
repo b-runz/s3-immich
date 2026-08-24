@@ -97,10 +97,15 @@ class MlWorkerService {
     _running = false;
   }
 
-  /// Completes once the drain loop has fully finished processing (queue
-  /// empty, nothing mid-flight) or immediately if nothing is running.
-  /// Used by the background worker to wait for outstanding ML work before
-  /// tearing down, bounded by its own caller-supplied timeout.
+  /// Waits for the main per-item drain loop to finish processing (queue empty,
+  /// no item being actively dequeued/processed) or returns immediately if
+  /// nothing is running. Does NOT wait for detached fire-and-forget work
+  /// spawned during processing — specifically, does not track
+  /// `unawaited(_labelEmbedder.resolve(...))` calls that make network requests
+  /// and database writes. Callers should not assume literally nothing is still
+  /// touching the database when this returns.
+  /// Used by the background worker and test teardown to wait for outstanding
+  /// queued ML work before tearing down, bounded by caller-supplied timeout.
   Future<void> awaitIdle() async {
     while (_running) {
       await Future.delayed(const Duration(milliseconds: 100));
