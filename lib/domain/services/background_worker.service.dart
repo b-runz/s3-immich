@@ -73,10 +73,9 @@ class BackgroundWorkerBgService extends BackgroundWorkerFlutterApi {
 
   BackgroundWorkerBgService({required this._drift, required this._driftLogger, required S3Service s3Service})
     : _backgroundHostApi = BackgroundWorkerBgHostApi() {
-    _ref = ProviderContainer(overrides: [
-      driftProvider.overrideWith(driftOverride(_drift)),
-      s3ServiceProvider.overrideWithValue(s3Service),
-    ]);
+    _ref = ProviderContainer(
+      overrides: [driftProvider.overrideWith(driftOverride(_drift)), s3ServiceProvider.overrideWithValue(s3Service)],
+    );
     BackgroundWorkerFlutterApi.setUp(this);
   }
 
@@ -148,11 +147,11 @@ class BackgroundWorkerBgService extends BackgroundWorkerFlutterApi {
     }
   }
 
-  Future<void> _awaitMlDrain({required Duration? backupTimeout, required Duration backupElapsed}) async {
-    if (backupTimeout == null) {
+  Future<void> _awaitMlDrain({required Duration? backupTimeout, required Duration cycleElapsed}) async {
+    if (_isCleanedUp || backupTimeout == null) {
       return;
     }
-    final remaining = backupTimeout - backupElapsed;
+    final remaining = backupTimeout - cycleElapsed;
     if (remaining <= Duration.zero) {
       return;
     }
@@ -162,11 +161,18 @@ class BackgroundWorkerBgService extends BackgroundWorkerFlutterApi {
     final mlWorker = _ref!.read(mlWorkerServiceProvider);
     _logger.info('Waiting up to ${remaining.inSeconds}s for ML drain to catch up');
     final waitSw = Stopwatch()..start();
-    await mlWorker.awaitIdle().timeout(remaining, onTimeout: () {});
+    var timedOut = false;
+    await Future.any([
+      mlWorker.awaitIdle(),
+      _cancellationToken.future,
+    ]).timeout(remaining, onTimeout: () => timedOut = true);
+    if (timedOut) {
+      await mlWorker.stop();
+    }
     _logger.info(
-      mlWorker.queueLength == 0
-          ? 'ML drain caught up after ${waitSw.elapsed.inSeconds}s'
-          : 'ML drain wait timed out after ${waitSw.elapsed.inSeconds}s (${mlWorker.queueLength} still queued)',
+      timedOut
+          ? 'ML drain wait timed out after ${waitSw.elapsed.inSeconds}s (${mlWorker.queueLength} still queued)'
+          : 'ML drain caught up after ${waitSw.elapsed.inSeconds}s',
     );
   }
 
@@ -188,7 +194,6 @@ class BackgroundWorkerBgService extends BackgroundWorkerFlutterApi {
       }
 
       final backupFuture = _handleBackup();
-      final backupSw = Stopwatch()..start();
       Timer? cancelTimer;
       if (backupTimeout != null) {
         cancelTimer = Timer(backupTimeout, () {
@@ -204,7 +209,7 @@ class BackgroundWorkerBgService extends BackgroundWorkerFlutterApi {
         cancelTimer?.cancel();
       }
 
-      await _awaitMlDrain(backupTimeout: backupTimeout, backupElapsed: backupSw.elapsed);
+      await _awaitMlDrain(backupTimeout: backupTimeout, cycleElapsed: sw.elapsed);
     } catch (error, stack) {
       _logger.severe("Failed to complete $debugLabel", error, stack);
     } finally {
