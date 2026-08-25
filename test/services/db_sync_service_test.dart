@@ -497,5 +497,72 @@ void main() {
       expect(infoMessages, contains('pull() started, configured=true'));
       expect(infoMessages, contains('pull() finished'));
     });
+
+    test('push logs and stops before writing the status file when the gzip upload itself fails', () async {
+      final records = <LogRecord>[];
+      final sub = Logger('DbSyncService').onRecord.listen(records.add);
+      addTearDown(sub.cancel);
+
+      when(() => s3.getObject('.meta/db-status.json')).thenThrow(Exception('NoSuchKey'));
+      when(() => s3.uploadFileGzipped(any(), any())).thenThrow(Exception('connection reset'));
+
+      await svc.push();
+
+      // push()'s *own* dbLastSyncTime write (right after a successful upload)
+      // must not run — but note the internal `await pull();` call above it
+      // writes dbLastSyncTime unconditionally on its own success path (see
+      // db_sync.service.dart's pull(), which does so even with no `db` set),
+      // so this test cannot assert dbLastSyncTime stayed null. The reliable
+      // signal that push() stopped where it should is that it never reaches
+      // the status-file write, which only happens after a successful upload.
+      verifyNever(() => s3.putObject(any(), any(), contentType: any(named: 'contentType')));
+
+      final severeMessages = records.where((r) => r.level == Level.SEVERE).map((r) => r.message).toList();
+      expect(severeMessages, contains('push() failed to upload db.gz'));
+    });
+
+    test('push logs a warning and still proceeds when the pull-before-push step fails', () async {
+      final records = <LogRecord>[];
+      final sub = Logger('DbSyncService').onRecord.listen(records.add);
+      addTearDown(sub.cancel);
+
+      // An unparseable stored sync time makes pull()'s own DateTime.parse
+      // throw, which is not caught internally and propagates out of pull() —
+      // that's what push()'s own catch (e, st) around `await pull();` (Step 3
+      // below) is there to catch. (A malformed-JSON *status* object would not
+      // work for this test: pull()'s inner try/catch around the status fetch
+      // only logs a warning and continues — it doesn't rethrow — so pull()
+      // would complete normally rather than throwing.)
+      await Store.put(StoreKey.dbLastSyncTime, 'not-a-valid-timestamp');
+      when(() => s3.uploadFileGzipped(any(), any())).thenAnswer((_) async {});
+      when(
+        () => s3.putObject(any(), any(), contentType: any(named: 'contentType')),
+      ).thenAnswer((_) async {});
+
+      await svc.push();
+
+      verify(() => s3.uploadFileGzipped('.meta/s3immich.db.gz', '/tmp/test.db')).called(1);
+
+      final warnings = records.where((r) => r.level == Level.WARNING).map((r) => r.message).toList();
+      expect(warnings, contains('pull-before-push failed'));
+    });
+
+    test('push logs a completion line on the happy path', () async {
+      final records = <LogRecord>[];
+      final sub = Logger('DbSyncService').onRecord.listen(records.add);
+      addTearDown(sub.cancel);
+
+      when(() => s3.getObject('.meta/db-status.json')).thenThrow(Exception('NoSuchKey'));
+      when(() => s3.uploadFileGzipped(any(), any())).thenAnswer((_) async {});
+      when(
+        () => s3.putObject(any(), any(), contentType: any(named: 'contentType')),
+      ).thenAnswer((_) async {});
+
+      await svc.push();
+
+      final infoMessages = records.where((r) => r.level == Level.INFO).map((r) => r.message).toList();
+      expect(infoMessages, contains('push() started'));
+      expect(infoMessages.any((m) => m.startsWith('push() completed, dbLastSyncTime=')), isTrue);
+    });
   });
 }

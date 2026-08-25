@@ -42,11 +42,19 @@ class DbSyncService {
         _db = db;
 
   Future<void> push() async {
+    _log.info('push() started');
     // Always merge remote rows first so we never overwrite S3 with a subset.
     try {
       await pull();
-    } catch (_) {}
-    await _s3Service.uploadFileGzipped(_remoteKey, _dbPath);
+    } catch (e, st) {
+      _log.warning('pull-before-push failed', e, st);
+    }
+    try {
+      await _s3Service.uploadFileGzipped(_remoteKey, _dbPath);
+    } catch (e, st) {
+      _log.severe('push() failed to upload db.gz', e, st);
+      return;
+    }
     final now = DateTime.now().toUtc();
     await Store.put(StoreKey.dbLastSyncTime, now.toIso8601String());
     // Write locale-independent status file so pull() on any locale can compare
@@ -59,7 +67,10 @@ class DbSyncService {
         Uint8List.fromList(statusJson),
         contentType: 'application/json',
       );
-    } catch (_) {}
+    } catch (e, st) {
+      _log.warning('push() status file write failed (db.gz itself uploaded OK)', e, st);
+    }
+    _log.info('push() completed, dbLastSyncTime=$now');
   }
 
   Future<void> pull() async {
