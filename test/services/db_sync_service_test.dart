@@ -5,6 +5,7 @@ import 'package:drift/drift.dart' as drift;
 import 'package:drift/native.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:logging/logging.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:immich_mobile/domain/models/store.model.dart';
 import 'package:immich_mobile/domain/services/store.service.dart';
@@ -481,6 +482,20 @@ void main() {
       expect(assets, isEmpty, reason: 'a stale-format remote DB must not be merged');
 
       await localDb.close();
+    });
+
+    test('pull logs its start and completion so a real device shows why a sync did or did not happen', () async {
+      final records = <LogRecord>[];
+      final sub = Logger('DbSyncService').onRecord.listen(records.add);
+      addTearDown(sub.cancel);
+
+      when(() => s3.getObject('.meta/db-status.json')).thenThrow(Exception('NoSuchKey'));
+
+      await svc.pull();
+
+      final infoMessages = records.where((r) => r.level == Level.INFO).map((r) => r.message).toList();
+      expect(infoMessages, contains('pull() started, configured=true'));
+      expect(infoMessages, contains('pull() finished'));
     });
   });
 }

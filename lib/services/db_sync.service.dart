@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:drift/drift.dart';
+import 'package:logging/logging.dart';
 import 'package:immich_mobile/domain/models/store.model.dart';
 import 'package:immich_mobile/entities/store.entity.dart';
 import 'package:immich_mobile/infrastructure/ml/face_ml_schema.dart';
@@ -30,6 +31,7 @@ class DbSyncService {
   static DbSyncService? instance;
 
   bool _isPulling = false;
+  final Logger _log = Logger('DbSyncService');
 
   DbSyncService({
     required S3Service s3Service,
@@ -61,9 +63,12 @@ class DbSyncService {
   }
 
   Future<void> pull() async {
-    if (_isPulling) { print('[DbSync] pull() skipped — already in progress'); return; }
+    if (_isPulling) {
+      _log.info('pull() skipped — already in progress');
+      return;
+    }
     _isPulling = true;
-    print('[DbSync] pull() started, configured=${_s3Service.isConfigured}');
+    _log.info('pull() started, configured=${_s3Service.isConfigured}');
     try {
       final lastSyncStr = Store.tryGet(StoreKey.dbLastSyncTime);
       final lastSyncTime = lastSyncStr != null ? DateTime.parse(lastSyncStr) : null;
@@ -79,15 +84,15 @@ class DbSyncService {
         if (ms is int) {
           remoteModified = DateTime.fromMillisecondsSinceEpoch(ms, isUtc: true);
         }
-        print('[DbSync] remote lastModified=$remoteModified lastSyncTime=$lastSyncTime');
+        _log.info('remote lastModified=$remoteModified lastSyncTime=$lastSyncTime');
       } catch (e) {
-        print('[DbSync] status fetch failed: $e');
+        _log.warning('status fetch failed', e);
       }
 
       if (remoteModified != null &&
           lastSyncTime != null &&
           !remoteModified.isAfter(lastSyncTime)) {
-        print('[DbSync] already up-to-date, skipping download');
+        _log.info('already up-to-date, skipping download');
         // A prior pull()/push() may have advanced dbLastSyncTime even though
         // the face-vector rehydration failed transiently (e.g. a network
         // blip) — retry it independently of the download gate, since it's a
@@ -96,23 +101,23 @@ class DbSyncService {
         return;
       }
 
-      print('[DbSync] downloading $_remoteKey …');
+      _log.info('downloading $_remoteKey …');
       if (_db != null) {
         final tempPath = '$_dbPath.remote_tmp';
         await _s3Service.downloadAndDecompress(_remoteKey, tempPath);
-        print('[DbSync] download complete, merging …');
+        _log.info('download complete, merging …');
         await _mergeRemoteDb(tempPath);
         await File(tempPath).delete();
-        print('[DbSync] merge complete');
+        _log.info('merge complete');
       }
       final newSyncTime = remoteModified ?? DateTime.now().toUtc();
       await Store.put(StoreKey.dbLastSyncTime, newSyncTime.toIso8601String());
     } catch (e, st) {
-      print('[DbSync] pull() FAILED: $e\n$st');
+      _log.severe('pull() FAILED', e, st);
       rethrow;
     } finally {
       _isPulling = false;
-      print('[DbSync] pull() finished');
+      _log.info('pull() finished');
     }
   }
 
@@ -141,12 +146,12 @@ class DbSyncService {
         final versionRows = await db.customSelect('PRAGMA remote.user_version').get();
         remoteSchemaVersion = versionRows.isEmpty ? 0 : (versionRows.first.data['user_version'] as int? ?? 0);
       } catch (e, st) {
-        print('[DbSync] failed to read remote DB schema version, skipping merge: $e\n$st');
+        _log.warning('failed to read remote DB schema version, skipping merge', e, st);
         return;
       }
       if (remoteSchemaVersion < _minRemoteSchemaVersion) {
-        print(
-          '[DbSync] remote DB schema version $remoteSchemaVersion is older than the minimum '
+        _log.info(
+          'remote DB schema version $remoteSchemaVersion is older than the minimum '
           'required $_minRemoteSchemaVersion (pre scan-tracking-simplification format) — '
           'skipping merge',
         );
@@ -268,7 +273,7 @@ class DbSyncService {
           'FROM remote.asset_label_entity',
         );
       } catch (e, st) {
-        print('[DbSync] label merge block failed: $e\n$st');
+        _log.warning('label merge block failed', e, st);
       }
       try {
         await db.customStatement('''
@@ -283,7 +288,7 @@ class DbSyncService {
           'INSERT OR IGNORE INTO label_embedding_entity SELECT * FROM remote.label_embedding_entity',
         );
       } catch (e, st) {
-        print('[DbSync] label embedding merge block failed: $e\n$st');
+        _log.warning('label embedding merge block failed', e, st);
       }
       // Sync face/person data from remote DB so the People tab is populated.
       // person_entity first because asset_face_entity references it.
@@ -308,7 +313,7 @@ class DbSyncService {
           WHERE f.asset_id IN (SELECT id FROM remote_asset_entity)
         ''');
       } catch (e, st) {
-        print('[DbSync] face merge block failed: $e\n$st');
+        _log.warning('face merge block failed', e, st);
       }
       // Presence table: merge asset_scan_entity so "a scan of this kind was
       // attempted" (kind = 'face' | 'ocr' | 'label') propagates even for
@@ -321,7 +326,7 @@ class DbSyncService {
           'INSERT OR IGNORE INTO asset_scan_entity SELECT * FROM remote.asset_scan_entity',
         );
       } catch (e, st) {
-        print('[DbSync] scan-presence merge block failed: $e\n$st');
+        _log.warning('scan-presence merge block failed', e, st);
       }
       // Rehydrate face vectors: any face pulled from another device with
       // has_embedding=1 but no local vector yet needs its sidecar fetched.
@@ -368,11 +373,11 @@ class DbSyncService {
             );
           }
         } catch (e) {
-          print('[DbSync] face sidecar rehydration failed for $assetId: $e');
+          _log.warning('face sidecar rehydration failed for $assetId', e);
         }
       }
     } catch (e, st) {
-      print('[DbSync] face vector rehydration failed: $e\n$st');
+      _log.warning('face vector rehydration failed', e, st);
     }
   }
 }
