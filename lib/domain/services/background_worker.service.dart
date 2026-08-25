@@ -159,7 +159,6 @@ class BackgroundWorkerBgService extends BackgroundWorkerFlutterApi {
       return;
     }
     final mlWorker = _ref!.read(mlWorkerServiceProvider);
-    _logger.info('Waiting up to ${remaining.inSeconds}s for ML drain to catch up');
     final waitSw = Stopwatch()..start();
     var timedOut = false;
     await Future.any([
@@ -168,12 +167,10 @@ class BackgroundWorkerBgService extends BackgroundWorkerFlutterApi {
     ]).timeout(remaining, onTimeout: () => timedOut = true);
     if (timedOut) {
       await mlWorker.stop();
+      _logger.warning(
+        'ML drain wait timed out after ${waitSw.elapsed.inSeconds}s (${mlWorker.queueLength} still queued)',
+      );
     }
-    _logger.info(
-      timedOut
-          ? 'ML drain wait timed out after ${waitSw.elapsed.inSeconds}s (${mlWorker.queueLength} still queued)'
-          : 'ML drain caught up after ${waitSw.elapsed.inSeconds}s',
-    );
   }
 
   Future<void> _backgroundLoop({
