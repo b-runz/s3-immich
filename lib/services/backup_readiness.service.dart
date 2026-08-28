@@ -55,6 +55,44 @@ class BackupReadinessService {
     });
   }
 
+  /// Shows the one-tap battery-optimization exemption dialog.
+  ///
+  /// None of the fix methods rethrow: they are called from button handlers on a
+  /// page that has no route out, and the caller re-checks afterwards anyway.
+  Future<void> fixBatteryOptimization() async {
+    try {
+      await _permissionApi.requestIgnoreBatteryOptimizations();
+    } catch (e, st) {
+      _log.warning('battery-optimization request failed', e, st);
+    }
+  }
+
+  Future<void> fixBackgroundData() async {
+    try {
+      await _permissionApi.openBackgroundDataSettings();
+    } catch (e, st) {
+      _log.warning('opening background-data settings failed', e, st);
+    }
+  }
+
+  Future<void> fixMediaAccess(RequirementState current) async {
+    try {
+      if (current == RequirementState.permanentlyDenied) {
+        await _permissionRepository.openSettings();
+        return;
+      }
+      final result = await _permissionRepository.requestMediaPermission();
+      if (mediaStateOf(result.photos, result.videos) != RequirementState.satisfied) {
+        // The picker can come back with partial access, or with a denial the OS
+        // will not ask about again. Either way the settings screen is the only
+        // remaining route to "Allow all".
+        await _permissionRepository.openSettings();
+      }
+    } catch (e, st) {
+      _log.warning('media-access request failed', e, st);
+    }
+  }
+
   Future<RequirementState> _checkBatteryOptimization() async {
     try {
       final exempt = await _permissionApi.isIgnoringBatteryOptimizations();

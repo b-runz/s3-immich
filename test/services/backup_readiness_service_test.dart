@@ -175,6 +175,107 @@ void main() {
     });
   });
 
+  group('BackupReadinessService fix actions', () {
+    test('fixBatteryOptimization shows the system exemption dialog', () async {
+      when(() => api.requestIgnoreBatteryOptimizations()).thenAnswer((_) async => true);
+
+      await sut.fixBatteryOptimization();
+
+      verify(() => api.requestIgnoreBatteryOptimizations()).called(1);
+    });
+
+    test('fixBatteryOptimization swallows and logs a platform failure', () async {
+      final records = <LogRecord>[];
+      final sub = Logger('BackupReadinessService').onRecord.listen(records.add);
+      addTearDown(sub.cancel);
+
+      when(() => api.requestIgnoreBatteryOptimizations()).thenThrow(Exception('NO_ACTIVITY'));
+
+      // Must not rethrow: the page calls this from a button handler and then
+      // re-checks; an escaping error would take the gate page down with it.
+      await sut.fixBatteryOptimization();
+
+      expect(
+        records.where((r) => r.level == Level.WARNING).map((r) => r.message),
+        contains('battery-optimization request failed'),
+      );
+    });
+
+    test('fixBackgroundData opens the background-data settings screen', () async {
+      when(() => api.openBackgroundDataSettings()).thenAnswer((_) async {});
+
+      await sut.fixBackgroundData();
+
+      verify(() => api.openBackgroundDataSettings()).called(1);
+    });
+
+    test('fixBackgroundData swallows and logs a platform failure', () async {
+      final records = <LogRecord>[];
+      final sub = Logger('BackupReadinessService').onRecord.listen(records.add);
+      addTearDown(sub.cancel);
+
+      when(() => api.openBackgroundDataSettings()).thenThrow(Exception('ACTIVITY_LAUNCH_FAILED'));
+
+      await sut.fixBackgroundData();
+
+      expect(
+        records.where((r) => r.level == Level.WARNING).map((r) => r.message),
+        contains('opening background-data settings failed'),
+      );
+    });
+
+    test('fixMediaAccess requests the permission when it is still requestable', () async {
+      when(() => permissions.requestMediaPermission()).thenAnswer(
+        (_) async => (photos: PermissionStatus.granted, videos: PermissionStatus.granted),
+      );
+      when(() => permissions.openSettings()).thenAnswer((_) async => true);
+
+      await sut.fixMediaAccess(RequirementState.unsatisfied);
+
+      verify(() => permissions.requestMediaPermission()).called(1);
+      verifyNever(() => permissions.openSettings());
+    });
+
+    test('fixMediaAccess goes straight to app settings when permanently denied', () async {
+      when(() => permissions.openSettings()).thenAnswer((_) async => true);
+
+      await sut.fixMediaAccess(RequirementState.permanentlyDenied);
+
+      verify(() => permissions.openSettings()).called(1);
+      verifyNever(() => permissions.requestMediaPermission());
+    });
+
+    test('fixMediaAccess falls back to app settings when the request yields only partial access', () async {
+      // Tapping "Select photos" in the picker leaves the user still blocked with
+      // no obvious next step, so escalate to the settings screen where "Allow
+      // all" exists.
+      when(() => permissions.requestMediaPermission()).thenAnswer(
+        (_) async => (photos: PermissionStatus.limited, videos: PermissionStatus.limited),
+      );
+      when(() => permissions.openSettings()).thenAnswer((_) async => true);
+
+      await sut.fixMediaAccess(RequirementState.unsatisfied);
+
+      verify(() => permissions.requestMediaPermission()).called(1);
+      verify(() => permissions.openSettings()).called(1);
+    });
+
+    test('fixMediaAccess swallows and logs a platform failure', () async {
+      final records = <LogRecord>[];
+      final sub = Logger('BackupReadinessService').onRecord.listen(records.add);
+      addTearDown(sub.cancel);
+
+      when(() => permissions.requestMediaPermission()).thenThrow(Exception('plugin missing'));
+
+      await sut.fixMediaAccess(RequirementState.unsatisfied);
+
+      expect(
+        records.where((r) => r.level == Level.WARNING).map((r) => r.message),
+        contains('media-access request failed'),
+      );
+    });
+  });
+
   group('BackupReadiness', () {
     test('a missing entry defaults to satisfied so a partial map can never block', () {
       const readiness = BackupReadiness({BackupRequirement.mediaAccess: RequirementState.satisfied});
