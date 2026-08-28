@@ -2059,3 +2059,52 @@ git commit -m "docs: record on-device verification of the backup readiness gate"
 - **Placeholder scan.** The only `<fill in>` markers are inside two report templates the executing steps are explicitly required to complete (Task 1 Step 16, Task 6 Step 8), each with a "leaving a placeholder is a task failure" instruction. No TBD/TODO, no "similar to Task N", no described-but-not-shown code.
 - **Type consistency.** `BackgroundDataStatus{unrestricted,restricted,unknown}` is declared in Task 1 and consumed under those exact names in Task 2's `_checkBackgroundData()` and its tests. `BackupRequirement`/`RequirementState`/`BackupReadiness.stateOf`/`isReady` are declared in Task 2 and used unchanged in Tasks 3, 4 and 5. `mediaStateOf(PermissionStatus, PermissionStatus)` is introduced in Task 2 Step 4 and reused (not redeclared) by Task 3's `fixMediaAccess`. `fixMediaAccess(RequirementState current)` takes the same single positional argument in Task 3's implementation, Task 3's tests, and Task 4's `_fix()` dispatch. `getMediaPermissionStatus()`/`requestMediaPermission()` return the same `({PermissionStatus photos, PermissionStatus videos})` record in the interface, the implementation, and every stub in Tasks 2–3.
 - **Known cross-task ordering hazard.** Task 4 creates a `@RoutePage()` page that nothing imports yet; `BackupReadinessRoute` only exists after Task 5 Step 6 regenerates `router.gr.dart`. Task 4's widget test pumps the page directly and needs no route, and Task 5's guard test needs `BackupReadinessRoute` — which is why its RED step (Task 5 Step 2) is expected to fail on that undefined name as well as on the missing guard file.
+
+---
+
+## Device verification (2026-08-28, Pixel 8 / Android 17 (SDK 37), uid 10683)
+
+| Requirement | Gate blocked when revoked | Fix button landed on | Flipped green on resume without a tap |
+|---|---|---|---|
+| Battery-optimization exemption | Yes — battery row red, other two green | `com.android.settings/.fuelgauge.RequestIgnoreBatteryOptimizations` (the one-tap dialog, primary branch) | Yes — and the app entered `TabShellRoute` on its own |
+| Unrestricted background data | Yes — at `policy=1 REJECT_METERED_BACKGROUND` with global Data Saver **off**, i.e. the exact state that broke backup | `com.android.settings/.datausage.AppDataUsageActivity` (primary branch, not the app-details fallback) | Yes — and the app entered `TabShellRoute` on its own |
+| Full media access | Yes — with only `READ_MEDIA_VISUAL_USER_SELECTED` granted, the case `GalleryPermissionNotifier.hasPermission` would have called satisfied | `permissioncontroller/…GrantPermissionsActivity`, launched twice (photos then videos, matching the repository's sequential requests) | Yes — and the app entered `TabShellRoute` on its own |
+
+Gate is not dismissible: a single back press from the gate exits the app to the
+launcher rather than popping the gate to reveal the timeline.
+
+In the fully-satisfied state the gate never appears — the app goes straight to
+the timeline (verified before and after the whole sequence).
+
+`BackupReadinessService` warnings logged during verification: **none** — zero
+rows in the persisted log DB across the session, and zero in logcat over a full
+cold start with the buffer cleared beforehand (logcat was checked as well as the
+DB because logging that happens before the SQLite backend attaches is
+console-only; see the spec's probe-result note).
+
+Device restored to `policy=4 ALLOW_METERED_BACKGROUND` + deviceidle allowlist:
+**yes** — plus Data Saver `disabled` and all three media permissions granted.
+Standby bucket 5 (`ACTIVE`), which is out of scope for this feature either way.
+
+### Deviations from the plan as written
+
+- All `adb` commands needed `-s 44120DLJH001B1`: an emulator was also attached,
+  so the bare `adb` forms in this plan would have failed with "more than one
+  device".
+- The probe's read-out channel was **logcat**, not the `logger_messages` table
+  the plan expected. Anything logged from `SplashScreenPageState.initState` runs
+  before the SQLite logger backend is attached, so it never reaches the DB.
+- Two defects in this plan's own test code had to be fixed to get the specified
+  tests to pass: Task 4's `when(() => service.fixMediaAccess(any()))` needs
+  `registerFallbackValue(RequirementState.unsatisfied)` in a `setUpAll` (mocktail
+  cannot use `any()` on a non-nullable enum without one), and Task 4's media-row
+  tap needs `await tester.ensureVisible(...)` first because the third card sits
+  below the fold of the default 800x600 test viewport.
+- Task ordering: Tasks 2–5 were implemented and committed before Task 1's
+  probe (Steps 12–16), because the device was physically disconnected at that
+  point. Task 1's code was already complete and its commit still records the
+  measured probe result; state B measured `restricted`, so no fallback branch
+  was taken and nothing in Tasks 2–5 depended on the outcome.
+- `dart run build_runner build` also rewrote 30 tracked `*.drift.dart` files with
+  zero content changes (line endings only); these were reverted rather than
+  committed.
