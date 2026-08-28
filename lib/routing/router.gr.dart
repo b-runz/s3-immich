@@ -204,6 +204,22 @@ class AssetViewerRouteArgs {
 }
 
 /// generated route for
+/// [BackupReadinessPage]
+class BackupReadinessRoute extends PageRouteInfo<void> {
+  const BackupReadinessRoute({List<PageRouteInfo>? children})
+    : super(BackupReadinessRoute.name, initialChildren: children);
+
+  static const String name = 'BackupReadinessRoute';
+
+  static PageInfo page = PageInfo(
+    name,
+    builder: (data) {
+      return const BackupReadinessPage();
+    },
+  );
+}
+
+/// generated route for
 /// [ChangePasswordPage]
 class ChangePasswordRoute extends PageRouteInfo<void> {
   const ChangePasswordRoute({List<PageRouteInfo>? children})

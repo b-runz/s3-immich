@@ -35,6 +35,7 @@ import 'package:immich_mobile/pages/login/login.page.dart';
 import 'package:immich_mobile/pages/search/map/map_location_picker.page.dart';
 import 'package:immich_mobile/pages/settings/sync_status.page.dart';
 import 'package:immich_mobile/pages/share_intent/share_intent.page.dart';
+import 'package:immich_mobile/presentation/pages/backup_readiness.page.dart';
 import 'package:immich_mobile/presentation/pages/cleanup_preview.page.dart';
 import 'package:immich_mobile/presentation/pages/dev/main_timeline.page.dart';
 import 'package:immich_mobile/presentation/pages/dev/media_stat.page.dart';
@@ -72,6 +73,7 @@ import 'package:immich_mobile/presentation/widgets/asset_viewer/asset_viewer.pag
 import 'package:immich_mobile/providers/api.provider.dart';
 import 'package:immich_mobile/providers/gallery_permission.provider.dart';
 import 'package:immich_mobile/presentation/pages/s3_setup/s3_setup.page.dart';
+import 'package:immich_mobile/routing/backup_readiness_guard.dart';
 import 'package:immich_mobile/routing/s3_config_guard.dart';
 import 'package:immich_mobile/routing/auth_guard.dart';
 import 'package:immich_mobile/routing/duplicate_guard.dart';
@@ -101,6 +103,7 @@ class AppRouter extends RootStackRouter {
   late final DuplicateGuard _duplicateGuard;
   late final LockedGuard _lockedGuard;
   late final S3ConfigGuard _s3ConfigGuard;
+  late final BackupReadinessGuard _backupReadinessGuard;
 
   AppRouter(
     ApiService apiService,
@@ -114,6 +117,7 @@ class AppRouter extends RootStackRouter {
     _duplicateGuard = const DuplicateGuard();
     _lockedGuard = LockedGuard(apiService, secureStorageService, localAuthService);
     _s3ConfigGuard = S3ConfigGuard(ref);
+    _backupReadinessGuard = BackupReadinessGuard(ref);
   }
 
   @override
@@ -125,14 +129,17 @@ class AppRouter extends RootStackRouter {
     AutoRoute(page: LoginRoute.page),
     AutoRoute(page: ChangePasswordRoute.page),
     AutoRoute(page: S3SetupRoute.page),
+    // No guards: the gate page is where a blocked navigation lands, so guarding
+    // it would deadlock.
+    AutoRoute(page: BackupReadinessRoute.page),
     AutoRoute(
       page: TabShellRoute.page,
-      guards: [_s3ConfigGuard, _duplicateGuard],
+      guards: [_s3ConfigGuard, _backupReadinessGuard, _duplicateGuard],
       children: [
-        AutoRoute(page: MainTimelineRoute.page, guards: [_s3ConfigGuard, _duplicateGuard]),
-        AutoRoute(page: DriftSearchRoute.page, guards: [_s3ConfigGuard, _duplicateGuard], maintainState: false),
-        AutoRoute(page: DriftLibraryRoute.page, guards: [_s3ConfigGuard, _duplicateGuard]),
-        AutoRoute(page: DriftAlbumsRoute.page, guards: [_s3ConfigGuard, _duplicateGuard]),
+        AutoRoute(page: MainTimelineRoute.page, guards: [_s3ConfigGuard, _backupReadinessGuard, _duplicateGuard]),
+        AutoRoute(page: DriftSearchRoute.page, guards: [_s3ConfigGuard, _backupReadinessGuard, _duplicateGuard], maintainState: false),
+        AutoRoute(page: DriftLibraryRoute.page, guards: [_s3ConfigGuard, _backupReadinessGuard, _duplicateGuard]),
+        AutoRoute(page: DriftAlbumsRoute.page, guards: [_s3ConfigGuard, _backupReadinessGuard, _duplicateGuard]),
       ],
     ),
     AutoRoute(page: ProfilePictureCropRoute.page),
@@ -140,23 +147,23 @@ class AppRouter extends RootStackRouter {
     AutoRoute(page: SettingsSubRoute.page, guards: [_duplicateGuard]),
     AutoRoute(page: AppLogRoute.page, guards: [_duplicateGuard]),
     AutoRoute(page: AppLogDetailRoute.page, guards: [_duplicateGuard]),
-    AutoRoute(page: FolderRoute.page, guards: [_s3ConfigGuard]),
-    AutoRoute(page: SharedLinkRoute.page, guards: [_s3ConfigGuard, _duplicateGuard]),
-    AutoRoute(page: SharedLinkEditRoute.page, guards: [_s3ConfigGuard, _duplicateGuard]),
-    CustomRoute(page: MapLocationPickerRoute.page, guards: [_s3ConfigGuard, _duplicateGuard]),
+    AutoRoute(page: FolderRoute.page, guards: [_s3ConfigGuard, _backupReadinessGuard]),
+    AutoRoute(page: SharedLinkRoute.page, guards: [_s3ConfigGuard, _backupReadinessGuard, _duplicateGuard]),
+    AutoRoute(page: SharedLinkEditRoute.page, guards: [_s3ConfigGuard, _backupReadinessGuard, _duplicateGuard]),
+    CustomRoute(page: MapLocationPickerRoute.page, guards: [_s3ConfigGuard, _backupReadinessGuard, _duplicateGuard]),
     AutoRoute(page: HeaderSettingsRoute.page, guards: [_duplicateGuard]),
-    AutoRoute(page: ShareIntentRoute.page, guards: [_s3ConfigGuard, _duplicateGuard]),
-    AutoRoute(page: PinAuthRoute.page, guards: [_s3ConfigGuard, _duplicateGuard]),
-    AutoRoute(page: LocalMediaSummaryRoute.page, guards: [_s3ConfigGuard, _duplicateGuard]),
-    AutoRoute(page: RemoteMediaSummaryRoute.page, guards: [_s3ConfigGuard, _duplicateGuard]),
-    AutoRoute(page: DriftBackupRoute.page, guards: [_s3ConfigGuard, _duplicateGuard]),
-    AutoRoute(page: DriftBackupAlbumSelectionRoute.page, guards: [_s3ConfigGuard, _duplicateGuard]),
-    AutoRoute(page: LocalTimelineRoute.page, guards: [_s3ConfigGuard, _duplicateGuard]),
-    AutoRoute(page: MainTimelineRoute.page, guards: [_s3ConfigGuard, _duplicateGuard]),
-    AutoRoute(page: RemoteAlbumRoute.page, guards: [_s3ConfigGuard]),
+    AutoRoute(page: ShareIntentRoute.page, guards: [_s3ConfigGuard, _backupReadinessGuard, _duplicateGuard]),
+    AutoRoute(page: PinAuthRoute.page, guards: [_s3ConfigGuard, _backupReadinessGuard, _duplicateGuard]),
+    AutoRoute(page: LocalMediaSummaryRoute.page, guards: [_s3ConfigGuard, _backupReadinessGuard, _duplicateGuard]),
+    AutoRoute(page: RemoteMediaSummaryRoute.page, guards: [_s3ConfigGuard, _backupReadinessGuard, _duplicateGuard]),
+    AutoRoute(page: DriftBackupRoute.page, guards: [_s3ConfigGuard, _backupReadinessGuard, _duplicateGuard]),
+    AutoRoute(page: DriftBackupAlbumSelectionRoute.page, guards: [_s3ConfigGuard, _backupReadinessGuard, _duplicateGuard]),
+    AutoRoute(page: LocalTimelineRoute.page, guards: [_s3ConfigGuard, _backupReadinessGuard, _duplicateGuard]),
+    AutoRoute(page: MainTimelineRoute.page, guards: [_s3ConfigGuard, _backupReadinessGuard, _duplicateGuard]),
+    AutoRoute(page: RemoteAlbumRoute.page, guards: [_s3ConfigGuard, _backupReadinessGuard]),
     AutoRoute(
       page: AssetViewerRoute.page,
-      guards: [_s3ConfigGuard, _duplicateGuard],
+      guards: [_s3ConfigGuard, _backupReadinessGuard, _duplicateGuard],
       type: RouteType.custom(
         customRouteBuilder: <T>(context, child, page) => PageRouteBuilder<T>(
           fullscreenDialog: page.fullscreenDialog,
@@ -167,37 +174,37 @@ class AppRouter extends RootStackRouter {
         ),
       ),
     ),
-    AutoRoute(page: DriftMemoryRoute.page, guards: [_s3ConfigGuard, _duplicateGuard]),
-    AutoRoute(page: DriftFavoriteRoute.page, guards: [_s3ConfigGuard, _duplicateGuard]),
-    AutoRoute(page: DriftTrashRoute.page, guards: [_s3ConfigGuard, _duplicateGuard]),
-    AutoRoute(page: DriftArchiveRoute.page, guards: [_s3ConfigGuard, _duplicateGuard]),
-    AutoRoute(page: DriftLockedFolderRoute.page, guards: [_s3ConfigGuard, _lockedGuard, _duplicateGuard]),
-    AutoRoute(page: DriftVideoRoute.page, guards: [_s3ConfigGuard, _duplicateGuard]),
-    AutoRoute(page: DriftLibraryRoute.page, guards: [_s3ConfigGuard, _duplicateGuard]),
-    AutoRoute(page: DriftAssetSelectionTimelineRoute.page, guards: [_s3ConfigGuard, _duplicateGuard]),
-    AutoRoute(page: DriftPartnerDetailRoute.page, guards: [_s3ConfigGuard, _duplicateGuard]),
-    AutoRoute(page: DriftRecentlyTakenRoute.page, guards: [_s3ConfigGuard, _duplicateGuard]),
-    AutoRoute(page: DriftRecentlyAddedRoute.page, guards: [_s3ConfigGuard, _duplicateGuard]),
-    AutoRoute(page: DriftLocalAlbumsRoute.page, guards: [_s3ConfigGuard, _duplicateGuard]),
-    AutoRoute(page: DriftCreateAlbumRoute.page, guards: [_s3ConfigGuard, _duplicateGuard]),
-    AutoRoute(page: DriftPlaceRoute.page, guards: [_s3ConfigGuard, _duplicateGuard]),
-    AutoRoute(page: DriftPlaceDetailRoute.page, guards: [_s3ConfigGuard, _duplicateGuard]),
-    AutoRoute(page: DriftUserSelectionRoute.page, guards: [_s3ConfigGuard, _duplicateGuard]),
-    AutoRoute(page: DriftPartnerRoute.page, guards: [_s3ConfigGuard, _duplicateGuard]),
-    AutoRoute(page: DriftUploadDetailRoute.page, guards: [_s3ConfigGuard, _duplicateGuard]),
+    AutoRoute(page: DriftMemoryRoute.page, guards: [_s3ConfigGuard, _backupReadinessGuard, _duplicateGuard]),
+    AutoRoute(page: DriftFavoriteRoute.page, guards: [_s3ConfigGuard, _backupReadinessGuard, _duplicateGuard]),
+    AutoRoute(page: DriftTrashRoute.page, guards: [_s3ConfigGuard, _backupReadinessGuard, _duplicateGuard]),
+    AutoRoute(page: DriftArchiveRoute.page, guards: [_s3ConfigGuard, _backupReadinessGuard, _duplicateGuard]),
+    AutoRoute(page: DriftLockedFolderRoute.page, guards: [_s3ConfigGuard, _backupReadinessGuard, _lockedGuard, _duplicateGuard]),
+    AutoRoute(page: DriftVideoRoute.page, guards: [_s3ConfigGuard, _backupReadinessGuard, _duplicateGuard]),
+    AutoRoute(page: DriftLibraryRoute.page, guards: [_s3ConfigGuard, _backupReadinessGuard, _duplicateGuard]),
+    AutoRoute(page: DriftAssetSelectionTimelineRoute.page, guards: [_s3ConfigGuard, _backupReadinessGuard, _duplicateGuard]),
+    AutoRoute(page: DriftPartnerDetailRoute.page, guards: [_s3ConfigGuard, _backupReadinessGuard, _duplicateGuard]),
+    AutoRoute(page: DriftRecentlyTakenRoute.page, guards: [_s3ConfigGuard, _backupReadinessGuard, _duplicateGuard]),
+    AutoRoute(page: DriftRecentlyAddedRoute.page, guards: [_s3ConfigGuard, _backupReadinessGuard, _duplicateGuard]),
+    AutoRoute(page: DriftLocalAlbumsRoute.page, guards: [_s3ConfigGuard, _backupReadinessGuard, _duplicateGuard]),
+    AutoRoute(page: DriftCreateAlbumRoute.page, guards: [_s3ConfigGuard, _backupReadinessGuard, _duplicateGuard]),
+    AutoRoute(page: DriftPlaceRoute.page, guards: [_s3ConfigGuard, _backupReadinessGuard, _duplicateGuard]),
+    AutoRoute(page: DriftPlaceDetailRoute.page, guards: [_s3ConfigGuard, _backupReadinessGuard, _duplicateGuard]),
+    AutoRoute(page: DriftUserSelectionRoute.page, guards: [_s3ConfigGuard, _backupReadinessGuard, _duplicateGuard]),
+    AutoRoute(page: DriftPartnerRoute.page, guards: [_s3ConfigGuard, _backupReadinessGuard, _duplicateGuard]),
+    AutoRoute(page: DriftUploadDetailRoute.page, guards: [_s3ConfigGuard, _backupReadinessGuard, _duplicateGuard]),
     AutoRoute(page: SyncStatusRoute.page, guards: [_duplicateGuard]),
-    AutoRoute(page: DriftPeopleCollectionRoute.page, guards: [_s3ConfigGuard, _duplicateGuard]),
-    AutoRoute(page: DriftPersonRoute.page, guards: [_s3ConfigGuard]),
-    AutoRoute(page: DriftBackupOptionsRoute.page, guards: [_s3ConfigGuard, _duplicateGuard]),
-    AutoRoute(page: DriftAlbumOptionsRoute.page, guards: [_s3ConfigGuard, _duplicateGuard]),
-    AutoRoute(page: DriftMapRoute.page, guards: [_s3ConfigGuard, _duplicateGuard]),
+    AutoRoute(page: DriftPeopleCollectionRoute.page, guards: [_s3ConfigGuard, _backupReadinessGuard, _duplicateGuard]),
+    AutoRoute(page: DriftPersonRoute.page, guards: [_s3ConfigGuard, _backupReadinessGuard]),
+    AutoRoute(page: DriftBackupOptionsRoute.page, guards: [_s3ConfigGuard, _backupReadinessGuard, _duplicateGuard]),
+    AutoRoute(page: DriftAlbumOptionsRoute.page, guards: [_s3ConfigGuard, _backupReadinessGuard, _duplicateGuard]),
+    AutoRoute(page: DriftMapRoute.page, guards: [_s3ConfigGuard, _backupReadinessGuard, _duplicateGuard]),
     AutoRoute(page: DriftEditImageRoute.page),
-    AutoRoute(page: DriftActivitiesRoute.page, guards: [_s3ConfigGuard, _duplicateGuard]),
-    AutoRoute(page: DriftBackupAssetDetailRoute.page, guards: [_s3ConfigGuard, _duplicateGuard]),
-    AutoRoute(page: AssetTroubleshootRoute.page, guards: [_s3ConfigGuard, _duplicateGuard]),
-    AutoRoute(page: DownloadInfoRoute.page, guards: [_s3ConfigGuard, _duplicateGuard]),
-    AutoRoute(page: CleanupPreviewRoute.page, guards: [_s3ConfigGuard, _duplicateGuard]),
-    AutoRoute(page: DriftSlideshowRoute.page, guards: [_s3ConfigGuard, _duplicateGuard]),
+    AutoRoute(page: DriftActivitiesRoute.page, guards: [_s3ConfigGuard, _backupReadinessGuard, _duplicateGuard]),
+    AutoRoute(page: DriftBackupAssetDetailRoute.page, guards: [_s3ConfigGuard, _backupReadinessGuard, _duplicateGuard]),
+    AutoRoute(page: AssetTroubleshootRoute.page, guards: [_s3ConfigGuard, _backupReadinessGuard, _duplicateGuard]),
+    AutoRoute(page: DownloadInfoRoute.page, guards: [_s3ConfigGuard, _backupReadinessGuard, _duplicateGuard]),
+    AutoRoute(page: CleanupPreviewRoute.page, guards: [_s3ConfigGuard, _backupReadinessGuard, _duplicateGuard]),
+    AutoRoute(page: DriftSlideshowRoute.page, guards: [_s3ConfigGuard, _backupReadinessGuard, _duplicateGuard]),
     // required to handle all deeplinks in deep_link.service.dart
     // auto_route_library#1722
     RedirectRoute(path: '*', redirectTo: '/'),
