@@ -187,9 +187,17 @@ class BackgroundWorkerBgService extends BackgroundWorkerFlutterApi {
     try {
       unawaited(_sweepUnscannedMlAssets());
 
+      // Deliberately does NOT gate the backup: there is no Immich server in
+      // this fork, so a failed remote sync only means the S3 db.gz snapshot
+      // couldn't be merged — usually the flaky DNS a freshly-woken background
+      // isolate sees in its first seconds. Photos must still upload, and
+      // push()'s own pull-before-push re-merges the remote rows before writing
+      // the snapshot back. Upstream returns early here because a stale server
+      // view would corrupt its backup decisions; that reasoning doesn't apply
+      // to an S3 bucket, and returning early would silently drop a whole cycle
+      // of photo backups over a transient lookup failure.
       if (!await _syncAssets(hashTimeout: hashTimeout)) {
-        _logger.warning("Remote sync did not complete successfully, skipping backup");
-        return;
+        _logger.warning("Remote sync did not complete successfully, backing up anyway");
       }
 
       final backupFuture = _handleBackup();
