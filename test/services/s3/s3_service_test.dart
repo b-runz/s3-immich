@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -368,6 +369,75 @@ void main() {
         final metas = await service.listPrefix('photos/');
         expect(metas.length, 1);
         expect(metas[0].key, 'photos/img.jpg');
+      });
+    });
+    group('upload timeouts', () {
+      test('does not abort an upload that takes longer than the connect timeout', () async {
+        // The whole point: a 12.5 MB db.gz cannot finish inside the 10s budget
+        // that bounds *connection* setup, and aborting it there is what kept
+        // .meta/s3immich.db.gz from ever being replaced.
+        final slowUploads = S3Service.withClient(
+          mockMinio,
+          _testConfig,
+          connectTimeout: const Duration(milliseconds: 20),
+          uploadTimeout: const Duration(seconds: 5),
+        );
+        var callCount = 0;
+        when(
+          () => mockMinio.putObject(any(), any(), any(), size: any(named: 'size'), metadata: any(named: 'metadata')),
+        ).thenAnswer((_) async {
+          callCount++;
+          await Future.delayed(const Duration(milliseconds: 200));
+          return 'etag-value';
+        });
+
+        await slowUploads.putObject('photos/img.jpg', [1, 2, 3]);
+
+        expect(callCount, 1);
+      });
+
+      test('still gives up on an upload that stalls past the upload timeout', () async {
+        final impatient = S3Service.withClient(
+          mockMinio,
+          _testConfig,
+          connectTimeout: const Duration(seconds: 5),
+          uploadTimeout: const Duration(milliseconds: 20),
+        );
+        var callCount = 0;
+        when(
+          () => mockMinio.putObject(any(), any(), any(), size: any(named: 'size'), metadata: any(named: 'metadata')),
+        ).thenAnswer((_) async {
+          callCount++;
+          await Future.delayed(const Duration(seconds: 5));
+          return 'etag-value';
+        });
+
+        await expectLater(
+          () => impatient.putObject('photos/img.jpg', [1, 2, 3]),
+          throwsA(isA<TimeoutException>()),
+        );
+        expect(callCount, 3);
+      });
+
+      test('keeps bounding reads with the shorter connect timeout', () async {
+        final reader = S3Service.withClient(
+          mockMinio,
+          _testConfig,
+          connectTimeout: const Duration(milliseconds: 20),
+          uploadTimeout: const Duration(seconds: 5),
+        );
+        var callCount = 0;
+        when(() => mockMinio.getObject(any(), any())).thenAnswer((_) async {
+          callCount++;
+          await Future.delayed(const Duration(seconds: 5));
+          throw StateError('unreachable');
+        });
+
+        await expectLater(
+          () => reader.getObject('photos/img.jpg'),
+          throwsA(isA<TimeoutException>()),
+        );
+        expect(callCount, 3);
       });
     });
   });

@@ -8,14 +8,29 @@ import 'package:immich_mobile/services/s3/s3_config.dart';
 import 'package:immich_mobile/services/s3/s3_object_meta.dart';
 
 class S3Service {
-  S3Service() : _client = null, _config = null;
+  S3Service()
+      : _client = null,
+        _config = null,
+        _connectTimeout = defaultConnectTimeout,
+        _uploadTimeout = defaultUploadTimeout;
 
-  S3Service.withClient(Minio client, S3Config config)
-      : _client = client,
-        _config = config;
+  /// [connectTimeout]/[uploadTimeout] exist so tests can drive the retry paths
+  /// without real waiting; production code uses the defaults.
+  S3Service.withClient(
+    Minio client,
+    S3Config config, {
+    Duration connectTimeout = defaultConnectTimeout,
+    Duration uploadTimeout = defaultUploadTimeout,
+  })  : _client = client,
+        _config = config,
+        _connectTimeout = connectTimeout,
+        _uploadTimeout = uploadTimeout;
 
   Minio? _client;
   S3Config? _config;
+
+  final Duration _connectTimeout;
+  final Duration _uploadTimeout;
 
   static final _log = Logger('S3Service');
 
@@ -24,7 +39,18 @@ class S3Service {
   // NOT bound time spent streaming a response body afterward — large
   // downloads on a slow connection should still be allowed to finish once
   // they've actually started.
-  static const _connectTimeout = Duration(seconds: 10);
+  static const defaultConnectTimeout = Duration(seconds: 10);
+
+  // Bounds a whole *upload* instead. minio's putObject future completes only
+  // once the entire body has been written to the socket, so bounding it with
+  // [defaultConnectTimeout] would cap every upload at 10s of total transfer —
+  // which no 12.5 MB db.gz snapshot (nor a 40 MB video) can meet on mobile.
+  // That is exactly how .meta/s3immich.db.gz went stale: the push aborted,
+  // retried twice, then threw, while the orphaned request often still landed
+  // the object server-side. Generous enough for a large snapshot, and 3
+  // attempts still fit inside the background worker's ~19 min cycle budget.
+  static const defaultUploadTimeout = Duration(minutes: 5);
+
   static const _maxAttempts = 3;
   static const _retryBaseDelay = Duration(milliseconds: 500);
 
@@ -35,10 +61,14 @@ class S3Service {
   ///
   /// Application-level errors (auth failures, 404s, malformed responses)
   /// pass straight through unretried, since retrying can't change them.
-  Future<T> _withRetry<T>(Future<T> Function() connect) async {
+  ///
+  /// [timeout] defaults to the connection budget; upload call sites pass the
+  /// larger [defaultUploadTimeout], since their future spans the whole body.
+  Future<T> _withRetry<T>(Future<T> Function() connect, {Duration? timeout}) async {
+    final limit = timeout ?? _connectTimeout;
     for (var attempt = 1;; attempt++) {
       try {
-        return await connect().timeout(_connectTimeout);
+        return await connect().timeout(limit);
       } on SocketException catch (e) {
         if (attempt >= _maxAttempts) {
           rethrow;
@@ -48,7 +78,7 @@ class S3Service {
         if (attempt >= _maxAttempts) {
           rethrow;
         }
-        _log.warning('S3 connection attempt $attempt/$_maxAttempts timed out after $_connectTimeout, retrying');
+        _log.warning('S3 connection attempt $attempt/$_maxAttempts timed out after $limit, retrying');
       }
       await Future.delayed(_retryBaseDelay * attempt);
     }
@@ -134,13 +164,16 @@ class S3Service {
   }) async {
     final client = _requireClient();
     final bytes = data is Uint8List ? data : Uint8List.fromList(data);
-    await _withRetry(() => client.putObject(
-      _config!.bucket,
-      s3Key,
-      Stream.value(bytes),
-      size: bytes.length,
-      metadata: {'content-type': contentType},
-    ));
+    await _withRetry(
+      () => client.putObject(
+        _config!.bucket,
+        s3Key,
+        Stream.value(bytes),
+        size: bytes.length,
+        metadata: {'content-type': contentType},
+      ),
+      timeout: _uploadTimeout,
+    );
   }
 
   Future<List<int>> getObject(String s3Key) async {
@@ -228,10 +261,13 @@ class S3Service {
     final client = _requireClient();
     // Rebuild the read stream inside the retried closure — a Stream that
     // already failed partway through can't be replayed from the top.
-    await _withRetry(() {
-      final compressedStream = File(filePath).openRead().transform(gzip.encoder).map(Uint8List.fromList);
-      return client.putObject(_config!.bucket, s3Key, compressedStream);
-    });
+    await _withRetry(
+      () {
+        final compressedStream = File(filePath).openRead().transform(gzip.encoder).map(Uint8List.fromList);
+        return client.putObject(_config!.bucket, s3Key, compressedStream);
+      },
+      timeout: _uploadTimeout,
+    );
   }
 
   Future<void> deleteObject(String s3Key) async {
