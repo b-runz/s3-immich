@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:drift/drift.dart' as drift;
 import 'package:drift/native.dart';
 import 'package:flutter/foundation.dart';
+import 'package:path/path.dart' as p;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:logging/logging.dart';
 import 'package:mocktail/mocktail.dart';
@@ -563,6 +564,64 @@ void main() {
       final infoMessages = records.where((r) => r.level == Level.INFO).map((r) => r.message).toList();
       expect(infoMessages, contains('push() started'));
       expect(infoMessages.any((m) => m.startsWith('push() completed, dbLastSyncTime=')), isTrue);
+    });
+    group('register', () {
+      tearDown(() {
+        DbSyncService.instance = null;
+      });
+
+      test('publishes the constructed service as DbSyncService.instance for this isolate', () {
+        DbSyncService.instance = null;
+
+        final registered = DbSyncService.register(drift: db, s3Service: s3, documentsPath: '/docs');
+
+        expect(DbSyncService.instance, same(registered));
+      });
+
+      test('points the registered service at <documentsPath>/immich.sqlite', () async {
+        when(() => s3.getObject('.meta/db-status.json')).thenThrow(Exception('NoSuchKey'));
+        when(() => s3.downloadAndDecompress(any(), any())).thenThrow(Exception('NoSuchKey'));
+        when(() => s3.uploadFileGzipped(any(), any())).thenAnswer((_) async {});
+        when(
+          () => s3.putObject(any(), any(), contentType: any(named: 'contentType')),
+        ).thenAnswer((_) async {});
+
+        DbSyncService.register(drift: db, s3Service: s3, documentsPath: '/docs');
+        await DbSyncService.instance!.push();
+
+        verify(() => s3.uploadFileGzipped('.meta/s3immich.db.gz', p.join('/docs', 'immich.sqlite'))).called(1);
+      });
+    });
+
+    group('pushFromInstance', () {
+      tearDown(() {
+        DbSyncService.instance = null;
+      });
+
+      test('warns instead of silently doing nothing when this isolate never registered a service', () async {
+        DbSyncService.instance = null;
+        final records = <LogRecord>[];
+        final sub = Logger('DbSyncService').onRecord.listen(records.add);
+        addTearDown(sub.cancel);
+
+        await DbSyncService.pushFromInstance();
+
+        final warnings = records.where((r) => r.level == Level.WARNING).map((r) => r.message).toList();
+        expect(warnings, contains('push skipped — no DbSyncService registered in this isolate'));
+      });
+
+      test('pushes through the registered service when this isolate has one', () async {
+        when(() => s3.getObject('.meta/db-status.json')).thenThrow(Exception('NoSuchKey'));
+        when(() => s3.uploadFileGzipped(any(), any())).thenAnswer((_) async {});
+        when(
+          () => s3.putObject(any(), any(), contentType: any(named: 'contentType')),
+        ).thenAnswer((_) async {});
+        DbSyncService.instance = svc;
+
+        await DbSyncService.pushFromInstance();
+
+        verify(() => s3.uploadFileGzipped('.meta/s3immich.db.gz', '/tmp/test.db')).called(1);
+      });
     });
   });
 }

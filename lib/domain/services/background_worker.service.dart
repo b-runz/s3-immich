@@ -27,6 +27,7 @@ import 'package:immich_mobile/providers/infrastructure/ml_worker.provider.dart';
 import 'package:immich_mobile/providers/infrastructure/platform.provider.dart' show nativeSyncApiProvider;
 import 'package:immich_mobile/providers/user.provider.dart';
 import 'package:immich_mobile/services/auth.service.dart';
+import 'package:immich_mobile/services/db_sync.service.dart';
 import 'package:immich_mobile/services/foreground_upload.service.dart';
 import 'package:immich_mobile/services/s3/s3_service.dart';
 import 'package:immich_mobile/services/s3/s3_service_provider.dart';
@@ -35,6 +36,7 @@ import 'package:immich_mobile/utils/bootstrap.dart';
 import 'package:immich_mobile/utils/debug_print.dart';
 import 'package:immich_mobile/wm_executor.dart';
 import 'package:logging/logging.dart';
+import 'package:path_provider/path_provider.dart';
 
 class BackgroundWorkerFgService {
   final BackgroundWorkerFgHostApi _foregroundHostApi;
@@ -387,5 +389,14 @@ Future<void> backgroundSyncNativeEntrypoint() async {
   final (drift, logDB) = await Bootstrap.initDomain(shouldBufferLogs: false, listenStoreUpdates: false);
   final s3Service = S3Service();
   await s3Service.loadFromStorage();
+  // This isolate runs in its own FlutterEngine and never executes main(), so it
+  // has to register its own DbSyncService — otherwise every background backup
+  // uploads the photo and silently skips the db.gz push. See
+  // DbSyncService.register.
+  DbSyncService.register(
+    drift: drift,
+    s3Service: s3Service,
+    documentsPath: (await getApplicationDocumentsDirectory()).path,
+  );
   await BackgroundWorkerBgService(drift: drift, driftLogger: logDB, s3Service: s3Service).init();
 }

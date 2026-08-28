@@ -366,7 +366,7 @@ class ForegroundUploadService {
       }
 
       await _backupRepository.markAsBackedUp(uploadedAsset, s3Key, ownerId);
-      unawaited(DbSyncService.instance?.push());
+      unawaited(DbSyncService.pushFromInstance());
       if (uploadedAsset.latitude != null && uploadedAsset.longitude != null) {
         EventStream.shared.emit(const MapMarkerReloadEvent());
       }

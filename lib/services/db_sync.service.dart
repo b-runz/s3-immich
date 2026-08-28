@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:drift/drift.dart';
 import 'package:logging/logging.dart';
+import 'package:path/path.dart' as p;
 import 'package:immich_mobile/domain/models/store.model.dart';
 import 'package:immich_mobile/entities/store.entity.dart';
 import 'package:immich_mobile/infrastructure/ml/face_ml_schema.dart';
@@ -40,6 +41,44 @@ class DbSyncService {
   })  : _s3Service = s3Service,
         _dbPath = dbPath,
         _db = db;
+
+  /// Builds a [DbSyncService] for the calling isolate and publishes it as
+  /// [instance].
+  ///
+  /// Dart statics are per-isolate, so *every* isolate that backs up assets has
+  /// to call this: the UI isolate from `main()`, and the Android background
+  /// worker from `backgroundSyncNativeEntrypoint()` — which runs in its own
+  /// FlutterEngine and therefore never executes `main()`. Skipping it there is
+  /// what left `.meta/s3immich.db.gz` five days stale in Aug 2026: originals
+  /// and thumbnails uploaded fine (their S3Service comes from the worker's own
+  /// ProviderContainer), while `DbSyncService.instance?.push()` short-circuited
+  /// on a null instance every single background cycle.
+  static DbSyncService register({
+    required DatabaseConnectionUser drift,
+    required S3Service s3Service,
+    required String documentsPath,
+  }) {
+    final service = DbSyncService(
+      s3Service: s3Service,
+      dbPath: p.join(documentsPath, 'immich.sqlite'),
+      db: drift,
+    );
+    instance = service;
+    return service;
+  }
+
+  /// [push]es through [instance], warning when the calling isolate never
+  /// registered one instead of silently doing nothing. Call sites should prefer
+  /// this over `DbSyncService.instance?.push()`: the silent `?.` is precisely
+  /// what made the stale-snapshot bug above invisible in the logs.
+  static Future<void> pushFromInstance() async {
+    final service = instance;
+    if (service == null) {
+      Logger('DbSyncService').warning('push skipped — no DbSyncService registered in this isolate');
+      return;
+    }
+    await service.push();
+  }
 
   Future<void> push() async {
     _log.info('push() started');

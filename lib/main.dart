@@ -100,10 +100,12 @@ void main() async {
       s3: s3Service,
     );
 
-    final dbPath = p.join(documentsDir.path, 'immich.sqlite');
-    final dbSyncService = DbSyncService(s3Service: s3Service, dbPath: dbPath, db: drift);
-    DbSyncService.instance = dbSyncService;
-    print('[main] S3 configured=${s3Service.isConfigured}, dbPath=$dbPath');
+    final dbSyncService = DbSyncService.register(
+      drift: drift,
+      s3Service: s3Service,
+      documentsPath: documentsDir.path,
+    );
+    print('[main] S3 configured=${s3Service.isConfigured}, documentsPath=${documentsDir.path}');
     if (s3Service.isConfigured) {
       unawaited(dbSyncService.pull().catchError((e, st) {
         print('[main] pull() top-level error: $e\n$st');
