@@ -1,0 +1,196 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:immich_mobile/platform/permission_api.g.dart';
+import 'package:immich_mobile/repositories/permission.repository.dart';
+import 'package:immich_mobile/services/backup_readiness.service.dart';
+import 'package:logging/logging.dart';
+import 'package:mocktail/mocktail.dart';
+import 'package:permission_handler/permission_handler.dart';
+
+class MockPermissionApi extends Mock implements PermissionApi {}
+
+class MockPermissionRepository extends Mock implements IPermissionRepository {}
+
+void main() {
+  late MockPermissionApi api;
+  late MockPermissionRepository permissions;
+  late BackupReadinessService sut;
+
+  /// Every requirement satisfied. Individual tests re-stub the one they care
+  /// about, so a test only ever states the condition it is actually about.
+  void stubAllSatisfied() {
+    when(() => api.isIgnoringBatteryOptimizations()).thenAnswer((_) async => true);
+    when(() => api.getBackgroundDataStatus()).thenAnswer((_) async => BackgroundDataStatus.unrestricted);
+    when(() => permissions.getMediaPermissionStatus()).thenAnswer(
+      (_) async => (photos: PermissionStatus.granted, videos: PermissionStatus.granted),
+    );
+  }
+
+  setUp(() {
+    api = MockPermissionApi();
+    permissions = MockPermissionRepository();
+    sut = BackupReadinessService(api, permissions);
+    stubAllSatisfied();
+  });
+
+  group('BackupReadinessService.check', () {
+    test('reports ready when all three requirements are satisfied', () async {
+      final readiness = await sut.check();
+
+      expect(readiness.isReady, isTrue);
+      expect(readiness.stateOf(BackupRequirement.batteryOptimization), RequirementState.satisfied);
+      expect(readiness.stateOf(BackupRequirement.backgroundData), RequirementState.satisfied);
+      expect(readiness.stateOf(BackupRequirement.mediaAccess), RequirementState.satisfied);
+    });
+
+    test('blocks when the app is not exempt from battery optimization', () async {
+      when(() => api.isIgnoringBatteryOptimizations()).thenAnswer((_) async => false);
+
+      final readiness = await sut.check();
+
+      expect(readiness.isReady, isFalse);
+      expect(readiness.stateOf(BackupRequirement.batteryOptimization), RequirementState.unsatisfied);
+      expect(readiness.stateOf(BackupRequirement.backgroundData), RequirementState.satisfied);
+    });
+
+    test('blocks when background data is restricted', () async {
+      when(() => api.getBackgroundDataStatus()).thenAnswer((_) async => BackgroundDataStatus.restricted);
+
+      final readiness = await sut.check();
+
+      expect(readiness.isReady, isFalse);
+      expect(readiness.stateOf(BackupRequirement.backgroundData), RequirementState.unsatisfied);
+    });
+
+    test('treats an unknown background-data status as satisfied and logs a warning', () async {
+      final records = <LogRecord>[];
+      final sub = Logger('BackupReadinessService').onRecord.listen(records.add);
+      addTearDown(sub.cancel);
+
+      when(() => api.getBackgroundDataStatus()).thenAnswer((_) async => BackgroundDataStatus.unknown);
+
+      final readiness = await sut.check();
+
+      expect(readiness.stateOf(BackupRequirement.backgroundData), RequirementState.satisfied);
+      expect(
+        records.where((r) => r.level == Level.WARNING).map((r) => r.message),
+        contains('background-data status unknown — treating as satisfied'),
+      );
+    });
+
+    test('blocks on Android 14 partial "Select photos" access', () async {
+      // The load-bearing case: partial access silently breaks backup because the
+      // scanner only ever sees the hand-picked photos. PermissionStatus.limited
+      // must NOT count as satisfied, unlike GalleryPermissionNotifier.hasPermission.
+      when(() => permissions.getMediaPermissionStatus()).thenAnswer(
+        (_) async => (photos: PermissionStatus.limited, videos: PermissionStatus.limited),
+      );
+
+      final readiness = await sut.check();
+
+      expect(readiness.isReady, isFalse);
+      expect(readiness.stateOf(BackupRequirement.mediaAccess), RequirementState.unsatisfied);
+    });
+
+    test('blocks when only one of photos/videos is granted', () async {
+      when(() => permissions.getMediaPermissionStatus()).thenAnswer(
+        (_) async => (photos: PermissionStatus.granted, videos: PermissionStatus.denied),
+      );
+
+      final readiness = await sut.check();
+
+      expect(readiness.stateOf(BackupRequirement.mediaAccess), RequirementState.unsatisfied);
+    });
+
+    test('reports permanentlyDenied when either media permission is permanently denied', () async {
+      when(() => permissions.getMediaPermissionStatus()).thenAnswer(
+        (_) async => (photos: PermissionStatus.permanentlyDenied, videos: PermissionStatus.granted),
+      );
+
+      final readiness = await sut.check();
+
+      expect(readiness.isReady, isFalse);
+      expect(readiness.stateOf(BackupRequirement.mediaAccess), RequirementState.permanentlyDenied);
+    });
+
+    test('treats a thrown battery-optimization call as satisfied and logs a warning', () async {
+      // The fuse: a broken platform call must not brick the app behind a gate
+      // with no bypass. "I could not find out" is satisfied; "I found out and it
+      // was bad" is not.
+      final records = <LogRecord>[];
+      final sub = Logger('BackupReadinessService').onRecord.listen(records.add);
+      addTearDown(sub.cancel);
+
+      when(() => api.isIgnoringBatteryOptimizations()).thenThrow(Exception('channel-error'));
+
+      final readiness = await sut.check();
+
+      expect(readiness.isReady, isTrue);
+      expect(readiness.stateOf(BackupRequirement.batteryOptimization), RequirementState.satisfied);
+      expect(
+        records.where((r) => r.level == Level.WARNING).map((r) => r.message),
+        contains('battery-optimization check failed — treating as satisfied'),
+      );
+    });
+
+    test('treats a thrown background-data call as satisfied and logs a warning', () async {
+      final records = <LogRecord>[];
+      final sub = Logger('BackupReadinessService').onRecord.listen(records.add);
+      addTearDown(sub.cancel);
+
+      when(() => api.getBackgroundDataStatus()).thenThrow(Exception('channel-error'));
+
+      final readiness = await sut.check();
+
+      expect(readiness.stateOf(BackupRequirement.backgroundData), RequirementState.satisfied);
+      expect(
+        records.where((r) => r.level == Level.WARNING).map((r) => r.message),
+        contains('background-data check failed — treating as satisfied'),
+      );
+    });
+
+    test('treats a thrown media-status read as satisfied and logs a warning', () async {
+      final records = <LogRecord>[];
+      final sub = Logger('BackupReadinessService').onRecord.listen(records.add);
+      addTearDown(sub.cancel);
+
+      when(() => permissions.getMediaPermissionStatus()).thenThrow(Exception('plugin missing'));
+
+      final readiness = await sut.check();
+
+      expect(readiness.stateOf(BackupRequirement.mediaAccess), RequirementState.satisfied);
+      expect(
+        records.where((r) => r.level == Level.WARNING).map((r) => r.message),
+        contains('media-access check failed — treating as satisfied'),
+      );
+    });
+
+    test('one failing requirement does not stop the other two from being read', () async {
+      when(() => api.isIgnoringBatteryOptimizations()).thenThrow(Exception('channel-error'));
+      when(() => api.getBackgroundDataStatus()).thenAnswer((_) async => BackgroundDataStatus.restricted);
+
+      final readiness = await sut.check();
+
+      expect(readiness.stateOf(BackupRequirement.backgroundData), RequirementState.unsatisfied);
+      verify(() => permissions.getMediaPermissionStatus()).called(1);
+    });
+  });
+
+  group('BackupReadiness', () {
+    test('a missing entry defaults to satisfied so a partial map can never block', () {
+      const readiness = BackupReadiness({BackupRequirement.mediaAccess: RequirementState.satisfied});
+
+      expect(readiness.stateOf(BackupRequirement.batteryOptimization), RequirementState.satisfied);
+      expect(readiness.isReady, isTrue);
+    });
+
+    test('is not ready when any single requirement is unsatisfied', () {
+      const readiness = BackupReadiness({
+        BackupRequirement.batteryOptimization: RequirementState.satisfied,
+        BackupRequirement.backgroundData: RequirementState.satisfied,
+        BackupRequirement.mediaAccess: RequirementState.permanentlyDenied,
+      });
+
+      expect(readiness.isReady, isFalse);
+    });
+  });
+}
