@@ -11,6 +11,24 @@ import Foundation
   #error("Unsupported platform.")
 #endif
 
+/// Error class for passing custom error details to Dart side.
+final class PigeonError: Error {
+  let code: String
+  let message: String?
+  let details: Sendable?
+
+  init(code: String, message: String?, details: Sendable?) {
+    self.code = code
+    self.message = message
+    self.details = details
+  }
+
+  var localizedDescription: String {
+    return
+      "PigeonError(code: \(code), message: \(message ?? "<nil>"), details: \(details ?? "<nil>")"
+  }
+}
+
 private func wrapResult(_ result: Any?) -> [Any?] {
   return [result]
 }
@@ -46,16 +64,84 @@ private func nilOrValue<T>(_ value: Any?) -> T? {
   return value as! T?
 }
 
+
+/// Whether the OS currently lets this app use the network while it is in the
+/// background / on a metered connection.
+///
+/// `unknown` is reported when the platform cannot answer (a future OS change,
+/// an OEM oddity, a non-Android platform); the Dart side treats it as
+/// satisfied — see the error-handling fuse in
+/// docs/superpowers/specs/2026-08-28-backup-readiness-gate-design.md.
+enum BackgroundDataStatus: Int {
+  case unrestricted = 0
+  case restricted = 1
+  case unknown = 2
+}
+
+private class PermissionApiPigeonCodecReader: FlutterStandardReader {
+  override func readValue(ofType type: UInt8) -> Any? {
+    switch type {
+    case 129:
+      let enumResultAsInt: Int? = nilOrValue(self.readValue() as! Int?)
+      if let enumResultAsInt = enumResultAsInt {
+        return BackgroundDataStatus(rawValue: enumResultAsInt)
+      }
+      return nil
+    default:
+      return super.readValue(ofType: type)
+    }
+  }
+}
+
+private class PermissionApiPigeonCodecWriter: FlutterStandardWriter {
+  override func writeValue(_ value: Any) {
+    if let value = value as? BackgroundDataStatus {
+      super.writeByte(129)
+      super.writeValue(value.rawValue)
+    } else {
+      super.writeValue(value)
+    }
+  }
+}
+
+private class PermissionApiPigeonCodecReaderWriter: FlutterStandardReaderWriter {
+  override func reader(with data: Data) -> FlutterStandardReader {
+    return PermissionApiPigeonCodecReader(data: data)
+  }
+
+  override func writer(with data: NSMutableData) -> FlutterStandardWriter {
+    return PermissionApiPigeonCodecWriter(data: data)
+  }
+}
+
+class PermissionApiPigeonCodec: FlutterStandardMessageCodec, @unchecked Sendable {
+  static let shared = PermissionApiPigeonCodec(readerWriter: PermissionApiPigeonCodecReaderWriter())
+}
+
+
 /// Generated protocol from Pigeon that represents a handler of messages from Flutter.
 protocol PermissionApi {
   func hasManageMediaPermission() throws -> Bool
   func requestManageMediaPermission(completion: @escaping (Result<Bool, Error>) -> Void)
   func manageMediaPermission(completion: @escaping (Result<Bool, Error>) -> Void)
+  /// `PowerManager.isIgnoringBatteryOptimizations(packageName)`.
+  func isIgnoringBatteryOptimizations() throws -> Bool
+  /// Shows the one-tap `ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` system
+  /// dialog and returns the state *after* the dialog closes. The dialog always
+  /// reports `RESULT_CANCELED`, so the result code is ignored and
+  /// `isIgnoringBatteryOptimizations()` is re-read instead.
+  func requestIgnoreBatteryOptimizations(completion: @escaping (Result<Bool, Error>) -> Void)
+  /// `ConnectivityManager.getRestrictBackgroundStatus()`.
+  func getBackgroundDataStatus() throws -> BackgroundDataStatus
+  /// Opens `ACTION_IGNORE_BACKGROUND_DATA_RESTRICTIONS_SETTINGS` for this
+  /// package. Fire-and-forget: there is no activity result to wait on, and the
+  /// gate page's resume-driven re-check is what notices the change.
+  func openBackgroundDataSettings() throws
 }
 
 /// Generated setup class from Pigeon to handle messages through the `binaryMessenger`.
 class PermissionApiSetup {
-  static var codec: FlutterStandardMessageCodec { FlutterStandardMessageCodec.sharedInstance() }
+  static var codec: FlutterStandardMessageCodec { PermissionApiPigeonCodec.shared }
   /// Sets up an instance of `PermissionApi` to handle messages through the `binaryMessenger`.
   static func setUp(binaryMessenger: FlutterBinaryMessenger, api: PermissionApi?, messageChannelSuffix: String = "") {
     let channelSuffix = messageChannelSuffix.count > 0 ? ".\(messageChannelSuffix)" : ""
@@ -101,6 +187,69 @@ class PermissionApiSetup {
       }
     } else {
       manageMediaPermissionChannel.setMessageHandler(nil)
+    }
+    /// `PowerManager.isIgnoringBatteryOptimizations(packageName)`.
+    let isIgnoringBatteryOptimizationsChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.immich_mobile.PermissionApi.isIgnoringBatteryOptimizations\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
+    if let api = api {
+      isIgnoringBatteryOptimizationsChannel.setMessageHandler { _, reply in
+        do {
+          let result = try api.isIgnoringBatteryOptimizations()
+          reply(wrapResult(result))
+        } catch {
+          reply(wrapError(error))
+        }
+      }
+    } else {
+      isIgnoringBatteryOptimizationsChannel.setMessageHandler(nil)
+    }
+    /// Shows the one-tap `ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` system
+    /// dialog and returns the state *after* the dialog closes. The dialog always
+    /// reports `RESULT_CANCELED`, so the result code is ignored and
+    /// `isIgnoringBatteryOptimizations()` is re-read instead.
+    let requestIgnoreBatteryOptimizationsChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.immich_mobile.PermissionApi.requestIgnoreBatteryOptimizations\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
+    if let api = api {
+      requestIgnoreBatteryOptimizationsChannel.setMessageHandler { _, reply in
+        api.requestIgnoreBatteryOptimizations { result in
+          switch result {
+          case .success(let res):
+            reply(wrapResult(res))
+          case .failure(let error):
+            reply(wrapError(error))
+          }
+        }
+      }
+    } else {
+      requestIgnoreBatteryOptimizationsChannel.setMessageHandler(nil)
+    }
+    /// `ConnectivityManager.getRestrictBackgroundStatus()`.
+    let getBackgroundDataStatusChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.immich_mobile.PermissionApi.getBackgroundDataStatus\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
+    if let api = api {
+      getBackgroundDataStatusChannel.setMessageHandler { _, reply in
+        do {
+          let result = try api.getBackgroundDataStatus()
+          reply(wrapResult(result))
+        } catch {
+          reply(wrapError(error))
+        }
+      }
+    } else {
+      getBackgroundDataStatusChannel.setMessageHandler(nil)
+    }
+    /// Opens `ACTION_IGNORE_BACKGROUND_DATA_RESTRICTIONS_SETTINGS` for this
+    /// package. Fire-and-forget: there is no activity result to wait on, and the
+    /// gate page's resume-driven re-check is what notices the change.
+    let openBackgroundDataSettingsChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.immich_mobile.PermissionApi.openBackgroundDataSettings\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
+    if let api = api {
+      openBackgroundDataSettingsChannel.setMessageHandler { _, reply in
+        do {
+          try api.openBackgroundDataSettings()
+          reply(wrapResult(nil))
+        } catch {
+          reply(wrapError(error))
+        }
+      }
+    } else {
+      openBackgroundDataSettingsChannel.setMessageHandler(nil)
     }
   }
 }

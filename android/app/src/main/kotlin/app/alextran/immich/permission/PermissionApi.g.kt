@@ -47,12 +47,46 @@ class FlutterError (
   override val message: String? = null,
   val details: Any? = null
 ) : RuntimeException()
+
+/**
+ * Whether the OS currently lets this app use the network while it is in the
+ * background / on a metered connection.
+ *
+ * `unknown` is reported when the platform cannot answer (a future OS change,
+ * an OEM oddity, a non-Android platform); the Dart side treats it as
+ * satisfied — see the error-handling fuse in
+ * docs/superpowers/specs/2026-08-28-backup-readiness-gate-design.md.
+ */
+enum class BackgroundDataStatus(val raw: Int) {
+  UNRESTRICTED(0),
+  RESTRICTED(1),
+  UNKNOWN(2);
+
+  companion object {
+    fun ofRaw(raw: Int): BackgroundDataStatus? {
+      return values().firstOrNull { it.raw == raw }
+    }
+  }
+}
 private open class PermissionApiPigeonCodec : StandardMessageCodec() {
   override fun readValueOfType(type: Byte, buffer: ByteBuffer): Any? {
-    return     super.readValueOfType(type, buffer)
+    return when (type) {
+      129.toByte() -> {
+        return (readValue(buffer) as Long?)?.let {
+          BackgroundDataStatus.ofRaw(it.toInt())
+        }
+      }
+      else -> super.readValueOfType(type, buffer)
+    }
   }
   override fun writeValue(stream: ByteArrayOutputStream, value: Any?)   {
-    super.writeValue(stream, value)
+    when (value) {
+      is BackgroundDataStatus -> {
+        stream.write(129)
+        writeValue(stream, value.raw.toLong())
+      }
+      else -> super.writeValue(stream, value)
+    }
   }
 }
 
@@ -62,6 +96,23 @@ interface PermissionApi {
   fun hasManageMediaPermission(): Boolean
   fun requestManageMediaPermission(callback: (Result<Boolean>) -> Unit)
   fun manageMediaPermission(callback: (Result<Boolean>) -> Unit)
+  /** `PowerManager.isIgnoringBatteryOptimizations(packageName)`. */
+  fun isIgnoringBatteryOptimizations(): Boolean
+  /**
+   * Shows the one-tap `ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` system
+   * dialog and returns the state *after* the dialog closes. The dialog always
+   * reports `RESULT_CANCELED`, so the result code is ignored and
+   * `isIgnoringBatteryOptimizations()` is re-read instead.
+   */
+  fun requestIgnoreBatteryOptimizations(callback: (Result<Boolean>) -> Unit)
+  /** `ConnectivityManager.getRestrictBackgroundStatus()`. */
+  fun getBackgroundDataStatus(): BackgroundDataStatus
+  /**
+   * Opens `ACTION_IGNORE_BACKGROUND_DATA_RESTRICTIONS_SETTINGS` for this
+   * package. Fire-and-forget: there is no activity result to wait on, and the
+   * gate page's resume-driven re-check is what notices the change.
+   */
+  fun openBackgroundDataSettings()
 
   companion object {
     /** The codec used by PermissionApi. */
@@ -118,6 +169,70 @@ interface PermissionApi {
                 reply.reply(PermissionApiPigeonUtils.wrapResult(data))
               }
             }
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.immich_mobile.PermissionApi.isIgnoringBatteryOptimizations$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { _, reply ->
+            val wrapped: List<Any?> = try {
+              listOf(api.isIgnoringBatteryOptimizations())
+            } catch (exception: Throwable) {
+              PermissionApiPigeonUtils.wrapError(exception)
+            }
+            reply.reply(wrapped)
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.immich_mobile.PermissionApi.requestIgnoreBatteryOptimizations$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { _, reply ->
+            api.requestIgnoreBatteryOptimizations{ result: Result<Boolean> ->
+              val error = result.exceptionOrNull()
+              if (error != null) {
+                reply.reply(PermissionApiPigeonUtils.wrapError(error))
+              } else {
+                val data = result.getOrNull()
+                reply.reply(PermissionApiPigeonUtils.wrapResult(data))
+              }
+            }
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.immich_mobile.PermissionApi.getBackgroundDataStatus$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { _, reply ->
+            val wrapped: List<Any?> = try {
+              listOf(api.getBackgroundDataStatus())
+            } catch (exception: Throwable) {
+              PermissionApiPigeonUtils.wrapError(exception)
+            }
+            reply.reply(wrapped)
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.immich_mobile.PermissionApi.openBackgroundDataSettings$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { _, reply ->
+            val wrapped: List<Any?> = try {
+              api.openBackgroundDataSettings()
+              listOf(null)
+            } catch (exception: Throwable) {
+              PermissionApiPigeonUtils.wrapError(exception)
+            }
+            reply.reply(wrapped)
           }
         } else {
           channel.setMessageHandler(null)

@@ -19,6 +19,13 @@
   <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
   <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
   <uses-permission android:name="android.permission.USE_BIOMETRIC" />
+  <!-- Needed for the one-tap ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS dialog.
+       Google Play restricts this permission to a narrow set of app categories;
+       this fork is personal and sideloaded, so it is declared here. If this ever
+       needs to ship through Play, drop this line and the direct-dialog branch in
+       PermissionApiImpl.requestIgnoreBatteryOptimizations() — its
+       ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS fallback needs no permission. -->
+  <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
   <!-- Foreground service permission -->
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />

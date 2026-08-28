@@ -463,6 +463,31 @@ resulting decision back into this document under a "Probe result" heading, so
 the reason the shipped detector looks the way it does stays attached to the
 design.
 
+### Probe result (measured 2026-08-28, Pixel 8 / Android 17 (SDK 37), uid 10683)
+
+| # | State | Measured `getBackgroundDataStatus()` |
+|---|---|---|
+| A | Data Saver off, uid whitelisted | `unrestricted` |
+| B | Data Saver off, uid blacklisted | `restricted` |
+| C | Data Saver on, uid not whitelisted | `restricted` |
+| D | Data Saver on, uid whitelisted | `unrestricted` |
+
+`isIgnoringBatteryOptimizations()` tracked the deviceidle allowlist in both
+directions.
+
+**Decision:** `getRestrictBackgroundStatus()` does reflect the per-app
+`REJECT_METERED_BACKGROUND` policy — the detector ships as designed. State B is
+the decisive row: with global Data Saver *off* and only the per-app "Background
+data" toggle turned off (`policy=1 REJECT_METERED_BACKGROUND`), the API reported
+`RESTRICT_BACKGROUND_STATUS_ENABLED`. That is precisely the device state that
+broke backup in the first place, so the middle requirement is load-bearing
+rather than decorative, and none of the fallback branches above were needed.
+
+Read-out note: the probe's `Logger` output reached **logcat** but not the
+persisted log DB — the SQLite logger backend is attached later in bootstrap than
+the splash screen's first frame, so anything logged that early is console-only.
+Worth knowing for any future splash-time investigation.
+
 ## Files touched
 
 | File | Change |
