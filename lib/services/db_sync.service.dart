@@ -30,8 +30,9 @@ enum PullOutcome {
   alreadyInProgress,
 
   /// This service has no local Drift DB attached, so there was nothing to merge
-  /// into. Only reachable in tests — [DbSyncService.register] always supplies
-  /// one.
+  /// into and nothing was inspected. Does not authorise a push — the local DB's
+  /// completeness relative to the remote is unknown. Only reachable in tests —
+  /// [DbSyncService.register] always supplies a DB.
   noLocalDb,
 }
 
@@ -56,11 +57,11 @@ class PullResult {
   });
 
   /// True when this pull established that the local DB holds everything the
-  /// remote holds. False when the pull did not run to a conclusion.
+  /// remote holds. False when the pull did not run to a conclusion — including
+  /// [PullOutcome.noLocalDb], where nothing was downloaded or inspected, so
+  /// nothing was proven.
   bool get provesLocalIsCurrent =>
-      outcome == PullOutcome.merged ||
-      outcome == PullOutcome.upToDate ||
-      outcome == PullOutcome.noLocalDb;
+      outcome == PullOutcome.merged || outcome == PullOutcome.upToDate;
 }
 
 class DbSyncService {

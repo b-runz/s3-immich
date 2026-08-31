@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -545,6 +546,32 @@ void main() {
 
       expect(result.outcome, PullOutcome.merged);
       expect(result.provesLocalIsCurrent, isTrue);
+    });
+
+    test('pull reports alreadyInProgress when another pull is mid-flight', () async {
+      final localDb = Drift(drift.DatabaseConnection(NativeDatabase.memory()));
+      await FaceMlSchema.ensureColumns(localDb, vectorsDbPath: ':memory:');
+      final localSvc = DbSyncService(s3Service: s3, dbPath: '/tmp/test.db', db: localDb);
+      addTearDown(localDb.close);
+
+      final held = Completer<void>();
+      when(() => s3.getObject('.meta/db-status.json')).thenThrow(Exception('NoSuchKey'));
+      when(() => s3.downloadAndDecompress('.meta/s3immich.db.gz', any())).thenAnswer((invocation) async {
+        final destPath = invocation.positionalArguments[1] as String;
+        final seed = Drift(drift.DatabaseConnection(NativeDatabase(File(destPath))));
+        await FaceMlSchema.ensureColumns(seed, vectorsDbPath: ':memory:');
+        await seed.close();
+        await held.future; // keep the first pull inside pull() until we say so
+      });
+
+      final first = localSvc.pull();
+      await pumpEventQueue();
+      final second = await localSvc.pull();
+      expect(second.outcome, PullOutcome.alreadyInProgress);
+      expect(second.provesLocalIsCurrent, isFalse);
+
+      held.complete();
+      expect((await first).outcome, PullOutcome.merged);
     });
 
     test('push logs and stops before writing the status file when the gzip upload itself fails', () async {
