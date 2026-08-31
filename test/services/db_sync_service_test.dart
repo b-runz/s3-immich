@@ -102,29 +102,28 @@ void main() {
       verifyNever(() => s3.putObject(any(), any(), contentType: any(named: 'contentType')));
     });
 
-    test('push still uploads on the normal path', () async {
-      // Same re-fixture as above: `svc` has no db, so pull() would report
-      // noLocalDb and the new guard would refuse the upload regardless of
-      // whether this specific test is exercising the guard.
-      final localDb = Drift(drift.DatabaseConnection(NativeDatabase.memory()));
-      await FaceMlSchema.ensureColumns(localDb, vectorsDbPath: ':memory:');
-      final localSvc = DbSyncService(s3Service: s3, dbPath: '/tmp/test.db', db: localDb);
-      addTearDown(localDb.close);
+    test('push refuses to upload when pull-before-push reports noLocalDb', () async {
+      // The bare `svc` fixture (no db) is the free noLocalDb case: pull()
+      // completes without throwing, but provesLocalIsCurrent is still false,
+      // which is exactly the branch my ruling on noLocalDb created. Assert
+      // the distinct message, not just verifyNever — that's what tells this
+      // branch apart from the "pull() threw" branch covered above.
+      final records = <LogRecord>[];
+      final sub = Logger('DbSyncService').onRecord.listen(records.add);
+      addTearDown(sub.cancel);
 
+      await Store.delete(StoreKey.dbLastSyncTime);
       when(() => s3.getObject('.meta/db-status.json')).thenThrow(Exception('NoSuchKey'));
-      when(() => s3.downloadAndDecompress('.meta/s3immich.db.gz', any())).thenAnswer((invocation) async {
-        final destPath = invocation.positionalArguments[1] as String;
-        final seed = Drift(drift.DatabaseConnection(NativeDatabase(File(destPath))));
-        await FaceMlSchema.ensureColumns(seed, vectorsDbPath: ':memory:');
-        await seed.close();
-      });
-      when(() => s3.uploadFileGzipped(any(), any())).thenAnswer((_) async {});
-      when(() => s3.putObject(any(), any(), contentType: any(named: 'contentType')))
-          .thenAnswer((_) async {});
 
-      await localSvc.push();
+      await svc.push();
 
-      verify(() => s3.uploadFileGzipped('.meta/s3immich.db.gz', '/tmp/test.db')).called(1);
+      verifyNever(() => s3.uploadFileGzipped(any(), any()));
+
+      final severeMessages = records.where((r) => r.level == Level.SEVERE).map((r) => r.message).toList();
+      expect(
+        severeMessages,
+        contains('push() aborted — pull-before-push did not complete (noLocalDb), refusing to upload'),
+      );
     });
 
     test('pull does nothing when the remote status shows no changes since last local sync', () async {
@@ -660,10 +659,10 @@ void main() {
       // push()'s *own* dbLastSyncTime write (right after a successful upload)
       // must not run — but note the internal `await pull();` call above it
       // writes dbLastSyncTime unconditionally on its own success path (see
-      // db_sync.service.dart's pull(), which does so even with no `db` set),
-      // so this test cannot assert dbLastSyncTime stayed null. The reliable
-      // signal that push() stopped where it should is that it never reaches
-      // the status-file write, which only happens after a successful upload.
+      // db_sync.service.dart's pull()), so this test cannot assert
+      // dbLastSyncTime stayed null. The reliable signal that push() stopped
+      // where it should is that it never reaches the status-file write,
+      // which only happens after a successful upload.
       verifyNever(() => s3.putObject(any(), any(), contentType: any(named: 'contentType')));
 
       final severeMessages = records.where((r) => r.level == Level.SEVERE).map((r) => r.message).toList();
@@ -749,6 +748,14 @@ void main() {
         await FaceMlSchema.ensureColumns(localDb, vectorsDbPath: ':memory:');
         addTearDown(localDb.close);
 
+        // documentsPath must be a real writable directory: the seeding stub
+        // below opens a NativeDatabase file at "$documentsPath/immich.sqlite.remote_tmp",
+        // and NativeDatabase creates missing parent directories recursively —
+        // a literal '/docs' would create (or, on POSIX, fail to create) a
+        // directory at the filesystem root as a side effect.
+        final docsDir = await Directory.systemTemp.createTemp('db_sync_register_test');
+        addTearDown(() => docsDir.delete(recursive: true));
+
         when(() => s3.getObject('.meta/db-status.json')).thenThrow(Exception('NoSuchKey'));
         when(() => s3.downloadAndDecompress('.meta/s3immich.db.gz', any())).thenAnswer((invocation) async {
           final destPath = invocation.positionalArguments[1] as String;
@@ -761,10 +768,10 @@ void main() {
           () => s3.putObject(any(), any(), contentType: any(named: 'contentType')),
         ).thenAnswer((_) async {});
 
-        DbSyncService.register(drift: localDb, s3Service: s3, documentsPath: '/docs');
+        DbSyncService.register(drift: localDb, s3Service: s3, documentsPath: docsDir.path);
         await DbSyncService.instance!.push();
 
-        verify(() => s3.uploadFileGzipped('.meta/s3immich.db.gz', p.join('/docs', 'immich.sqlite'))).called(1);
+        verify(() => s3.uploadFileGzipped('.meta/s3immich.db.gz', p.join(docsDir.path, 'immich.sqlite'))).called(1);
       });
     });
 
