@@ -81,6 +81,45 @@ void main() {
       verify(() => s3.putObject('.meta/db-status.json', any(), contentType: 'application/json')).called(1);
     });
 
+    test('push writes the local asset count into the status file', () async {
+      final localDb = Drift(drift.DatabaseConnection(NativeDatabase.memory()));
+      await FaceMlSchema.ensureColumns(localDb, vectorsDbPath: ':memory:');
+      await localDb.customStatement(
+        "INSERT INTO user_entity (id, name, email) VALUES ('owner-1', 'Test', 't@example.com')",
+      );
+      for (final id in ['a1', 'a2', 'a3']) {
+        await localDb.customStatement('''
+          INSERT INTO remote_asset_entity (id, name, type, checksum, owner_id, visibility)
+          VALUES ('$id', '$id.jpg', 1, 'sum-$id', 'owner-1', 0)
+        ''');
+      }
+      final localSvc = DbSyncService(s3Service: s3, dbPath: '/tmp/test.db', db: localDb);
+      addTearDown(localDb.close);
+
+      // No status file, so pull() falls through to the download branch. Seed an
+      // empty-but-valid remote db there so the merge completes and push()
+      // proceeds to write the status file we are asserting on.
+      when(() => s3.getObject('.meta/db-status.json')).thenThrow(Exception('NoSuchKey'));
+      when(() => s3.downloadAndDecompress('.meta/s3immich.db.gz', any())).thenAnswer((invocation) async {
+        final destPath = invocation.positionalArguments[1] as String;
+        final seed = Drift(drift.DatabaseConnection(NativeDatabase(File(destPath))));
+        await FaceMlSchema.ensureColumns(seed, vectorsDbPath: ':memory:');
+        await seed.close();
+      });
+      when(() => s3.uploadFileGzipped(any(), any())).thenAnswer((_) async {});
+      when(() => s3.putObject(any(), any(), contentType: any(named: 'contentType')))
+          .thenAnswer((_) async {});
+
+      await localSvc.push();
+
+      final captured = verify(
+        () => s3.putObject('.meta/db-status.json', captureAny(), contentType: 'application/json'),
+      ).captured.single as Uint8List;
+      final decoded = jsonDecode(utf8.decode(captured)) as Map<String, dynamic>;
+      expect(decoded['assetCount'], 3);
+      expect(decoded['lastModified'], isA<int>());
+    });
+
     test('push refuses to upload when pull-before-push throws', () async {
       // downloadAndDecompress throwing makes pull() rethrow, which is the
       // network-blip case: before this guard, push() logged a warning and

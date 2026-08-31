@@ -123,6 +123,20 @@ class DbSyncService {
     await service.push();
   }
 
+  /// Row count of the local `remote_asset_entity`, or null when this service
+  /// has no Drift DB attached (test-only — [register] always supplies one).
+  Future<int?> _localAssetCount() async {
+    final db = _db;
+    if (db == null) return null;
+    try {
+      final rows = await db.customSelect('SELECT COUNT(*) AS c FROM remote_asset_entity').get();
+      return rows.isEmpty ? 0 : (rows.first.data['c'] as int? ?? 0);
+    } catch (e, st) {
+      _log.warning('could not count local remote_asset_entity rows', e, st);
+      return null;
+    }
+  }
+
   Future<void> push() async {
     _log.info('push() started');
     // Pull first so the local DB is a superset of the remote, then refuse to
@@ -153,7 +167,13 @@ class DbSyncService {
     // timestamps without relying on the minio Last-Modified DateFormat parser.
     try {
       final ms = now.millisecondsSinceEpoch;
-      final statusJson = utf8.encode('{"lastModified":$ms}');
+      final localCount = await _localAssetCount();
+      // assetCount lets another device's push() compare without downloading the
+      // DB. Omitted rather than guessed when the count is unavailable; readers
+      // treat a missing field as unknown.
+      final statusJson = utf8.encode(localCount == null
+          ? '{"lastModified":$ms}'
+          : '{"lastModified":$ms,"assetCount":$localCount}');
       await _s3Service.putObject(
         _statusKey,
         Uint8List.fromList(statusJson),
