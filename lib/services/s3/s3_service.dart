@@ -185,6 +185,36 @@ class S3Service {
     );
   }
 
+  /// [getObject], but reporting a genuinely absent object as null instead of
+  /// throwing, so a caller can tell "not there" from "could not be fetched".
+  ///
+  /// [getObject] throws for both, which is a trap for any caller that has a
+  /// safe default for a missing object: applying that default to a network
+  /// blip, a 5xx or a timeout treats an unreachable bucket as an empty one.
+  /// `.meta/db-status.json` is exactly such a caller — a missing status file
+  /// means "fresh bucket, nothing to lose", so a transient failure must not
+  /// look like one. Only the 404 family returns null; everything else throws.
+  Future<List<int>?> tryGetObject(String s3Key) async {
+    try {
+      return await getObject(s3Key);
+    } on MinioS3Error catch (e) {
+      if (_isNotFound(e)) {
+        return null;
+      }
+      rethrow;
+    }
+  }
+
+  /// Whether [e] means the object (or bucket) simply is not there, as opposed
+  /// to a request that failed for any other reason. Shared by [headObject] and
+  /// [tryGetObject] so both draw the line in the same place — real buckets
+  /// answer a missing key with a bare 404 as often as with a coded NoSuchKey.
+  static bool _isNotFound(MinioS3Error e) {
+    final status = e.response?.statusCode;
+    final code = e.error?.code;
+    return status == 404 || code == 'NoSuchKey' || code == 'NoSuchBucket';
+  }
+
   /// Stream an S3 object directly to [destPath], avoiding loading it into RAM.
   Future<void> downloadToFile(String s3Key, String destPath) async {
     final client = _requireClient();
@@ -224,9 +254,7 @@ class S3Service {
         size: stat.size ?? 0,
       );
     } on MinioS3Error catch (e) {
-      final status = e.response?.statusCode;
-      final code = e.error?.code;
-      if (status == 404 || code == 'NoSuchKey' || code == 'NoSuchBucket') {
+      if (_isNotFound(e)) {
         return null;
       }
       throw S3Exception('S3 error on headObject($s3Key): ${e.message}');

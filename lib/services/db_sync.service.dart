@@ -45,15 +45,24 @@ class PullResult {
   /// missing, unparseable, or written by a tool that predates the field.
   final int? remoteAssetCount;
 
-  /// Whether a status file was fetched and parsed at all. Distinguishes "the
-  /// remote has no status file yet" (a fresh bucket) from "the status file
-  /// exists but carries no assetCount" (an older writer).
+  /// Whether the remote may hold a status file. Distinguishes "the remote has
+  /// no status file yet" (a fresh bucket) from "the status file exists but
+  /// carries no assetCount" (an older writer).
+  ///
+  /// False means *proven* absent — a 404 answer, nothing weaker. Every kind of
+  /// uncertainty (a fetch that failed, a body that would not parse, a pull that
+  /// never looked) must report true, because false is the one value that lets
+  /// [DbSyncService.push] bootstrap a bucket from an empty local DB. Deliberately
+  /// `required` and not defaulted for the same reason: in a class whose whole
+  /// job is failing closed, a defaultable field would default open, and a
+  /// future `PullResult(PullOutcome.merged)` would silently reopen the
+  /// 2026-08-31 wipe.
   final bool remoteStatusFound;
 
   const PullResult(
     this.outcome, {
     this.remoteAssetCount,
-    this.remoteStatusFound = false,
+    required this.remoteStatusFound,
   });
 
   /// True when this pull established that the local DB holds everything the
@@ -231,7 +240,11 @@ class DbSyncService {
   Future<PullResult> pull() async {
     if (_isPulling) {
       _log.info('pull() skipped — already in progress');
-      return const PullResult(PullOutcome.alreadyInProgress);
+      // Nothing was fetched, so nothing is known about the remote status file.
+      // true is the fail-closed reading of "unknown"; push() refuses on the
+      // outcome alone anyway, but the field must never lie in the open
+      // direction.
+      return const PullResult(PullOutcome.alreadyInProgress, remoteStatusFound: true);
     }
     _isPulling = true;
     _log.info('pull() started, configured=${_s3Service.isConfigured}');
@@ -241,35 +254,51 @@ class DbSyncService {
 
       DateTime? remoteModified;
       int? remoteAssetCount;
-      bool remoteStatusFound = false;
+      // Starts at the fail-closed value and is cleared only by a *proven*
+      // absence, because false is the value that authorises push() to
+      // bootstrap a bucket from an empty local DB. Every other ending —
+      // fetched-and-parsed, fetched-but-corrupt, could-not-fetch — leaves it
+      // true. See PullResult.remoteStatusFound.
+      bool remoteStatusFound = true;
       try {
-        final statusBytes = await _s3Service.getObject(_statusKey);
-        // Recorded on a successful fetch, deliberately before any parsing: a
-        // status file that exists but is corrupt (a truncated write, a partial
-        // upload) still shows a remote DB is probably there. push()'s shrink
-        // guard must read that as "status present, assetCount unknown" and
-        // refuse an empty local DB, not as a fresh bucket with nothing to lose
-        // — which would let a corrupt status file reopen the 2026-08-31 wipe.
-        remoteStatusFound = true;
-        final statusJson = utf8.decode(statusBytes is Uint8List
-            ? statusBytes
-            : Uint8List.fromList(statusBytes));
-        final decoded = jsonDecode(statusJson) as Map<String, dynamic>;
-        final ms = decoded['lastModified'];
-        if (ms is int) {
-          remoteModified = DateTime.fromMillisecondsSinceEpoch(ms, isUtc: true);
+        final statusBytes = await _s3Service.tryGetObject(_statusKey);
+        if (statusBytes == null) {
+          // 404/NoSuchKey/NoSuchBucket, told apart from a failed request by
+          // tryGetObject: the bucket genuinely has no status file, so there is
+          // no remote DB to shrink and nothing for the guard to protect.
+          remoteStatusFound = false;
+          _log.info('no remote status file at $_statusKey — treating the bucket as fresh');
+        } else {
+          // Everything below runs with remoteStatusFound left true, so a status
+          // file that exists but is corrupt (a truncated write, a partial
+          // upload) still shows a remote DB is probably there. push()'s shrink
+          // guard must read that as "status present, assetCount unknown" and
+          // refuse an empty local DB, not as a fresh bucket with nothing to
+          // lose — which would let a corrupt status file reopen the 2026-08-31
+          // wipe.
+          final statusJson = utf8.decode(statusBytes is Uint8List
+              ? statusBytes
+              : Uint8List.fromList(statusBytes));
+          final decoded = jsonDecode(statusJson) as Map<String, dynamic>;
+          final ms = decoded['lastModified'];
+          if (ms is int) {
+            remoteModified = DateTime.fromMillisecondsSinceEpoch(ms, isUtc: true);
+          }
+          final count = decoded['assetCount'];
+          // num, not int: a writer that JSON-encoded the count as 7075.0 still
+          // carries a usable number. A non-numeric value is genuinely
+          // malformed, and "unknown" is the right reading of it.
+          if (count is num) {
+            remoteAssetCount = count.toInt();
+          }
+          _log.info('remote lastModified=$remoteModified assetCount=$remoteAssetCount '
+              'lastSyncTime=$lastSyncTime');
         }
-        final count = decoded['assetCount'];
-        // num, not int: a writer that JSON-encoded the count as 7075.0 still
-        // carries a usable number. A non-numeric value is genuinely malformed,
-        // and "unknown" is the right reading of it.
-        if (count is num) {
-          remoteAssetCount = count.toInt();
-        }
-        _log.info('remote lastModified=$remoteModified assetCount=$remoteAssetCount '
-            'lastSyncTime=$lastSyncTime');
       } catch (e) {
-        _log.warning('status fetch failed', e);
+        // A failed request (network blip, 5xx, timeout) or an unparseable body
+        // — never a 404, which tryGetObject reports as null above. Nothing was
+        // learned about the bucket, so the fail-closed reading stands.
+        _log.warning('status fetch failed — assuming a remote status file exists', e);
       }
 
       if (remoteModified != null &&

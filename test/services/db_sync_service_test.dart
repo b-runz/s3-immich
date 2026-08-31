@@ -63,7 +63,7 @@ void main() {
       final localSvc = DbSyncService(s3Service: s3, dbPath: '/tmp/test.db', db: localDb);
       addTearDown(localDb.close);
 
-      when(() => s3.getObject('.meta/db-status.json')).thenThrow(Exception('NoSuchKey'));
+      when(() => s3.tryGetObject('.meta/db-status.json')).thenAnswer((_) async => null);
       when(() => s3.downloadAndDecompress('.meta/s3immich.db.gz', any())).thenAnswer((invocation) async {
         final destPath = invocation.positionalArguments[1] as String;
         final seed = Drift(drift.DatabaseConnection(NativeDatabase(File(destPath))));
@@ -99,7 +99,7 @@ void main() {
       // No status file, so pull() falls through to the download branch. Seed an
       // empty-but-valid remote db there so the merge completes and push()
       // proceeds to write the status file we are asserting on.
-      when(() => s3.getObject('.meta/db-status.json')).thenThrow(Exception('NoSuchKey'));
+      when(() => s3.tryGetObject('.meta/db-status.json')).thenAnswer((_) async => null);
       when(() => s3.downloadAndDecompress('.meta/s3immich.db.gz', any())).thenAnswer((invocation) async {
         final destPath = invocation.positionalArguments[1] as String;
         final seed = Drift(drift.DatabaseConnection(NativeDatabase(File(destPath))));
@@ -129,7 +129,7 @@ void main() {
       final localSvc = DbSyncService(s3Service: s3, dbPath: '/tmp/test.db', db: localDb);
       addTearDown(localDb.close);
 
-      when(() => s3.getObject('.meta/db-status.json')).thenThrow(Exception('NoSuchKey'));
+      when(() => s3.tryGetObject('.meta/db-status.json')).thenAnswer((_) async => null);
       when(() => s3.downloadAndDecompress(any(), any())).thenThrow(Exception('connection reset'));
       when(() => s3.uploadFileGzipped(any(), any())).thenAnswer((_) async {});
       when(() => s3.putObject(any(), any(), contentType: any(named: 'contentType')))
@@ -152,7 +152,7 @@ void main() {
       addTearDown(sub.cancel);
 
       await Store.delete(StoreKey.dbLastSyncTime);
-      when(() => s3.getObject('.meta/db-status.json')).thenThrow(Exception('NoSuchKey'));
+      when(() => s3.tryGetObject('.meta/db-status.json')).thenAnswer((_) async => null);
 
       await svc.push();
 
@@ -182,7 +182,7 @@ void main() {
       final statusJson = utf8.encode(
         '{"lastModified":${syncTime.millisecondsSinceEpoch},"assetCount":7075}',
       );
-      when(() => s3.getObject('.meta/db-status.json')).thenAnswer((_) async => statusJson);
+      when(() => s3.tryGetObject('.meta/db-status.json')).thenAnswer((_) async => statusJson);
       when(() => s3.uploadFileGzipped(any(), any())).thenAnswer((_) async {});
       when(() => s3.putObject(any(), any(), contentType: any(named: 'contentType')))
           .thenAnswer((_) async {});
@@ -219,7 +219,7 @@ void main() {
       final statusJson = utf8.encode(
         '{"lastModified":${syncTime.millisecondsSinceEpoch},"assetCount":1}',
       );
-      when(() => s3.getObject('.meta/db-status.json')).thenAnswer((_) async => statusJson);
+      when(() => s3.tryGetObject('.meta/db-status.json')).thenAnswer((_) async => statusJson);
       when(() => s3.uploadFileGzipped(any(), any())).thenAnswer((_) async {});
       when(() => s3.putObject(any(), any(), contentType: any(named: 'contentType')))
           .thenAnswer((_) async {});
@@ -257,7 +257,7 @@ void main() {
       final statusJson = utf8.encode(
         '{"lastModified":${syncTime.millisecondsSinceEpoch},"assetCount":7075}',
       );
-      when(() => s3.getObject('.meta/db-status.json')).thenAnswer((_) async => statusJson);
+      when(() => s3.tryGetObject('.meta/db-status.json')).thenAnswer((_) async => statusJson);
       when(() => s3.uploadFileGzipped(any(), any())).thenAnswer((_) async {});
       when(() => s3.putObject(any(), any(), contentType: any(named: 'contentType')))
           .thenAnswer((_) async {});
@@ -294,7 +294,7 @@ void main() {
       final syncTime = DateTime.utc(2026, 8, 31, 8);
       await Store.put(StoreKey.dbLastSyncTime, syncTime.toIso8601String());
       final statusJson = utf8.encode('{"lastModified":${syncTime.millisecondsSinceEpoch}}');
-      when(() => s3.getObject('.meta/db-status.json')).thenAnswer((_) async => statusJson);
+      when(() => s3.tryGetObject('.meta/db-status.json')).thenAnswer((_) async => statusJson);
       when(() => s3.uploadFileGzipped(any(), any())).thenAnswer((_) async {});
       when(() => s3.putObject(any(), any(), contentType: any(named: 'contentType')))
           .thenAnswer((_) async {});
@@ -330,7 +330,7 @@ void main() {
       final syncTime = DateTime.utc(2026, 8, 31, 8);
       await Store.put(StoreKey.dbLastSyncTime, syncTime.toIso8601String());
       final statusJson = utf8.encode('{"lastModified":${syncTime.millisecondsSinceEpoch}}');
-      when(() => s3.getObject('.meta/db-status.json')).thenAnswer((_) async => statusJson);
+      when(() => s3.tryGetObject('.meta/db-status.json')).thenAnswer((_) async => statusJson);
       when(() => s3.uploadFileGzipped(any(), any())).thenAnswer((_) async {});
       when(() => s3.putObject(any(), any(), contentType: any(named: 'contentType')))
           .thenAnswer((_) async {});
@@ -359,7 +359,7 @@ void main() {
       final localSvc = DbSyncService(s3Service: s3, dbPath: '/tmp/test.db', db: localDb);
       addTearDown(localDb.close);
 
-      when(() => s3.getObject('.meta/db-status.json')).thenThrow(Exception('NoSuchKey'));
+      when(() => s3.tryGetObject('.meta/db-status.json')).thenAnswer((_) async => null);
       when(() => s3.downloadAndDecompress('.meta/s3immich.db.gz', any())).thenAnswer((invocation) async {
         final destPath = invocation.positionalArguments[1] as String;
         final seed = Drift(drift.DatabaseConnection(NativeDatabase(File(destPath))));
@@ -395,7 +395,7 @@ void main() {
       final syncTime = DateTime.utc(2026, 8, 31, 8);
       await Store.put(StoreKey.dbLastSyncTime, syncTime.toIso8601String());
       final statusJson = utf8.encode('{"lastModified":${syncTime.millisecondsSinceEpoch}}');
-      when(() => s3.getObject('.meta/db-status.json')).thenAnswer((_) async => statusJson);
+      when(() => s3.tryGetObject('.meta/db-status.json')).thenAnswer((_) async => statusJson);
       when(() => s3.uploadFileGzipped(any(), any())).thenAnswer((_) async {});
       when(() => s3.putObject(any(), any(), contentType: any(named: 'contentType')))
           .thenAnswer((_) async {});
@@ -422,7 +422,7 @@ void main() {
       addTearDown(sub.cancel);
 
       // Truncated mid-write: valid UTF-8, invalid JSON.
-      when(() => s3.getObject('.meta/db-status.json'))
+      when(() => s3.tryGetObject('.meta/db-status.json'))
           .thenAnswer((_) async => utf8.encode('{"lastModified":'));
       // No parseable lastModified, so pull() cannot take the up-to-date
       // short-circuit and downloads instead; seed a valid empty remote DB so
@@ -461,6 +461,52 @@ void main() {
       );
     });
 
+    test('push refuses an empty local DB when the status fetch failed rather than 404ed', () async {
+      // A status fetch that failed for any reason other than absence — a
+      // network blip, a 5xx, a timeout — proves nothing about the bucket, so it
+      // must classify as decision-table row 4 (status present, assetCount
+      // unknown) and refuse, NOT as row 6 (fresh bucket, nothing to lose).
+      // Same misclassification as the corrupt-JSON case above, through a far
+      // more frequent door: before the fix both 404 and "could not fetch"
+      // landed in one catch and left remoteStatusFound false.
+      final localDb = Drift(drift.DatabaseConnection(NativeDatabase.memory()));
+      await FaceMlSchema.ensureColumns(localDb, vectorsDbPath: ':memory:');
+      final localSvc = DbSyncService(s3Service: s3, dbPath: '/tmp/test.db', db: localDb);
+      addTearDown(localDb.close);
+
+      final records = <LogRecord>[];
+      final sub = Logger('DbSyncService').onRecord.listen(records.add);
+      addTearDown(sub.cancel);
+
+      when(() => s3.tryGetObject('.meta/db-status.json'))
+          .thenThrow(const SocketException('Failed host lookup'));
+      // No parseable lastModified, so pull() cannot short-circuit and downloads
+      // instead; seed a valid empty remote DB so the merge completes and push()
+      // reaches the shrink guard this test is about.
+      when(() => s3.downloadAndDecompress('.meta/s3immich.db.gz', any())).thenAnswer((invocation) async {
+        final destPath = invocation.positionalArguments[1] as String;
+        final seed = Drift(drift.DatabaseConnection(NativeDatabase(File(destPath))));
+        await FaceMlSchema.ensureColumns(seed, vectorsDbPath: ':memory:');
+        await seed.close();
+      });
+      when(() => s3.uploadFileGzipped(any(), any())).thenAnswer((_) async {});
+      when(() => s3.putObject(any(), any(), contentType: any(named: 'contentType')))
+          .thenAnswer((_) async {});
+
+      await localSvc.push();
+
+      verifyNever(() => s3.uploadFileGzipped(any(), any()));
+      // Proof this is the guard refusing and not an early abort: the merge ran.
+      verify(() => s3.downloadAndDecompress('.meta/s3immich.db.gz', any())).called(1);
+
+      final severeMessages = records.where((r) => r.level == Level.SEVERE).map((r) => r.message).toList();
+      expect(
+        severeMessages,
+        contains('push() aborted — the remote status file carries no assetCount and the local '
+            'count is 0; refusing to overwrite .meta/s3immich.db.gz'),
+      );
+    });
+
     test('push compares against an assetCount that JSON-encoded the number as a double', () async {
       // A writer that emitted 7075.0 still carries a usable count; degrading it
       // to "unknown" would drop a populated remote down to the weaker fallback.
@@ -478,7 +524,7 @@ void main() {
       final statusJson = utf8.encode(
         '{"lastModified":${syncTime.millisecondsSinceEpoch},"assetCount":7075.0}',
       );
-      when(() => s3.getObject('.meta/db-status.json')).thenAnswer((_) async => statusJson);
+      when(() => s3.tryGetObject('.meta/db-status.json')).thenAnswer((_) async => statusJson);
       when(() => s3.uploadFileGzipped(any(), any())).thenAnswer((_) async {});
       when(() => s3.putObject(any(), any(), contentType: any(named: 'contentType')))
           .thenAnswer((_) async {});
@@ -501,7 +547,7 @@ void main() {
       final sameTime = DateTime.utc(2024, 1, 5, 12);
       await Store.put(StoreKey.dbLastSyncTime, sameTime.toIso8601String());
       final statusJson = utf8.encode('{"lastModified":${sameTime.millisecondsSinceEpoch}}');
-      when(() => s3.getObject('.meta/db-status.json')).thenAnswer((_) async => statusJson);
+      when(() => s3.tryGetObject('.meta/db-status.json')).thenAnswer((_) async => statusJson);
 
       await svc.pull();
 
@@ -518,7 +564,7 @@ void main() {
       final newerTime = DateTime.utc(2024, 1, 5, 13);
       await Store.put(StoreKey.dbLastSyncTime, olderTime.toIso8601String());
       final statusJson = utf8.encode('{"lastModified":${newerTime.millisecondsSinceEpoch}}');
-      when(() => s3.getObject('.meta/db-status.json')).thenAnswer((_) async => statusJson);
+      when(() => s3.tryGetObject('.meta/db-status.json')).thenAnswer((_) async => statusJson);
 
       await svc.pull();
 
@@ -527,7 +573,7 @@ void main() {
     });
 
     test('pull continues without throwing when no remote status file exists yet', () async {
-      when(() => s3.getObject('.meta/db-status.json')).thenThrow(Exception('NoSuchKey'));
+      when(() => s3.tryGetObject('.meta/db-status.json')).thenAnswer((_) async => null);
 
       await svc.pull();
 
@@ -578,7 +624,7 @@ void main() {
       ]));
       final sidecarGz = gzip.encode(sidecarJson);
 
-      when(() => s3.getObject('.meta/db-status.json')).thenThrow(Exception('NoSuchKey'));
+      when(() => s3.tryGetObject('.meta/db-status.json')).thenAnswer((_) async => null);
       when(() => s3.downloadAndDecompress('.meta/s3immich.db.gz', any())).thenAnswer((invocation) async {
         final destPath = invocation.positionalArguments[1] as String;
         await File(remoteDbPath).copy(destPath);
@@ -631,7 +677,7 @@ void main() {
       final sameTime = DateTime.utc(2024, 1, 5, 12);
       await Store.put(StoreKey.dbLastSyncTime, sameTime.toIso8601String());
       final statusJson = utf8.encode('{"lastModified":${sameTime.millisecondsSinceEpoch}}');
-      when(() => s3.getObject('.meta/db-status.json')).thenAnswer((_) async => statusJson);
+      when(() => s3.tryGetObject('.meta/db-status.json')).thenAnswer((_) async => statusJson);
 
       final sidecarJson = utf8.encode(jsonEncode([
         {
@@ -723,7 +769,7 @@ void main() {
       await LabelMlSchema.ensureSchema(localDb);
       final localSvc = DbSyncService(s3Service: s3, dbPath: '/tmp/test.db', db: localDb);
 
-      when(() => s3.getObject('.meta/db-status.json')).thenThrow(Exception('NoSuchKey'));
+      when(() => s3.tryGetObject('.meta/db-status.json')).thenAnswer((_) async => null);
       when(() => s3.downloadAndDecompress('.meta/s3immich.db.gz', any())).thenAnswer((invocation) async {
         final destPath = invocation.positionalArguments[1] as String;
         await File(remoteDbPath).copy(destPath);
@@ -819,7 +865,7 @@ void main() {
       await FaceMlSchema.ensureColumns(localDb, vectorsDbPath: ':memory:');
       final localSvc = DbSyncService(s3Service: s3, dbPath: '/tmp/test.db', db: localDb);
 
-      when(() => s3.getObject('.meta/db-status.json')).thenThrow(Exception('NoSuchKey'));
+      when(() => s3.tryGetObject('.meta/db-status.json')).thenAnswer((_) async => null);
       when(() => s3.downloadAndDecompress('.meta/s3immich.db.gz', any())).thenAnswer((invocation) async {
         final destPath = invocation.positionalArguments[1] as String;
         await File(remoteDbPath).copy(destPath);
@@ -879,7 +925,7 @@ void main() {
       await FaceMlSchema.ensureColumns(localDb, vectorsDbPath: ':memory:');
       final localSvc = DbSyncService(s3Service: s3, dbPath: '/tmp/test.db', db: localDb);
 
-      when(() => s3.getObject('.meta/db-status.json')).thenThrow(Exception('NoSuchKey'));
+      when(() => s3.tryGetObject('.meta/db-status.json')).thenAnswer((_) async => null);
       when(() => s3.downloadAndDecompress('.meta/s3immich.db.gz', any())).thenAnswer((invocation) async {
         final destPath = invocation.positionalArguments[1] as String;
         await File(remoteDbPath).copy(destPath);
@@ -900,7 +946,7 @@ void main() {
       final sub = Logger('DbSyncService').onRecord.listen(records.add);
       addTearDown(sub.cancel);
 
-      when(() => s3.getObject('.meta/db-status.json')).thenThrow(Exception('NoSuchKey'));
+      when(() => s3.tryGetObject('.meta/db-status.json')).thenAnswer((_) async => null);
 
       await svc.pull();
 
@@ -915,7 +961,7 @@ void main() {
       final statusJson = utf8.encode(
         '{"lastModified":${sameTime.millisecondsSinceEpoch},"assetCount":7075}',
       );
-      when(() => s3.getObject('.meta/db-status.json')).thenAnswer((_) async => statusJson);
+      when(() => s3.tryGetObject('.meta/db-status.json')).thenAnswer((_) async => statusJson);
 
       final result = await svc.pull();
 
@@ -929,7 +975,7 @@ void main() {
       final sameTime = DateTime.utc(2024, 1, 5, 12);
       await Store.put(StoreKey.dbLastSyncTime, sameTime.toIso8601String());
       final statusJson = utf8.encode('{"lastModified":${sameTime.millisecondsSinceEpoch}}');
-      when(() => s3.getObject('.meta/db-status.json')).thenAnswer((_) async => statusJson);
+      when(() => s3.tryGetObject('.meta/db-status.json')).thenAnswer((_) async => statusJson);
 
       final result = await svc.pull();
 
@@ -939,7 +985,7 @@ void main() {
     });
 
     test('pull reports remoteStatusFound false when there is no status file at all', () async {
-      when(() => s3.getObject('.meta/db-status.json')).thenThrow(Exception('NoSuchKey'));
+      when(() => s3.tryGetObject('.meta/db-status.json')).thenAnswer((_) async => null);
 
       final result = await svc.pull();
 
@@ -948,6 +994,19 @@ void main() {
       // This service instance has no Drift db attached, so there was nothing to
       // merge into — distinct from a merge that ran.
       expect(result.outcome, PullOutcome.noLocalDb);
+    });
+
+    test('pull reports remoteStatusFound true when the status fetch failed rather than 404ed', () async {
+      // Fails closed: only a proven absence may report false, because false is
+      // the value that authorises push() to bootstrap a bucket from an empty
+      // local DB. A SocketException proves nothing.
+      when(() => s3.tryGetObject('.meta/db-status.json'))
+          .thenThrow(const SocketException('Failed host lookup'));
+
+      final result = await svc.pull();
+
+      expect(result.remoteStatusFound, isTrue);
+      expect(result.remoteAssetCount, isNull);
     });
 
     test('pull reports merged when it downloaded and merged a remote db', () async {
@@ -964,7 +1023,7 @@ void main() {
       final localSvc = DbSyncService(s3Service: s3, dbPath: '/tmp/test.db', db: localDb);
       addTearDown(localDb.close);
 
-      when(() => s3.getObject('.meta/db-status.json')).thenThrow(Exception('NoSuchKey'));
+      when(() => s3.tryGetObject('.meta/db-status.json')).thenAnswer((_) async => null);
       when(() => s3.downloadAndDecompress('.meta/s3immich.db.gz', any())).thenAnswer((invocation) async {
         final destPath = invocation.positionalArguments[1] as String;
         await File(remoteDbPath).copy(destPath);
@@ -983,7 +1042,7 @@ void main() {
       addTearDown(localDb.close);
 
       final held = Completer<void>();
-      when(() => s3.getObject('.meta/db-status.json')).thenThrow(Exception('NoSuchKey'));
+      when(() => s3.tryGetObject('.meta/db-status.json')).thenAnswer((_) async => null);
       when(() => s3.downloadAndDecompress('.meta/s3immich.db.gz', any())).thenAnswer((invocation) async {
         final destPath = invocation.positionalArguments[1] as String;
         final seed = Drift(drift.DatabaseConnection(NativeDatabase(File(destPath))));
@@ -1016,7 +1075,7 @@ void main() {
       final sub = Logger('DbSyncService').onRecord.listen(records.add);
       addTearDown(sub.cancel);
 
-      when(() => s3.getObject('.meta/db-status.json')).thenThrow(Exception('NoSuchKey'));
+      when(() => s3.tryGetObject('.meta/db-status.json')).thenAnswer((_) async => null);
       when(() => s3.downloadAndDecompress('.meta/s3immich.db.gz', any())).thenAnswer((invocation) async {
         final destPath = invocation.positionalArguments[1] as String;
         final seed = Drift(drift.DatabaseConnection(NativeDatabase(File(destPath))));
@@ -1078,7 +1137,7 @@ void main() {
       final sub = Logger('DbSyncService').onRecord.listen(records.add);
       addTearDown(sub.cancel);
 
-      when(() => s3.getObject('.meta/db-status.json')).thenThrow(Exception('NoSuchKey'));
+      when(() => s3.tryGetObject('.meta/db-status.json')).thenAnswer((_) async => null);
       when(() => s3.downloadAndDecompress('.meta/s3immich.db.gz', any())).thenAnswer((invocation) async {
         final destPath = invocation.positionalArguments[1] as String;
         final seed = Drift(drift.DatabaseConnection(NativeDatabase(File(destPath))));
@@ -1127,7 +1186,7 @@ void main() {
         final docsDir = await Directory.systemTemp.createTemp('db_sync_register_test');
         addTearDown(() => docsDir.delete(recursive: true));
 
-        when(() => s3.getObject('.meta/db-status.json')).thenThrow(Exception('NoSuchKey'));
+        when(() => s3.tryGetObject('.meta/db-status.json')).thenAnswer((_) async => null);
         when(() => s3.downloadAndDecompress('.meta/s3immich.db.gz', any())).thenAnswer((invocation) async {
           final destPath = invocation.positionalArguments[1] as String;
           final seed = Drift(drift.DatabaseConnection(NativeDatabase(File(destPath))));
@@ -1172,7 +1231,7 @@ void main() {
         final localSvc = DbSyncService(s3Service: s3, dbPath: '/tmp/test.db', db: localDb);
         addTearDown(localDb.close);
 
-        when(() => s3.getObject('.meta/db-status.json')).thenThrow(Exception('NoSuchKey'));
+        when(() => s3.tryGetObject('.meta/db-status.json')).thenAnswer((_) async => null);
         when(() => s3.downloadAndDecompress('.meta/s3immich.db.gz', any())).thenAnswer((invocation) async {
           final destPath = invocation.positionalArguments[1] as String;
           final seed = Drift(drift.DatabaseConnection(NativeDatabase(File(destPath))));

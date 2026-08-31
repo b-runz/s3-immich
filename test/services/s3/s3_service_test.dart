@@ -226,6 +226,56 @@ void main() {
       });
     });
 
+    group('tryGetObject', () {
+      test('returns null when the key is genuinely absent (coded NoSuchKey)', () async {
+        final s3Error = MinioS3Error('NoSuchKey')
+          ..error = (minio_models.Error('NoSuchKey', null, null, null)
+            ..code = 'NoSuchKey');
+        when(() => mockMinio.getObject(any(), any())).thenThrow(s3Error);
+
+        expect(await service.tryGetObject('.meta/db-status.json'), isNull);
+      });
+
+      test('returns null when S3 answers a missing key with a bare 404', () async {
+        final response = MinioResponse.bytes(Uint8List(0), 404);
+        when(() => mockMinio.getObject(any(), any()))
+            .thenThrow(MinioS3Error('Not Found', null, response));
+
+        expect(await service.tryGetObject('.meta/db-status.json'), isNull);
+      });
+
+      test('rethrows a 5xx instead of reporting the object absent', () async {
+        // The whole point of the method: a caller with a safe default for a
+        // missing object must not apply it to a failed request.
+        final response = MinioResponse.bytes(Uint8List(0), 503);
+        when(() => mockMinio.getObject(any(), any()))
+            .thenThrow(MinioS3Error('Service Unavailable', null, response));
+
+        await expectLater(
+          () => service.tryGetObject('.meta/db-status.json'),
+          throwsA(isA<MinioS3Error>()),
+        );
+      });
+
+      test('rethrows a network failure instead of reporting the object absent', () async {
+        when(() => mockMinio.getObject(any(), any()))
+            .thenThrow(const SocketException('Failed host lookup'));
+
+        await expectLater(
+          () => service.tryGetObject('.meta/db-status.json'),
+          throwsA(isA<SocketException>()),
+        );
+      });
+
+      test('returns the bytes when the object is there', () async {
+        final bytes = Uint8List.fromList([7, 8, 9]);
+        final stream = MinioByteStream.fromStream(stream: Stream.value(bytes), contentLength: bytes.length);
+        when(() => mockMinio.getObject(any(), any())).thenAnswer((_) async => stream);
+
+        expect(await service.tryGetObject('.meta/db-status.json'), equals([7, 8, 9]));
+      });
+    });
+
     group('headObject', () {
       test('returns null when NoSuchKey error is thrown', () async {
         final s3Error = MinioS3Error('NoSuchKey')
