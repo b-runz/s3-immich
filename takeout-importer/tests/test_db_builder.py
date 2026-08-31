@@ -1,12 +1,14 @@
+import json
 import os
 import re
 import sys
 import tempfile
+import time
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from db_builder import DbBuilder, iso8601_from_epoch_ms
+from db_builder import DbBuilder, iso8601_from_epoch_ms, status_payload
 from scanner import TakeoutPhoto
 
 _ISO8601_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.000Z$")
@@ -202,6 +204,27 @@ class DbBuilderDateFormatTest(unittest.TestCase):
         self.assertRegex(row["created_at"], _ISO8601_RE)
         self.assertRegex(row["updated_at"], _ISO8601_RE)
         db.close()
+
+
+class StatusPayloadTest(unittest.TestCase):
+    def test_includes_asset_count_when_known(self):
+        payload = json.loads(status_payload(asset_count=7075, now_ms=1788164967329))
+        self.assertEqual(payload, {"lastModified": 1788164967329, "assetCount": 7075})
+
+    def test_omits_asset_count_when_unknown(self):
+        # Omitted, not zero: the phone treats a missing assetCount as unknown
+        # and falls back to refusing an empty push, whereas an explicit 0 would
+        # read as "the remote legitimately holds nothing" and let one through.
+        payload = json.loads(status_payload(now_ms=1788164967329))
+        self.assertEqual(payload, {"lastModified": 1788164967329})
+        self.assertNotIn("assetCount", payload)
+
+    def test_defaults_last_modified_to_now(self):
+        before = int(time.time() * 1000)
+        payload = json.loads(status_payload(asset_count=1))
+        after = int(time.time() * 1000)
+        self.assertGreaterEqual(payload["lastModified"], before)
+        self.assertLessEqual(payload["lastModified"], after)
 
 
 if __name__ == "__main__":

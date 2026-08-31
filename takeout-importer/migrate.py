@@ -31,7 +31,7 @@ from datetime import datetime, timezone
 
 from checksum import sha1_base64
 from config import TakeoutConfig
-from db_builder import DbBuilder, album_id_for, insert_ocr_text
+from db_builder import DbBuilder, album_id_for, insert_ocr_text, status_payload
 from face_pipeline import crop_face, load_face_detector
 from label_pipeline import load_labeler
 from local_writer import LocalWriter
@@ -318,7 +318,7 @@ def main():
 
     # Write locale-independent status file so the Dart app can compare timestamps
     # without relying on minio's locale-sensitive Last-Modified date parser.
-    status = _json.dumps({"lastModified": int(time.time() * 1000)}).encode()
+    status = status_payload(asset_count=len(asset_list))
     write_all(sink, [(".meta/db-status.json", status, "application/json")])
     print(f"Status file written: {sink_label}/.meta/db-status.json")
     print(f"Total assets: {len(asset_list)}")

@@ -1,6 +1,8 @@
 import hashlib
+import json
 import os
 import sqlite3
+import time
 from datetime import datetime, timezone
 
 from media_probe import probe_duration_ms
@@ -442,6 +444,23 @@ def set_schema_version(conn: sqlite3.Connection, version: int = 28) -> None:
     generated file is self-describing; keep it equal to Drift's schemaVersion.
     """
     conn.execute(f"PRAGMA user_version = {version}")
+
+
+def status_payload(asset_count: int | None = None, now_ms: int | None = None) -> bytes:
+    """Builds the .meta/db-status.json body.
+
+    `assetCount` lets the phone's DbSyncService.push() refuse to replace the
+    remote DB with a smaller one without downloading it first. It is omitted
+    rather than defaulted to 0 when unknown: the phone reads a missing field as
+    "unknown" and falls back to refusing an empty push, while an explicit 0
+    would read as "the remote legitimately holds nothing" and let one through.
+    """
+    payload: dict[str, int] = {
+        "lastModified": int(time.time() * 1000) if now_ms is None else now_ms,
+    }
+    if asset_count is not None:
+        payload["assetCount"] = asset_count
+    return json.dumps(payload).encode()
 
 
 def iso8601_from_epoch_ms(epoch_ms: int) -> str:
