@@ -154,6 +154,76 @@ class DbSyncService {
     }
   }
 
+  /// Folds the write-ahead log into the main DB file, and reports whether that
+  /// completed. Must run before [push] uploads, and before it trusts a count.
+  ///
+  /// The DB is opened `journal_mode = WAL` (db.repository.dart's `beforeOpen`)
+  /// while `uploadFileGzipped` streams `File(_dbPath).openRead()` — the main
+  /// file alone, never the `-wal` beside it. So every committed row still
+  /// sitting in the WAL is absent from the published `db.gz` even though a
+  /// count taken through this Drift connection sees it. The rows most likely to
+  /// be WAL-resident are the ones a backup cycle just inserted, which is
+  /// precisely when push() runs.
+  ///
+  /// False means the checkpoint was blocked (`busy`, e.g. another connection
+  /// holding a read open past `busy_timeout`) or the PRAGMA itself failed. The
+  /// uploaded bytes may then hold fewer rows than the DB does, so no asset
+  /// count may be published — see push().
+  Future<bool> _checkpointWal() async {
+    final db = _db;
+    if (db == null) {
+      return false;
+    }
+    try {
+      final rows = await db.customSelect('PRAGMA wal_checkpoint(TRUNCATE)').get();
+      if (rows.isEmpty) {
+        _log.warning('PRAGMA wal_checkpoint(TRUNCATE) returned no row; treating it as blocked');
+        return false;
+      }
+      // Columns are (busy, log, checkpointed). busy != 0 means a TRUNCATE
+      // checkpoint could not run to completion. A DB not in WAL mode answers
+      // busy=0 with -1 page counts, which is a success: there is no WAL to
+      // leave behind. Anything unrecognised counts as blocked — this value
+      // decides whether a number gets published, so guessing is not allowed.
+      final data = rows.first.data;
+      final busy = data.containsKey('busy')
+          ? data['busy']
+          : (data.isEmpty ? null : data.values.first);
+      if (busy is! int) {
+        _log.warning('PRAGMA wal_checkpoint(TRUNCATE) reported busy=$busy, which is not an int; '
+            'treating it as blocked');
+        return false;
+      }
+      if (busy != 0) {
+        _log.warning('WAL checkpoint blocked (busy=$busy) — the uploaded db.gz may lag the local DB');
+        return false;
+      }
+      return true;
+    } catch (e, st) {
+      _log.warning('WAL checkpoint failed', e, st);
+      return false;
+    }
+  }
+
+  /// Clears the stored last-sync time so the next [pull] re-downloads and
+  /// re-merges the remote DB instead of short-circuiting on "up to date".
+  ///
+  /// The recovery half of the shrink guard. S3 is the source of truth and the
+  /// merge is additive, so a local DB holding fewer assets than the remote
+  /// publishes is the stale side, and one full re-pull should restore
+  /// local >= remote. Without this the refusal is permanent: `dbLastSyncTime`
+  /// is already at or past the remote's `lastModified`, so every later pull()
+  /// reports `upToDate`, nothing is ever re-downloaded, and the device refuses
+  /// every push forever — escapable only by hand-editing S3 or re-running the
+  /// PC importer.
+  Future<void> _clearSyncTimeForRepull() async {
+    try {
+      await Store.delete(StoreKey.dbLastSyncTime);
+    } catch (e, st) {
+      _log.warning('could not clear dbLastSyncTime; the next pull() may still short-circuit', e, st);
+    }
+  }
+
   Future<void> push() async {
     _log.info('push() started');
     // Pull first so the local DB is a superset of the remote, then refuse to
@@ -180,19 +250,44 @@ class DbSyncService {
     // Fails closed, matching the pull guard above: the check refuses unless it
     // can prove local >= remote, so a count that could not be established is
     // grounds to refuse rather than to skip the comparison. A null count here
-    // can only mean the count query failed — a service with no Drift DB makes
+    // can only mean a count query failed — a service with no Drift DB makes
     // pull() report noLocalDb, which the guard above has already returned on.
-    final localCount = await _localAssetCount();
+    //
+    // Counted either side of the WAL checkpoint, publishing the smaller of the
+    // two, because the number this method publishes has to describe the bytes
+    // it uploads and those bytes are the main DB file alone (see
+    // _checkpointWal). Counting before the checkpoint means a row committed in
+    // that window is folded into the file the upload then reads: under-reported
+    // at worst, never over. Counting again after covers the opposite direction,
+    // a DELETE in that window, which the checkpoint would otherwise apply to
+    // the file after it had been counted. For any single commit landing in the
+    // window, min() cannot exceed what the uploaded file holds — and
+    // under-reporting is the harmless direction, while an over-report makes a
+    // rebuilt device compute local < remote and refuse.
+    final countBeforeCheckpoint = await _localAssetCount();
+    final checkpointed = await _checkpointWal();
+    final countAfterCheckpoint = await _localAssetCount();
+    final int? localCount = (countBeforeCheckpoint == null || countAfterCheckpoint == null)
+        ? null
+        : (countBeforeCheckpoint < countAfterCheckpoint ? countBeforeCheckpoint : countAfterCheckpoint);
     final remoteCount = pullResult.remoteAssetCount;
     if (remoteCount != null) {
       if (localCount == null) {
+        // No re-pull forced here, unlike the shortfall below: the count query
+        // is what failed, and re-downloading the remote DB on every cycle
+        // would not fix that. Bandwidth with no path to recovery.
         _log.severe('push() aborted — could not establish the local asset count to compare '
             'against the remote assetCount $remoteCount; refusing to overwrite $_remoteKey');
         return;
       }
       if (localCount < remoteCount) {
+        // S3 is the source of truth, so a local DB below the published count is
+        // the stale side. Clear the sync time so the next pull() re-downloads
+        // and re-merges instead of reporting upToDate forever.
+        await _clearSyncTimeForRepull();
         _log.severe('push() aborted — local remote_asset_entity count $localCount is below '
-            'the remote assetCount $remoteCount; refusing to shrink $_remoteKey');
+            'the remote assetCount $remoteCount; refusing to shrink $_remoteKey. '
+            'Cleared dbLastSyncTime so the next pull() re-downloads from S3');
         return;
       }
     } else if (pullResult.remoteStatusFound && (localCount == null || localCount == 0)) {
@@ -200,8 +295,19 @@ class DbSyncService {
       // predates the field), but a status file exists, so a remote DB probably
       // does too: refuse when the local side is empty or unknown. A bucket with
       // no status file at all is being bootstrapped and has nothing to lose.
+      if (localCount == 0) {
+        // Same shortfall as above, just without a number: a provably empty
+        // local DB against a remote that exists. Same remedy, so force the
+        // re-pull. Not done when the count is merely unknown — that is the
+        // no-path-to-recovery case above.
+        await _clearSyncTimeForRepull();
+        _log.severe('push() aborted — the remote status file carries no assetCount and the local '
+            'count is 0; refusing to overwrite $_remoteKey. '
+            'Cleared dbLastSyncTime so the next pull() re-downloads from S3');
+        return;
+      }
       _log.severe('push() aborted — the remote status file carries no assetCount and the local '
-          'count is ${localCount ?? 'unknown'}; refusing to overwrite $_remoteKey');
+          'count is unknown; refusing to overwrite $_remoteKey');
       return;
     }
     try {
@@ -217,15 +323,25 @@ class DbSyncService {
     try {
       final ms = now.millisecondsSinceEpoch;
       // assetCount lets another device's push() compare without downloading the
-      // DB. Omitted rather than guessed when the count is unavailable; readers
-      // treat a missing field as unknown. Reuses the count the shrink guard
-      // above took, so the number published is the one the guard validated.
-      // It was read before the upload, so a concurrent insert during the
-      // upload makes it under-report — benign, and the safer direction:
-      // over-reporting would deadlock a complete device into refusing forever.
-      final statusJson = utf8.encode(localCount == null
-          ? '{"lastModified":$ms}'
-          : '{"lastModified":$ms,"assetCount":$localCount}');
+      // DB, so it must describe the db.gz just uploaded — not merely the local
+      // DB. Published only when the WAL checkpoint completed; a blocked
+      // checkpoint leaves rows in the -wal that the uploaded main file lacks,
+      // and there is no number to stand behind.
+      //
+      // Omitted rather than guessed in that case, and whenever the count is
+      // unavailable: readers already treat a missing field as unknown and
+      // degrade to refusing an empty push, whereas an over-report makes a
+      // rebuilt device compute local < remote and refuse a push it should
+      // have made. A wrong number is strictly worse than no number here.
+      final publishedCount = checkpointed ? localCount : null;
+      if (localCount != null && !checkpointed) {
+        _log.warning('publishing $_statusKey without an assetCount — the WAL checkpoint did not '
+            'complete, so the uploaded db.gz may hold fewer than $localCount assets');
+      }
+      final statusJson = utf8.encode(jsonEncode({
+        'lastModified': ms,
+        if (publishedCount != null) 'assetCount': publishedCount,
+      }));
       await _s3Service.putObject(
         _statusKey,
         Uint8List.fromList(statusJson),

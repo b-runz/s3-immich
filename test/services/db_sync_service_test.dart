@@ -120,6 +120,159 @@ void main() {
       expect(decoded['lastModified'], isA<int>());
     });
 
+    test('push publishes an assetCount that the uploaded db file actually contains', () async {
+      // C2: the DB is opened WAL (db.repository.dart's beforeOpen) but
+      // uploadFileGzipped streams File(dbPath).openRead() — the main file
+      // alone, never the -wal beside it. A count taken through the Drift
+      // connection sees WAL content, so without a checkpoint the published
+      // assetCount describes rows that are not in the bytes uploaded. Rows
+      // added by a backup cycle are the WAL-resident ones, and they are exactly
+      // what push() runs right after.
+      //
+      // Asserted the only way that means anything: count the assets in a byte
+      // copy of the file the upload would have read, and require the published
+      // number to match it.
+      final tempDir = await Directory.systemTemp.createTemp('db_sync_wal_test');
+      addTearDown(() => tempDir.delete(recursive: true));
+      final dbPath = p.join(tempDir.path, 'immich.sqlite');
+
+      final localDb = Drift(drift.DatabaseConnection(NativeDatabase(File(dbPath))));
+      await FaceMlSchema.ensureColumns(localDb, vectorsDbPath: p.join(tempDir.path, 'vectors.sqlite'));
+      addTearDown(localDb.close);
+      expect(
+        (await localDb.customSelect('PRAGMA journal_mode').get()).first.data.values.first,
+        'wal',
+        reason: 'the test is meaningless unless the local DB really is in WAL mode',
+      );
+      await localDb.customStatement(
+        "INSERT INTO user_entity (id, name, email) VALUES ('owner-1', 'Test', 't@example.com')",
+      );
+      for (final id in ['a1', 'a2', 'a3']) {
+        await localDb.customStatement('''
+          INSERT INTO remote_asset_entity (id, name, type, checksum, owner_id, visibility)
+          VALUES ('$id', '$id.jpg', 1, 'sum-$id', 'owner-1', 0)
+        ''');
+      }
+      final localSvc = DbSyncService(s3Service: s3, dbPath: dbPath, db: localDb);
+
+      int? uploadedCount;
+      when(() => s3.tryGetObject('.meta/db-status.json')).thenAnswer((_) async => null);
+      when(() => s3.downloadAndDecompress('.meta/s3immich.db.gz', any())).thenAnswer((invocation) async {
+        final destPath = invocation.positionalArguments[1] as String;
+        final seed = Drift(drift.DatabaseConnection(NativeDatabase(File(destPath))));
+        await FaceMlSchema.ensureColumns(seed, vectorsDbPath: p.join(tempDir.path, 'seed_vectors.sqlite'));
+        await seed.close();
+      });
+      when(() => s3.uploadFileGzipped(any(), any())).thenAnswer((invocation) async {
+        // A byte copy of the main file is exactly what openRead() would stream,
+        // WAL excluded — so counting in the copy counts the uploaded artifact.
+        final snapshotPath = p.join(tempDir.path, 'uploaded.sqlite');
+        await File(invocation.positionalArguments[1] as String).copy(snapshotPath);
+        final uploaded = Drift(drift.DatabaseConnection(NativeDatabase(File(snapshotPath))));
+        final rows = await uploaded.customSelect('SELECT COUNT(*) AS c FROM remote_asset_entity').get();
+        uploadedCount = rows.first.data['c'] as int;
+        await uploaded.close();
+      });
+      when(() => s3.putObject(any(), any(), contentType: any(named: 'contentType')))
+          .thenAnswer((_) async {});
+
+      await localSvc.push();
+
+      final captured = verify(
+        () => s3.putObject('.meta/db-status.json', captureAny(), contentType: 'application/json'),
+      ).captured.single as Uint8List;
+      final decoded = jsonDecode(utf8.decode(captured)) as Map<String, dynamic>;
+
+      // Both halves matter: the equality alone would also hold if the
+      // checkpoint had flushed nothing and both numbers were 0.
+      expect(uploadedCount, 3, reason: 'the uploaded db file must hold the rows that were inserted');
+      expect(decoded['assetCount'], uploadedCount);
+    });
+
+    test('push omits assetCount when the WAL checkpoint cannot complete', () async {
+      // A wrong number is strictly worse than no number: readers treat a
+      // missing assetCount as unknown and fall back to refusing an empty push,
+      // whereas an over-report makes a rebuilt device compute local < remote
+      // and refuse. So when the checkpoint is blocked and the count may
+      // therefore describe rows the uploaded file lacks, publish no count.
+      //
+      // Blocked for real, by holding a read transaction open on the same file
+      // from a second connection: a TRUNCATE checkpoint waits for readers to
+      // finish and then reports busy.
+      final tempDir = await Directory.systemTemp.createTemp('db_sync_wal_busy_test');
+      addTearDown(() => tempDir.delete(recursive: true));
+      final dbPath = p.join(tempDir.path, 'immich.sqlite');
+
+      final localDb = Drift(drift.DatabaseConnection(NativeDatabase(File(dbPath))));
+      await FaceMlSchema.ensureColumns(localDb, vectorsDbPath: p.join(tempDir.path, 'vectors.sqlite'));
+      addTearDown(localDb.close);
+      // beforeOpen sets 30s, which the blocked checkpoint would otherwise wait
+      // out before reporting busy.
+      await localDb.customStatement('PRAGMA busy_timeout = 200');
+      await localDb.customStatement(
+        "INSERT INTO user_entity (id, name, email) VALUES ('owner-1', 'Test', 't@example.com')",
+      );
+      await localDb.customStatement('''
+        INSERT INTO remote_asset_entity (id, name, type, checksum, owner_id, visibility)
+        VALUES ('a1', 'a1.jpg', 1, 'sum-a1', 'owner-1', 0)
+      ''');
+      final localSvc = DbSyncService(s3Service: s3, dbPath: dbPath, db: localDb);
+
+      final records = <LogRecord>[];
+      final sub = Logger('DbSyncService').onRecord.listen(records.add);
+      addTearDown(sub.cancel);
+
+      final blocker = Drift(drift.DatabaseConnection(NativeDatabase(File(dbPath))));
+      final release = Completer<void>();
+      final blocking = blocker.transaction(() async {
+        await blocker.customSelect('SELECT COUNT(*) AS c FROM remote_asset_entity').get();
+        await release.future;
+      });
+
+      when(() => s3.tryGetObject('.meta/db-status.json')).thenAnswer((_) async => null);
+      when(() => s3.downloadAndDecompress('.meta/s3immich.db.gz', any())).thenAnswer((invocation) async {
+        final destPath = invocation.positionalArguments[1] as String;
+        final seed = Drift(drift.DatabaseConnection(NativeDatabase(File(destPath))));
+        await FaceMlSchema.ensureColumns(seed, vectorsDbPath: p.join(tempDir.path, 'seed_vectors.sqlite'));
+        await seed.close();
+      });
+      when(() => s3.uploadFileGzipped(any(), any())).thenAnswer((_) async {});
+      when(() => s3.putObject(any(), any(), contentType: any(named: 'contentType')))
+          .thenAnswer((_) async {});
+
+      await localSvc.push();
+
+      release.complete();
+      await blocking;
+      await blocker.close();
+
+      // Still uploaded — a stale-by-a-WAL db.gz beats no db.gz, and omitting
+      // the count degrades to the safe fallback rather than lying.
+      verify(() => s3.uploadFileGzipped('.meta/s3immich.db.gz', dbPath)).called(1);
+      final captured = verify(
+        () => s3.putObject('.meta/db-status.json', captureAny(), contentType: 'application/json'),
+      ).captured.single as Uint8List;
+      final decoded = jsonDecode(utf8.decode(captured)) as Map<String, dynamic>;
+      expect(decoded.containsKey('assetCount'), isFalse);
+      expect(decoded['lastModified'], isA<int>());
+
+      // Pins *why* the count is absent. Without these the test would also pass
+      // if the checkpoint had been skipped, or if the count query had failed
+      // and the omission were the pre-existing "count unavailable" path.
+      final warnings = records.where((r) => r.level == Level.WARNING).map((r) => r.message).toList();
+      expect(
+        warnings.any((m) => m.startsWith('WAL checkpoint blocked (busy=')),
+        isTrue,
+        reason: 'the held read transaction must be what blocked the checkpoint',
+      );
+      expect(
+        warnings,
+        contains('publishing .meta/db-status.json without an assetCount — the WAL checkpoint did not '
+            'complete, so the uploaded db.gz may hold fewer than 1 assets'),
+        reason: 'the count itself was available (1); only the checkpoint failed',
+      );
+    });
+
     test('push refuses to upload when pull-before-push throws', () async {
       // downloadAndDecompress throwing makes pull() rethrow, which is the
       // network-blip case: before this guard, push() logged a warning and
@@ -197,7 +350,8 @@ void main() {
       expect(
         severeMessages,
         contains('push() aborted — local remote_asset_entity count 0 is below '
-            'the remote assetCount 7075; refusing to shrink .meta/s3immich.db.gz'),
+            'the remote assetCount 7075; refusing to shrink .meta/s3immich.db.gz. '
+            'Cleared dbLastSyncTime so the next pull() re-downloads from S3'),
       );
     });
 
@@ -227,6 +381,58 @@ void main() {
       await localSvc.push();
 
       verify(() => s3.uploadFileGzipped('.meta/s3immich.db.gz', '/tmp/test.db')).called(1);
+    });
+
+    test('push clears the stored sync time when it refuses a count shortfall', () async {
+      // The recovery half of the shrink guard. S3 is the source of truth and
+      // the merge is additive, so a local DB below the published count is stale
+      // or damaged and the remedy is a full re-pull. Without clearing the sync
+      // time the refusal is permanent: dbLastSyncTime is already at or past the
+      // remote's lastModified, so every later pull() reports upToDate, nothing
+      // re-downloads, and the device refuses every push forever.
+      final localDb = Drift(drift.DatabaseConnection(NativeDatabase.memory()));
+      await FaceMlSchema.ensureColumns(localDb, vectorsDbPath: ':memory:');
+      final localSvc = DbSyncService(s3Service: s3, dbPath: '/tmp/test.db', db: localDb);
+      addTearDown(localDb.close);
+
+      final syncTime = DateTime.utc(2026, 8, 31, 8);
+      await Store.put(StoreKey.dbLastSyncTime, syncTime.toIso8601String());
+      final statusJson = utf8.encode(
+        '{"lastModified":${syncTime.millisecondsSinceEpoch},"assetCount":7075}',
+      );
+      when(() => s3.tryGetObject('.meta/db-status.json')).thenAnswer((_) async => statusJson);
+      when(() => s3.uploadFileGzipped(any(), any())).thenAnswer((_) async {});
+      when(() => s3.putObject(any(), any(), contentType: any(named: 'contentType')))
+          .thenAnswer((_) async {});
+
+      await localSvc.push();
+
+      verifyNever(() => s3.uploadFileGzipped(any(), any()));
+      expect(Store.tryGet(StoreKey.dbLastSyncTime), isNull);
+    });
+
+    test('push leaves the stored sync time alone when the pull guard refuses', () async {
+      // Clearing it here would mask a failing pull behind an endless
+      // re-download: the pull itself threw, so nothing suggests the local DB is
+      // the stale side, and forcing a full re-merge every cycle would just burn
+      // bandwidth on the same failure.
+      final localDb = Drift(drift.DatabaseConnection(NativeDatabase.memory()));
+      await FaceMlSchema.ensureColumns(localDb, vectorsDbPath: ':memory:');
+      final localSvc = DbSyncService(s3Service: s3, dbPath: '/tmp/test.db', db: localDb);
+      addTearDown(localDb.close);
+
+      final syncTime = DateTime.utc(2026, 8, 31, 8);
+      await Store.put(StoreKey.dbLastSyncTime, syncTime.toIso8601String());
+      when(() => s3.tryGetObject('.meta/db-status.json')).thenAnswer((_) async => null);
+      when(() => s3.downloadAndDecompress(any(), any())).thenThrow(Exception('connection reset'));
+      when(() => s3.uploadFileGzipped(any(), any())).thenAnswer((_) async {});
+      when(() => s3.putObject(any(), any(), contentType: any(named: 'contentType')))
+          .thenAnswer((_) async {});
+
+      await localSvc.push();
+
+      verifyNever(() => s3.uploadFileGzipped(any(), any()));
+      expect(Store.tryGet(StoreKey.dbLastSyncTime), syncTime.toIso8601String());
     });
 
     test('push refuses to upload when the local asset count cannot be established', () async {
@@ -307,7 +513,8 @@ void main() {
       expect(
         severeMessages,
         contains('push() aborted — the remote status file carries no assetCount and the local '
-            'count is 0; refusing to overwrite .meta/s3immich.db.gz'),
+            'count is 0; refusing to overwrite .meta/s3immich.db.gz. '
+            'Cleared dbLastSyncTime so the next pull() re-downloads from S3'),
       );
     });
 
@@ -452,7 +659,8 @@ void main() {
       expect(
         severeMessages,
         contains('push() aborted — the remote status file carries no assetCount and the local '
-            'count is 0; refusing to overwrite .meta/s3immich.db.gz'),
+            'count is 0; refusing to overwrite .meta/s3immich.db.gz. '
+            'Cleared dbLastSyncTime so the next pull() re-downloads from S3'),
       );
       expect(
         severeMessages.any((m) => m.startsWith('push() aborted — pull-before-push')),
@@ -503,7 +711,8 @@ void main() {
       expect(
         severeMessages,
         contains('push() aborted — the remote status file carries no assetCount and the local '
-            'count is 0; refusing to overwrite .meta/s3immich.db.gz'),
+            'count is 0; refusing to overwrite .meta/s3immich.db.gz. '
+            'Cleared dbLastSyncTime so the next pull() re-downloads from S3'),
       );
     });
 
@@ -539,7 +748,8 @@ void main() {
       expect(
         severeMessages,
         contains('push() aborted — local remote_asset_entity count 0 is below '
-            'the remote assetCount 7075; refusing to shrink .meta/s3immich.db.gz'),
+            'the remote assetCount 7075; refusing to shrink .meta/s3immich.db.gz. '
+            'Cleared dbLastSyncTime so the next pull() re-downloads from S3'),
       );
     });
 
