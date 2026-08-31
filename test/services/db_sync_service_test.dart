@@ -375,6 +375,128 @@ void main() {
       verify(() => s3.uploadFileGzipped('.meta/s3immich.db.gz', '/tmp/test.db')).called(1);
     });
 
+    test('push uploads when a remote status file carries no assetCount and the local DB is not empty', () async {
+      // Decision-table row 5: assetCount unknown, status file present, local
+      // count > 0 -> allow. Without this test a regression widening the
+      // fallback's `localCount == 0` to `localCount >= 0` would refuse every
+      // push against an older writer's status file and nothing would fail.
+      final localDb = Drift(drift.DatabaseConnection(NativeDatabase.memory()));
+      await FaceMlSchema.ensureColumns(localDb, vectorsDbPath: ':memory:');
+      await localDb.customStatement(
+        "INSERT INTO user_entity (id, name, email) VALUES ('owner-1', 'Test', 't@example.com')",
+      );
+      await localDb.customStatement('''
+        INSERT INTO remote_asset_entity (id, name, type, checksum, owner_id, visibility)
+        VALUES ('a1', 'a1.jpg', 1, 'sum-a1', 'owner-1', 0)
+      ''');
+      final localSvc = DbSyncService(s3Service: s3, dbPath: '/tmp/test.db', db: localDb);
+      addTearDown(localDb.close);
+
+      final syncTime = DateTime.utc(2026, 8, 31, 8);
+      await Store.put(StoreKey.dbLastSyncTime, syncTime.toIso8601String());
+      final statusJson = utf8.encode('{"lastModified":${syncTime.millisecondsSinceEpoch}}');
+      when(() => s3.getObject('.meta/db-status.json')).thenAnswer((_) async => statusJson);
+      when(() => s3.uploadFileGzipped(any(), any())).thenAnswer((_) async {});
+      when(() => s3.putObject(any(), any(), contentType: any(named: 'contentType')))
+          .thenAnswer((_) async {});
+
+      await localSvc.push();
+
+      verify(() => s3.uploadFileGzipped('.meta/s3immich.db.gz', '/tmp/test.db')).called(1);
+    });
+
+    test('push refuses an empty local DB when the remote status file is corrupt JSON', () async {
+      // A status file that exists but cannot be parsed — a truncated write or a
+      // partial upload — must classify as decision-table row 4 (status
+      // present, assetCount unknown) and refuse, NOT as row 6 (no status file,
+      // bootstrapping a fresh bucket) and allow. Misclassifying it reopens the
+      // 2026-08-31 wipe through a different door: an empty local DB
+      // overwriting a populated remote.
+      final localDb = Drift(drift.DatabaseConnection(NativeDatabase.memory()));
+      await FaceMlSchema.ensureColumns(localDb, vectorsDbPath: ':memory:');
+      final localSvc = DbSyncService(s3Service: s3, dbPath: '/tmp/test.db', db: localDb);
+      addTearDown(localDb.close);
+
+      final records = <LogRecord>[];
+      final sub = Logger('DbSyncService').onRecord.listen(records.add);
+      addTearDown(sub.cancel);
+
+      // Truncated mid-write: valid UTF-8, invalid JSON.
+      when(() => s3.getObject('.meta/db-status.json'))
+          .thenAnswer((_) async => utf8.encode('{"lastModified":'));
+      // No parseable lastModified, so pull() cannot take the up-to-date
+      // short-circuit and downloads instead; seed a valid empty remote DB so
+      // the merge succeeds and push() reaches the shrink guard.
+      when(() => s3.downloadAndDecompress('.meta/s3immich.db.gz', any())).thenAnswer((invocation) async {
+        final destPath = invocation.positionalArguments[1] as String;
+        final seed = Drift(drift.DatabaseConnection(NativeDatabase(File(destPath))));
+        await FaceMlSchema.ensureColumns(seed, vectorsDbPath: ':memory:');
+        await seed.close();
+      });
+      when(() => s3.uploadFileGzipped(any(), any())).thenAnswer((_) async {});
+      when(() => s3.putObject(any(), any(), contentType: any(named: 'contentType')))
+          .thenAnswer((_) async {});
+
+      await localSvc.push();
+
+      verifyNever(() => s3.uploadFileGzipped(any(), any()));
+      // The merge really did run, so this is not an early abort masquerading as
+      // the guard: pull() reported merged and push() got as far as the guard.
+      verify(() => s3.downloadAndDecompress('.meta/s3immich.db.gz', any())).called(1);
+
+      final severeMessages = records.where((r) => r.level == Level.SEVERE).map((r) => r.message).toList();
+      // Row 4's message is reachable only through the fallback branch, which
+      // requires remoteStatusFound == true. The otherwise-identical row 6 test
+      // above (getObject throws instead) uploads, so this message is proof the
+      // corrupt file was classified as "status present", not "no status file".
+      expect(
+        severeMessages,
+        contains('push() aborted — the remote status file carries no assetCount and the local '
+            'count is 0; refusing to overwrite .meta/s3immich.db.gz'),
+      );
+      expect(
+        severeMessages.any((m) => m.startsWith('push() aborted — pull-before-push')),
+        isFalse,
+        reason: 'the abort must come from the count comparison, not the pull guard',
+      );
+    });
+
+    test('push compares against an assetCount that JSON-encoded the number as a double', () async {
+      // A writer that emitted 7075.0 still carries a usable count; degrading it
+      // to "unknown" would drop a populated remote down to the weaker fallback.
+      final localDb = Drift(drift.DatabaseConnection(NativeDatabase.memory()));
+      await FaceMlSchema.ensureColumns(localDb, vectorsDbPath: ':memory:');
+      final localSvc = DbSyncService(s3Service: s3, dbPath: '/tmp/test.db', db: localDb);
+      addTearDown(localDb.close);
+
+      final records = <LogRecord>[];
+      final sub = Logger('DbSyncService').onRecord.listen(records.add);
+      addTearDown(sub.cancel);
+
+      final syncTime = DateTime.utc(2026, 8, 31, 8);
+      await Store.put(StoreKey.dbLastSyncTime, syncTime.toIso8601String());
+      final statusJson = utf8.encode(
+        '{"lastModified":${syncTime.millisecondsSinceEpoch},"assetCount":7075.0}',
+      );
+      when(() => s3.getObject('.meta/db-status.json')).thenAnswer((_) async => statusJson);
+      when(() => s3.uploadFileGzipped(any(), any())).thenAnswer((_) async {});
+      when(() => s3.putObject(any(), any(), contentType: any(named: 'contentType')))
+          .thenAnswer((_) async {});
+
+      await localSvc.push();
+
+      verifyNever(() => s3.uploadFileGzipped(any(), any()));
+
+      // The exact-count branch, with the double narrowed to 7075 — not the
+      // weaker "no assetCount" fallback, and not "7075.0" in the message.
+      final severeMessages = records.where((r) => r.level == Level.SEVERE).map((r) => r.message).toList();
+      expect(
+        severeMessages,
+        contains('push() aborted — local remote_asset_entity count 0 is below '
+            'the remote assetCount 7075; refusing to shrink .meta/s3immich.db.gz'),
+      );
+    });
+
     test('pull does nothing when the remote status shows no changes since last local sync', () async {
       final sameTime = DateTime.utc(2024, 1, 5, 12);
       await Store.put(StoreKey.dbLastSyncTime, sameTime.toIso8601String());

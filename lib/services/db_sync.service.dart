@@ -210,7 +210,10 @@ class DbSyncService {
       // assetCount lets another device's push() compare without downloading the
       // DB. Omitted rather than guessed when the count is unavailable; readers
       // treat a missing field as unknown. Reuses the count the shrink guard
-      // above already took, so what is published is exactly what was checked.
+      // above took, so the number published is the one the guard validated.
+      // It was read before the upload, so a concurrent insert during the
+      // upload makes it under-report — benign, and the safer direction:
+      // over-reporting would deadlock a complete device into refusing forever.
       final statusJson = utf8.encode(localCount == null
           ? '{"lastModified":$ms}'
           : '{"lastModified":$ms,"assetCount":$localCount}');
@@ -241,18 +244,27 @@ class DbSyncService {
       bool remoteStatusFound = false;
       try {
         final statusBytes = await _s3Service.getObject(_statusKey);
+        // Recorded on a successful fetch, deliberately before any parsing: a
+        // status file that exists but is corrupt (a truncated write, a partial
+        // upload) still shows a remote DB is probably there. push()'s shrink
+        // guard must read that as "status present, assetCount unknown" and
+        // refuse an empty local DB, not as a fresh bucket with nothing to lose
+        // — which would let a corrupt status file reopen the 2026-08-31 wipe.
+        remoteStatusFound = true;
         final statusJson = utf8.decode(statusBytes is Uint8List
             ? statusBytes
             : Uint8List.fromList(statusBytes));
         final decoded = jsonDecode(statusJson) as Map<String, dynamic>;
-        remoteStatusFound = true;
         final ms = decoded['lastModified'];
         if (ms is int) {
           remoteModified = DateTime.fromMillisecondsSinceEpoch(ms, isUtc: true);
         }
         final count = decoded['assetCount'];
-        if (count is int) {
-          remoteAssetCount = count;
+        // num, not int: a writer that JSON-encoded the count as 7075.0 still
+        // carries a usable number. A non-numeric value is genuinely malformed,
+        // and "unknown" is the right reading of it.
+        if (count is num) {
+          remoteAssetCount = count.toInt();
         }
         _log.info('remote lastModified=$remoteModified assetCount=$remoteAssetCount '
             'lastSyncTime=$lastSyncTime');
