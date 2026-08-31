@@ -123,8 +123,14 @@ class DbSyncService {
     await service.push();
   }
 
-  /// Row count of the local `remote_asset_entity`, or null when this service
-  /// has no Drift DB attached (test-only — [register] always supplies one).
+  /// Row count of the local `remote_asset_entity`.
+  ///
+  /// Null means the count could not be established, from either of two
+  /// origins: the `SELECT COUNT(*)` failed (logged, not rethrown) — the only
+  /// one reachable in production — or this service has no Drift DB attached,
+  /// which `push()` already returns before reaching, since a db-less service
+  /// makes `pull()` report `noLocalDb` and that does not prove local is
+  /// current. Callers must treat null as "cannot compare", never as zero.
   Future<int?> _localAssetCount() async {
     final db = _db;
     if (db == null) {
