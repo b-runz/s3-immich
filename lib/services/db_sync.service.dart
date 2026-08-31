@@ -127,7 +127,9 @@ class DbSyncService {
   /// has no Drift DB attached (test-only — [register] always supplies one).
   Future<int?> _localAssetCount() async {
     final db = _db;
-    if (db == null) return null;
+    if (db == null) {
+      return null;
+    }
     try {
       final rows = await db.customSelect('SELECT COUNT(*) AS c FROM remote_asset_entity').get();
       return rows.isEmpty ? 0 : (rows.first.data['c'] as int? ?? 0);
