@@ -428,15 +428,19 @@ def apply_pragmas(conn: sqlite3.Connection) -> None:
     conn.execute("PRAGMA temp_store = MEMORY")
 
 
-def set_schema_version(conn: sqlite3.Connection, version: int = 30) -> None:
-    """Stamps the generated DB's PRAGMA user_version. Bumped 29 -> 30 for the
-    scan-tracking-simplification redesign (dates switched from epoch-ms
-    INTEGER to ISO-8601 TEXT; presence tracking switched from three per-kind
-    tables to one asset_scan_entity table) — a breaking, coordinated format
-    change. The phone's DbSyncService merge code refuses to merge a remote DB
-    reporting a version below its own minimum, so this bump must happen
-    whenever a phone-incompatible format change like this one lands; bump by
-    exactly 1 next time, don't reuse a version number."""
+def set_schema_version(conn: sqlite3.Connection, version: int = 28) -> None:
+    """Stamps the generated DB's PRAGMA user_version to match the phone's Drift
+    schemaVersion.
+
+    Nothing reads this value. It used to be a coordinated handshake: the phone's
+    DbSyncService refused to merge a remote DB reporting less than its own
+    minimum, so this counter had to be bumped on every phone-incompatible format
+    change. That gate was removed on 2026-08-31 — it refused by returning rather
+    than throwing, so a refusal looked like a successful pull and let push()
+    publish an empty DB over 7,075 assets. Schema compatibility is now handled
+    operationally: wipe the phone, update S3, pull. The field is kept only so a
+    generated file is self-describing; keep it equal to Drift's schemaVersion.
+    """
     conn.execute(f"PRAGMA user_version = {version}")
 
 
@@ -474,7 +478,7 @@ class DbBuilder:
         apply_pragmas(self._conn)
         if create:
             self._create_schema()
-            set_schema_version(self._conn, 30)
+            set_schema_version(self._conn)
 
     def _create_schema(self):
         for stmt in _ALL_TABLES:

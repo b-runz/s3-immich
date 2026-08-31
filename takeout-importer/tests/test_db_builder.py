@@ -79,17 +79,16 @@ class DbBuilderScanPresenceTableTest(unittest.TestCase):
         self.assertGreater(by_name["kind"][5], 0)
         db.close()
 
-    def test_schema_version_bumped_for_the_breaking_scan_tracking_format_change(self):
-        # Regression test: this redesign is a breaking, coordinated format
-        # change (epoch-ms -> ISO-8601 dates; three per-kind presence tables
-        # -> one asset_scan_entity table). The phone's DbSyncService merge
-        # code refuses to merge a remote DB below its own minimum required
-        # version, so the schema version this DB reports must have been
-        # bumped past the pre-redesign value (29) for that guard to work.
+    def test_schema_version_matches_the_phones_drift_schema_version(self):
+        # The importer and the phone both stamp PRAGMA user_version, and they
+        # used to disagree: Drift wrote 28 (its own schemaVersion) while this
+        # builder wrote 30 (a separate "wire format" counter). Nothing reads the
+        # field any more — the phone's merge gate that did was removed — so the
+        # two writers now agree on one number instead of drifting apart again.
+        # See docs/superpowers/specs/2026-08-31-v28-schema-consolidation-design.md.
         db = DbBuilder(":memory:")
         version = db.conn().execute("PRAGMA user_version").fetchone()[0]
-        self.assertEqual(version, 30)
-        self.assertGreater(version, 29)
+        self.assertEqual(version, 28)
         db.close()
 
     def test_mark_scanned_records_presence_even_with_no_results_found(self):
