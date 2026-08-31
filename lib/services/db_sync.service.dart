@@ -125,11 +125,21 @@ class DbSyncService {
 
   Future<void> push() async {
     _log.info('push() started');
-    // Always merge remote rows first so we never overwrite S3 with a subset.
+    // Pull first so the local DB is a superset of the remote, then refuse to
+    // upload if that did not actually happen. The refusal is the point: a pull
+    // that throws leaves the local DB an unknown subset, and uploading it
+    // anyway is how an empty DB replaced 7,075 assets on 2026-08-31.
+    final PullResult pullResult;
     try {
-      await pull();
+      pullResult = await pull();
     } catch (e, st) {
-      _log.warning('pull-before-push failed', e, st);
+      _log.severe('push() aborted — pull-before-push failed, refusing to upload', e, st);
+      return;
+    }
+    if (!pullResult.provesLocalIsCurrent) {
+      _log.severe('push() aborted — pull-before-push did not complete '
+          '(${pullResult.outcome.name}), refusing to upload');
+      return;
     }
     try {
       await _s3Service.uploadFileGzipped(_remoteKey, _dbPath);

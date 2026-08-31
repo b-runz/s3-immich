@@ -55,18 +55,76 @@ void main() {
 
   group('DbSyncService', () {
     test('push uploads the gzip-compressed db to the remote key and writes a status file', () async {
-      // push() merges remote first (pull-before-push); let that fail silently
-      // like it does in production when there is nothing to merge yet.
+      // push() merges remote first (pull-before-push) and only uploads once
+      // that merge actually happened, so this needs a real local db (not the
+      // bare `svc` fixture, which has none and reports PullOutcome.noLocalDb).
+      final localDb = Drift(drift.DatabaseConnection(NativeDatabase.memory()));
+      await FaceMlSchema.ensureColumns(localDb, vectorsDbPath: ':memory:');
+      final localSvc = DbSyncService(s3Service: s3, dbPath: '/tmp/test.db', db: localDb);
+      addTearDown(localDb.close);
+
       when(() => s3.getObject('.meta/db-status.json')).thenThrow(Exception('NoSuchKey'));
+      when(() => s3.downloadAndDecompress('.meta/s3immich.db.gz', any())).thenAnswer((invocation) async {
+        final destPath = invocation.positionalArguments[1] as String;
+        final seed = Drift(drift.DatabaseConnection(NativeDatabase(File(destPath))));
+        await FaceMlSchema.ensureColumns(seed, vectorsDbPath: ':memory:');
+        await seed.close();
+      });
       when(() => s3.uploadFileGzipped(any(), any())).thenAnswer((_) async {});
       when(
         () => s3.putObject(any(), any(), contentType: any(named: 'contentType')),
       ).thenAnswer((_) async {});
 
-      await svc.push();
+      await localSvc.push();
 
       verify(() => s3.uploadFileGzipped('.meta/s3immich.db.gz', '/tmp/test.db')).called(1);
       verify(() => s3.putObject('.meta/db-status.json', any(), contentType: 'application/json')).called(1);
+    });
+
+    test('push refuses to upload when pull-before-push throws', () async {
+      // downloadAndDecompress throwing makes pull() rethrow, which is the
+      // network-blip case: before this guard, push() logged a warning and
+      // uploaded anyway, publishing a DB that had merged nothing.
+      final localDb = Drift(drift.DatabaseConnection(NativeDatabase.memory()));
+      await FaceMlSchema.ensureColumns(localDb, vectorsDbPath: ':memory:');
+      final localSvc = DbSyncService(s3Service: s3, dbPath: '/tmp/test.db', db: localDb);
+      addTearDown(localDb.close);
+
+      when(() => s3.getObject('.meta/db-status.json')).thenThrow(Exception('NoSuchKey'));
+      when(() => s3.downloadAndDecompress(any(), any())).thenThrow(Exception('connection reset'));
+      when(() => s3.uploadFileGzipped(any(), any())).thenAnswer((_) async {});
+      when(() => s3.putObject(any(), any(), contentType: any(named: 'contentType')))
+          .thenAnswer((_) async {});
+
+      await localSvc.push();
+
+      verifyNever(() => s3.uploadFileGzipped(any(), any()));
+      verifyNever(() => s3.putObject(any(), any(), contentType: any(named: 'contentType')));
+    });
+
+    test('push still uploads on the normal path', () async {
+      // Same re-fixture as above: `svc` has no db, so pull() would report
+      // noLocalDb and the new guard would refuse the upload regardless of
+      // whether this specific test is exercising the guard.
+      final localDb = Drift(drift.DatabaseConnection(NativeDatabase.memory()));
+      await FaceMlSchema.ensureColumns(localDb, vectorsDbPath: ':memory:');
+      final localSvc = DbSyncService(s3Service: s3, dbPath: '/tmp/test.db', db: localDb);
+      addTearDown(localDb.close);
+
+      when(() => s3.getObject('.meta/db-status.json')).thenThrow(Exception('NoSuchKey'));
+      when(() => s3.downloadAndDecompress('.meta/s3immich.db.gz', any())).thenAnswer((invocation) async {
+        final destPath = invocation.positionalArguments[1] as String;
+        final seed = Drift(drift.DatabaseConnection(NativeDatabase(File(destPath))));
+        await FaceMlSchema.ensureColumns(seed, vectorsDbPath: ':memory:');
+        await seed.close();
+      });
+      when(() => s3.uploadFileGzipped(any(), any())).thenAnswer((_) async {});
+      when(() => s3.putObject(any(), any(), contentType: any(named: 'contentType')))
+          .thenAnswer((_) async {});
+
+      await localSvc.push();
+
+      verify(() => s3.uploadFileGzipped('.meta/s3immich.db.gz', '/tmp/test.db')).called(1);
     });
 
     test('pull does nothing when the remote status shows no changes since last local sync', () async {
@@ -575,14 +633,29 @@ void main() {
     });
 
     test('push logs and stops before writing the status file when the gzip upload itself fails', () async {
+      // Needs pull-before-push to actually succeed (PullOutcome.merged) so the
+      // new guard lets push() reach the upload call this test is about; the
+      // bare `svc` fixture has no db and would be refused before ever getting
+      // there.
+      final localDb = Drift(drift.DatabaseConnection(NativeDatabase.memory()));
+      await FaceMlSchema.ensureColumns(localDb, vectorsDbPath: ':memory:');
+      final localSvc = DbSyncService(s3Service: s3, dbPath: '/tmp/test.db', db: localDb);
+      addTearDown(localDb.close);
+
       final records = <LogRecord>[];
       final sub = Logger('DbSyncService').onRecord.listen(records.add);
       addTearDown(sub.cancel);
 
       when(() => s3.getObject('.meta/db-status.json')).thenThrow(Exception('NoSuchKey'));
+      when(() => s3.downloadAndDecompress('.meta/s3immich.db.gz', any())).thenAnswer((invocation) async {
+        final destPath = invocation.positionalArguments[1] as String;
+        final seed = Drift(drift.DatabaseConnection(NativeDatabase(File(destPath))));
+        await FaceMlSchema.ensureColumns(seed, vectorsDbPath: ':memory:');
+        await seed.close();
+      });
       when(() => s3.uploadFileGzipped(any(), any())).thenThrow(Exception('connection reset'));
 
-      await svc.push();
+      await localSvc.push();
 
       // push()'s *own* dbLastSyncTime write (right after a successful upload)
       // must not run — but note the internal `await pull();` call above it
@@ -597,18 +670,18 @@ void main() {
       expect(severeMessages, contains('push() failed to upload db.gz'));
     });
 
-    test('push logs a warning and still proceeds when the pull-before-push step fails', () async {
+    test('push aborts without uploading when the pull-before-push step throws', () async {
       final records = <LogRecord>[];
       final sub = Logger('DbSyncService').onRecord.listen(records.add);
       addTearDown(sub.cancel);
 
       // An unparseable stored sync time makes pull()'s own DateTime.parse
       // throw, which is not caught internally and propagates out of pull() —
-      // that's what push()'s own catch (e, st) around `await pull();` (Step 3
-      // below) is there to catch. (A malformed-JSON *status* object would not
-      // work for this test: pull()'s inner try/catch around the status fetch
-      // only logs a warning and continues — it doesn't rethrow — so pull()
-      // would complete normally rather than throwing.)
+      // exercising the abort path via a different throw site than the
+      // downloadAndDecompress-throws test above (this one throws before
+      // pull() ever looks at `_db`, so the bare `svc` fixture is fine here).
+      // push() must now treat this the same way: abort and never upload,
+      // rather than the old behaviour of warning and proceeding anyway.
       await Store.put(StoreKey.dbLastSyncTime, 'not-a-valid-timestamp');
       when(() => s3.uploadFileGzipped(any(), any())).thenAnswer((_) async {});
       when(
@@ -617,24 +690,37 @@ void main() {
 
       await svc.push();
 
-      verify(() => s3.uploadFileGzipped('.meta/s3immich.db.gz', '/tmp/test.db')).called(1);
+      verifyNever(() => s3.uploadFileGzipped(any(), any()));
 
-      final warnings = records.where((r) => r.level == Level.WARNING).map((r) => r.message).toList();
-      expect(warnings, contains('pull-before-push failed'));
+      final severeMessages = records.where((r) => r.level == Level.SEVERE).map((r) => r.message).toList();
+      expect(severeMessages, contains('push() aborted — pull-before-push failed, refusing to upload'));
     });
 
     test('push logs a completion line on the happy path', () async {
+      // Needs pull-before-push to succeed so push() reaches the completion
+      // log line at all; see the note on the upload-fails test above.
+      final localDb = Drift(drift.DatabaseConnection(NativeDatabase.memory()));
+      await FaceMlSchema.ensureColumns(localDb, vectorsDbPath: ':memory:');
+      final localSvc = DbSyncService(s3Service: s3, dbPath: '/tmp/test.db', db: localDb);
+      addTearDown(localDb.close);
+
       final records = <LogRecord>[];
       final sub = Logger('DbSyncService').onRecord.listen(records.add);
       addTearDown(sub.cancel);
 
       when(() => s3.getObject('.meta/db-status.json')).thenThrow(Exception('NoSuchKey'));
+      when(() => s3.downloadAndDecompress('.meta/s3immich.db.gz', any())).thenAnswer((invocation) async {
+        final destPath = invocation.positionalArguments[1] as String;
+        final seed = Drift(drift.DatabaseConnection(NativeDatabase(File(destPath))));
+        await FaceMlSchema.ensureColumns(seed, vectorsDbPath: ':memory:');
+        await seed.close();
+      });
       when(() => s3.uploadFileGzipped(any(), any())).thenAnswer((_) async {});
       when(
         () => s3.putObject(any(), any(), contentType: any(named: 'contentType')),
       ).thenAnswer((_) async {});
 
-      await svc.push();
+      await localSvc.push();
 
       final infoMessages = records.where((r) => r.level == Level.INFO).map((r) => r.message).toList();
       expect(infoMessages, contains('push() started'));
@@ -654,14 +740,28 @@ void main() {
       });
 
       test('points the registered service at <documentsPath>/immich.sqlite', () async {
+        // register() always supplies a real db, so pull-before-push must
+        // actually succeed (PullOutcome.merged) for push() to reach the
+        // upload this test is asserting on. Use a fresh local db rather than
+        // the shared module-level `db` so this merge doesn't leak state into
+        // other tests.
+        final localDb = Drift(drift.DatabaseConnection(NativeDatabase.memory()));
+        await FaceMlSchema.ensureColumns(localDb, vectorsDbPath: ':memory:');
+        addTearDown(localDb.close);
+
         when(() => s3.getObject('.meta/db-status.json')).thenThrow(Exception('NoSuchKey'));
-        when(() => s3.downloadAndDecompress(any(), any())).thenThrow(Exception('NoSuchKey'));
+        when(() => s3.downloadAndDecompress('.meta/s3immich.db.gz', any())).thenAnswer((invocation) async {
+          final destPath = invocation.positionalArguments[1] as String;
+          final seed = Drift(drift.DatabaseConnection(NativeDatabase(File(destPath))));
+          await FaceMlSchema.ensureColumns(seed, vectorsDbPath: ':memory:');
+          await seed.close();
+        });
         when(() => s3.uploadFileGzipped(any(), any())).thenAnswer((_) async {});
         when(
           () => s3.putObject(any(), any(), contentType: any(named: 'contentType')),
         ).thenAnswer((_) async {});
 
-        DbSyncService.register(drift: db, s3Service: s3, documentsPath: '/docs');
+        DbSyncService.register(drift: localDb, s3Service: s3, documentsPath: '/docs');
         await DbSyncService.instance!.push();
 
         verify(() => s3.uploadFileGzipped('.meta/s3immich.db.gz', p.join('/docs', 'immich.sqlite'))).called(1);
@@ -686,12 +786,26 @@ void main() {
       });
 
       test('pushes through the registered service when this isolate has one', () async {
+        // The bare `svc` fixture has no db, so pull() would report
+        // noLocalDb and the new guard would refuse the upload; use a
+        // service with a real db so pull-before-push actually succeeds.
+        final localDb = Drift(drift.DatabaseConnection(NativeDatabase.memory()));
+        await FaceMlSchema.ensureColumns(localDb, vectorsDbPath: ':memory:');
+        final localSvc = DbSyncService(s3Service: s3, dbPath: '/tmp/test.db', db: localDb);
+        addTearDown(localDb.close);
+
         when(() => s3.getObject('.meta/db-status.json')).thenThrow(Exception('NoSuchKey'));
+        when(() => s3.downloadAndDecompress('.meta/s3immich.db.gz', any())).thenAnswer((invocation) async {
+          final destPath = invocation.positionalArguments[1] as String;
+          final seed = Drift(drift.DatabaseConnection(NativeDatabase(File(destPath))));
+          await FaceMlSchema.ensureColumns(seed, vectorsDbPath: ':memory:');
+          await seed.close();
+        });
         when(() => s3.uploadFileGzipped(any(), any())).thenAnswer((_) async {});
         when(
           () => s3.putObject(any(), any(), contentType: any(named: 'contentType')),
         ).thenAnswer((_) async {});
-        DbSyncService.instance = svc;
+        DbSyncService.instance = localSvc;
 
         await DbSyncService.pushFromInstance();
 
