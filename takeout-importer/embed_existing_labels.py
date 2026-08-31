@@ -62,6 +62,41 @@ How to run this on a fresh machine
      s3.upload_file('s3immich.db.gz', cfg.bucket, '.meta/s3immich.db.gz')
      "
 
+7. Republish `.meta/db-status.json`. Do not skip this — step 6 alone does
+   nothing for any phone, and loses the embeddings on the next backup cycle.
+
+   The phones gate their download on that file: DbSyncService.pull() only
+   re-downloads `.meta/s3immich.db.gz` when the status file's `lastModified`
+   is newer than the device's own last sync time. Leave it untouched and no
+   device ever fetches the DB step 6 just uploaded, so the first phone to
+   push() overwrites it with its own copy — which has no
+   label_embedding_entity rows for this backlog.
+
+   `assetCount` in that file is a safety mechanism, not decoration:
+   push() refuses to upload a DB holding fewer assets than the published
+   count, which is what stops an empty local DB replacing a populated
+   remote. So the number has to be read from the DB that was actually
+   uploaded, not carried over from an older run:
+     python -c "
+     import sqlite3
+     from config import TakeoutConfig
+     from db_builder import status_payload
+     from s3_uploader import build_s3_client
+     conn = sqlite3.connect('s3immich.db')
+     count = conn.execute('SELECT COUNT(*) FROM remote_asset_entity').fetchone()[0]
+     conn.close()
+     cfg = TakeoutConfig.from_env(require_s3=True)
+     s3 = build_s3_client(cfg)
+     s3.put_object(Bucket=cfg.bucket, Key='.meta/db-status.json',
+                   Body=status_payload(asset_count=count),
+                   ContentType='application/json')
+     print(f'db-status.json published, assetCount={count}')
+     "
+
+   Run it after step 6, never before: a status file pointing at a db.gz that
+   has not landed yet tells every phone to merge the old one and then treat
+   itself as up to date.
+
 Direct usage (if you already have a local DB file to backfill)
 ----------------------------------------------------------------
 python embed_existing_labels.py --db PATH
