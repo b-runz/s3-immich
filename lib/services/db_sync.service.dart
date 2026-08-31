@@ -163,6 +163,38 @@ class DbSyncService {
           '(${pullResult.outcome.name}), refusing to upload');
       return;
     }
+    // Refuse to publish a DB smaller than what is already on S3. A successful
+    // pull-before-push merges every remote row and the merge is additive, so
+    // local >= remote is an invariant here; a violation means the merge did not
+    // do what it claimed. No percentage threshold — the invariant is exact.
+    //
+    // Fails closed, matching the pull guard above: the check refuses unless it
+    // can prove local >= remote, so a count that could not be established is
+    // grounds to refuse rather than to skip the comparison. A null count here
+    // can only mean the count query failed — a service with no Drift DB makes
+    // pull() report noLocalDb, which the guard above has already returned on.
+    final localCount = await _localAssetCount();
+    final remoteCount = pullResult.remoteAssetCount;
+    if (remoteCount != null) {
+      if (localCount == null) {
+        _log.severe('push() aborted — could not establish the local asset count to compare '
+            'against the remote assetCount $remoteCount; refusing to overwrite $_remoteKey');
+        return;
+      }
+      if (localCount < remoteCount) {
+        _log.severe('push() aborted — local remote_asset_entity count $localCount is below '
+            'the remote assetCount $remoteCount; refusing to shrink $_remoteKey');
+        return;
+      }
+    } else if (pullResult.remoteStatusFound && (localCount == null || localCount == 0)) {
+      // No assetCount to compare against (status file written by a tool that
+      // predates the field), but a status file exists, so a remote DB probably
+      // does too: refuse when the local side is empty or unknown. A bucket with
+      // no status file at all is being bootstrapped and has nothing to lose.
+      _log.severe('push() aborted — the remote status file carries no assetCount and the local '
+          'count is ${localCount ?? 'unknown'}; refusing to overwrite $_remoteKey');
+      return;
+    }
     try {
       await _s3Service.uploadFileGzipped(_remoteKey, _dbPath);
     } catch (e, st) {
@@ -175,10 +207,10 @@ class DbSyncService {
     // timestamps without relying on the minio Last-Modified DateFormat parser.
     try {
       final ms = now.millisecondsSinceEpoch;
-      final localCount = await _localAssetCount();
       // assetCount lets another device's push() compare without downloading the
       // DB. Omitted rather than guessed when the count is unavailable; readers
-      // treat a missing field as unknown.
+      // treat a missing field as unknown. Reuses the count the shrink guard
+      // above already took, so what is published is exactly what was checked.
       final statusJson = utf8.encode(localCount == null
           ? '{"lastModified":$ms}'
           : '{"lastModified":$ms,"assetCount":$localCount}');

@@ -165,6 +165,216 @@ void main() {
       );
     });
 
+    test('push refuses to upload when the local DB holds fewer assets than the remote', () async {
+      // The exact 2026-08-31 wipe: a freshly installed app whose pull reported
+      // success but merged nothing, about to publish its empty DB.
+      final localDb = Drift(drift.DatabaseConnection(NativeDatabase.memory()));
+      await FaceMlSchema.ensureColumns(localDb, vectorsDbPath: ':memory:');
+      final localSvc = DbSyncService(s3Service: s3, dbPath: '/tmp/test.db', db: localDb);
+      addTearDown(localDb.close);
+
+      final records = <LogRecord>[];
+      final sub = Logger('DbSyncService').onRecord.listen(records.add);
+      addTearDown(sub.cancel);
+
+      final syncTime = DateTime.utc(2026, 8, 31, 8);
+      await Store.put(StoreKey.dbLastSyncTime, syncTime.toIso8601String());
+      final statusJson = utf8.encode(
+        '{"lastModified":${syncTime.millisecondsSinceEpoch},"assetCount":7075}',
+      );
+      when(() => s3.getObject('.meta/db-status.json')).thenAnswer((_) async => statusJson);
+      when(() => s3.uploadFileGzipped(any(), any())).thenAnswer((_) async {});
+      when(() => s3.putObject(any(), any(), contentType: any(named: 'contentType')))
+          .thenAnswer((_) async {});
+
+      await localSvc.push();
+
+      verifyNever(() => s3.uploadFileGzipped(any(), any()));
+
+      // Assert the count branch's own message: verifyNever alone would also
+      // pass if push() had aborted earlier, at the pull guard.
+      final severeMessages = records.where((r) => r.level == Level.SEVERE).map((r) => r.message).toList();
+      expect(
+        severeMessages,
+        contains('push() aborted — local remote_asset_entity count 0 is below '
+            'the remote assetCount 7075; refusing to shrink .meta/s3immich.db.gz'),
+      );
+    });
+
+    test('push uploads when the local count matches the remote count', () async {
+      final localDb = Drift(drift.DatabaseConnection(NativeDatabase.memory()));
+      await FaceMlSchema.ensureColumns(localDb, vectorsDbPath: ':memory:');
+      await localDb.customStatement(
+        "INSERT INTO user_entity (id, name, email) VALUES ('owner-1', 'Test', 't@example.com')",
+      );
+      await localDb.customStatement('''
+        INSERT INTO remote_asset_entity (id, name, type, checksum, owner_id, visibility)
+        VALUES ('a1', 'a1.jpg', 1, 'sum-a1', 'owner-1', 0)
+      ''');
+      final localSvc = DbSyncService(s3Service: s3, dbPath: '/tmp/test.db', db: localDb);
+      addTearDown(localDb.close);
+
+      final syncTime = DateTime.utc(2026, 8, 31, 8);
+      await Store.put(StoreKey.dbLastSyncTime, syncTime.toIso8601String());
+      final statusJson = utf8.encode(
+        '{"lastModified":${syncTime.millisecondsSinceEpoch},"assetCount":1}',
+      );
+      when(() => s3.getObject('.meta/db-status.json')).thenAnswer((_) async => statusJson);
+      when(() => s3.uploadFileGzipped(any(), any())).thenAnswer((_) async {});
+      when(() => s3.putObject(any(), any(), contentType: any(named: 'contentType')))
+          .thenAnswer((_) async {});
+
+      await localSvc.push();
+
+      verify(() => s3.uploadFileGzipped('.meta/s3immich.db.gz', '/tmp/test.db')).called(1);
+    });
+
+    test('push refuses to upload when the local asset count cannot be established', () async {
+      // Fails closed. The guard's job is to prove local >= remote, so a count
+      // query that failed proves nothing and is grounds to refuse, not to skip
+      // the comparison.
+      //
+      // Mechanism: drop remote_asset_entity from the local DB, which makes
+      // _localAssetCount()'s SELECT COUNT(*) fail (caught, logged, null) while
+      // leaving pull() intact — the up-to-date path below skips the download
+      // and merge entirely, and its _rehydrateMissingFaceVectors() reads
+      // asset_face_entity/vectors.face_vectors, never remote_asset_entity. The
+      // SEVERE assertions below are what prove the abort came from the count
+      // branch and not from the pull guard.
+      final localDb = Drift(drift.DatabaseConnection(NativeDatabase.memory()));
+      await FaceMlSchema.ensureColumns(localDb, vectorsDbPath: ':memory:');
+      await localDb.customStatement('PRAGMA foreign_keys = OFF');
+      await localDb.customStatement('DROP TABLE remote_asset_entity');
+      final localSvc = DbSyncService(s3Service: s3, dbPath: '/tmp/test.db', db: localDb);
+      addTearDown(localDb.close);
+
+      final records = <LogRecord>[];
+      final sub = Logger('DbSyncService').onRecord.listen(records.add);
+      addTearDown(sub.cancel);
+
+      final syncTime = DateTime.utc(2026, 8, 31, 8);
+      await Store.put(StoreKey.dbLastSyncTime, syncTime.toIso8601String());
+      final statusJson = utf8.encode(
+        '{"lastModified":${syncTime.millisecondsSinceEpoch},"assetCount":7075}',
+      );
+      when(() => s3.getObject('.meta/db-status.json')).thenAnswer((_) async => statusJson);
+      when(() => s3.uploadFileGzipped(any(), any())).thenAnswer((_) async {});
+      when(() => s3.putObject(any(), any(), contentType: any(named: 'contentType')))
+          .thenAnswer((_) async {});
+
+      await localSvc.push();
+
+      verifyNever(() => s3.uploadFileGzipped(any(), any()));
+
+      final severeMessages = records.where((r) => r.level == Level.SEVERE).map((r) => r.message).toList();
+      expect(
+        severeMessages,
+        contains('push() aborted — could not establish the local asset count to compare '
+            'against the remote assetCount 7075; refusing to overwrite .meta/s3immich.db.gz'),
+      );
+      expect(
+        severeMessages.any((m) => m.startsWith('push() aborted — pull-before-push')),
+        isFalse,
+        reason: 'the abort must come from the count comparison, not the pull guard',
+      );
+    });
+
+    test('push refuses an empty local DB when a remote status file exists without assetCount', () async {
+      // Older writer: no assetCount to compare against, but a status file
+      // proves a remote DB exists, so an empty local DB must not replace it.
+      final localDb = Drift(drift.DatabaseConnection(NativeDatabase.memory()));
+      await FaceMlSchema.ensureColumns(localDb, vectorsDbPath: ':memory:');
+      final localSvc = DbSyncService(s3Service: s3, dbPath: '/tmp/test.db', db: localDb);
+      addTearDown(localDb.close);
+
+      final records = <LogRecord>[];
+      final sub = Logger('DbSyncService').onRecord.listen(records.add);
+      addTearDown(sub.cancel);
+
+      final syncTime = DateTime.utc(2026, 8, 31, 8);
+      await Store.put(StoreKey.dbLastSyncTime, syncTime.toIso8601String());
+      final statusJson = utf8.encode('{"lastModified":${syncTime.millisecondsSinceEpoch}}');
+      when(() => s3.getObject('.meta/db-status.json')).thenAnswer((_) async => statusJson);
+      when(() => s3.uploadFileGzipped(any(), any())).thenAnswer((_) async {});
+      when(() => s3.putObject(any(), any(), contentType: any(named: 'contentType')))
+          .thenAnswer((_) async {});
+
+      await localSvc.push();
+
+      verifyNever(() => s3.uploadFileGzipped(any(), any()));
+
+      final severeMessages = records.where((r) => r.level == Level.SEVERE).map((r) => r.message).toList();
+      expect(
+        severeMessages,
+        contains('push() aborted — the remote status file carries no assetCount and the local '
+            'count is 0; refusing to overwrite .meta/s3immich.db.gz'),
+      );
+    });
+
+    test('push refuses an unknown local count when a remote status file exists without assetCount', () async {
+      // The same fallback branch as above, but with the local count
+      // unavailable rather than zero — "unknown" must be refused for exactly
+      // the reason zero is. Mechanism and branch proof: see the
+      // count-cannot-be-established test above.
+      final localDb = Drift(drift.DatabaseConnection(NativeDatabase.memory()));
+      await FaceMlSchema.ensureColumns(localDb, vectorsDbPath: ':memory:');
+      await localDb.customStatement('PRAGMA foreign_keys = OFF');
+      await localDb.customStatement('DROP TABLE remote_asset_entity');
+      final localSvc = DbSyncService(s3Service: s3, dbPath: '/tmp/test.db', db: localDb);
+      addTearDown(localDb.close);
+
+      final records = <LogRecord>[];
+      final sub = Logger('DbSyncService').onRecord.listen(records.add);
+      addTearDown(sub.cancel);
+
+      final syncTime = DateTime.utc(2026, 8, 31, 8);
+      await Store.put(StoreKey.dbLastSyncTime, syncTime.toIso8601String());
+      final statusJson = utf8.encode('{"lastModified":${syncTime.millisecondsSinceEpoch}}');
+      when(() => s3.getObject('.meta/db-status.json')).thenAnswer((_) async => statusJson);
+      when(() => s3.uploadFileGzipped(any(), any())).thenAnswer((_) async {});
+      when(() => s3.putObject(any(), any(), contentType: any(named: 'contentType')))
+          .thenAnswer((_) async {});
+
+      await localSvc.push();
+
+      verifyNever(() => s3.uploadFileGzipped(any(), any()));
+
+      final severeMessages = records.where((r) => r.level == Level.SEVERE).map((r) => r.message).toList();
+      expect(
+        severeMessages,
+        contains('push() aborted — the remote status file carries no assetCount and the local '
+            'count is unknown; refusing to overwrite .meta/s3immich.db.gz'),
+      );
+      expect(
+        severeMessages.any((m) => m.startsWith('push() aborted — pull-before-push')),
+        isFalse,
+        reason: 'the abort must come from the count comparison, not the pull guard',
+      );
+    });
+
+    test('push allows an empty local DB when the bucket has no status file at all', () async {
+      // Bootstrapping a fresh bucket: nothing to overwrite, so nothing to guard.
+      final localDb = Drift(drift.DatabaseConnection(NativeDatabase.memory()));
+      await FaceMlSchema.ensureColumns(localDb, vectorsDbPath: ':memory:');
+      final localSvc = DbSyncService(s3Service: s3, dbPath: '/tmp/test.db', db: localDb);
+      addTearDown(localDb.close);
+
+      when(() => s3.getObject('.meta/db-status.json')).thenThrow(Exception('NoSuchKey'));
+      when(() => s3.downloadAndDecompress('.meta/s3immich.db.gz', any())).thenAnswer((invocation) async {
+        final destPath = invocation.positionalArguments[1] as String;
+        final seed = Drift(drift.DatabaseConnection(NativeDatabase(File(destPath))));
+        await FaceMlSchema.ensureColumns(seed, vectorsDbPath: ':memory:');
+        await seed.close();
+      });
+      when(() => s3.uploadFileGzipped(any(), any())).thenAnswer((_) async {});
+      when(() => s3.putObject(any(), any(), contentType: any(named: 'contentType')))
+          .thenAnswer((_) async {});
+
+      await localSvc.push();
+
+      verify(() => s3.uploadFileGzipped('.meta/s3immich.db.gz', '/tmp/test.db')).called(1);
+    });
+
     test('pull does nothing when the remote status shows no changes since last local sync', () async {
       final sameTime = DateTime.utc(2024, 1, 5, 12);
       await Store.put(StoreKey.dbLastSyncTime, sameTime.toIso8601String());
