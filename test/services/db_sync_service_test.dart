@@ -383,6 +383,46 @@ void main() {
       verify(() => s3.uploadFileGzipped('.meta/s3immich.db.gz', '/tmp/test.db')).called(1);
     });
 
+    test('push uploads when the local count is above the remote count', () async {
+      // Decision-table row 3 away from its boundary. The matching-count test
+      // above pins only equality, so a regression from `<` to `!=` would pass
+      // every other case in this file; this one is what fails then. Strictly
+      // greater is also the normal state of affairs — a backup cycle adds local
+      // rows before push() publishes them.
+      final localDb = Drift(drift.DatabaseConnection(NativeDatabase.memory()));
+      await FaceMlSchema.ensureColumns(localDb, vectorsDbPath: ':memory:');
+      await localDb.customStatement(
+        "INSERT INTO user_entity (id, name, email) VALUES ('owner-1', 'Test', 't@example.com')",
+      );
+      for (final id in ['a1', 'a2', 'a3', 'a4']) {
+        await localDb.customStatement('''
+          INSERT INTO remote_asset_entity (id, name, type, checksum, owner_id, visibility)
+          VALUES ('$id', '$id.jpg', 1, 'sum-$id', 'owner-1', 0)
+        ''');
+      }
+      final localSvc = DbSyncService(s3Service: s3, dbPath: '/tmp/test.db', db: localDb);
+      addTearDown(localDb.close);
+
+      final syncTime = DateTime.utc(2026, 8, 31, 8);
+      await Store.put(StoreKey.dbLastSyncTime, syncTime.toIso8601String());
+      final statusJson = utf8.encode(
+        '{"lastModified":${syncTime.millisecondsSinceEpoch},"assetCount":2}',
+      );
+      when(() => s3.tryGetObject('.meta/db-status.json')).thenAnswer((_) async => statusJson);
+      when(() => s3.uploadFileGzipped(any(), any())).thenAnswer((_) async {});
+      when(() => s3.putObject(any(), any(), contentType: any(named: 'contentType')))
+          .thenAnswer((_) async {});
+
+      await localSvc.push();
+
+      verify(() => s3.uploadFileGzipped('.meta/s3immich.db.gz', '/tmp/test.db')).called(1);
+      final captured = verify(
+        () => s3.putObject('.meta/db-status.json', captureAny(), contentType: 'application/json'),
+      ).captured.single as Uint8List;
+      final decoded = jsonDecode(utf8.decode(captured)) as Map<String, dynamic>;
+      expect(decoded['assetCount'], 4);
+    });
+
     test('push clears the stored sync time when it refuses a count shortfall', () async {
       // The recovery half of the shrink guard. S3 is the source of truth and
       // the merge is additive, so a local DB below the published count is stale
