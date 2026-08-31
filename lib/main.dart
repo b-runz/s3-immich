@@ -107,9 +107,7 @@ void main() async {
     );
     print('[main] S3 configured=${s3Service.isConfigured}, documentsPath=${documentsDir.path}');
     if (s3Service.isConfigured) {
-      unawaited(dbSyncService.pull().catchError((e, st) {
-        print('[main] pull() top-level error: $e\n$st');
-      }));
+      unawaited(_startupPull(dbSyncService));
     } else {
       print('[main] S3 not configured — skipping pull');
     }
@@ -123,6 +121,26 @@ void main() async {
     ));
   } catch (error, stack) {
     runApp(BootstrapErrorWidget(error: error.toString(), stack: stack.toString()));
+  }
+}
+
+/// Runs the startup DB sync without blocking `runApp()`, logging rather than
+/// propagating a failure: launching offline or with S3 unreachable is routine,
+/// and the app is fully usable from the local DB until the next pull succeeds.
+///
+/// A `try`/`await` rather than `pull().catchError(...)`: `pull()` returns a
+/// [PullResult], so a `catchError` handler would have to produce one — and the
+/// only PullResult it could invent is a lie about what the pull established,
+/// which is exactly the confusion [PullResult] exists to remove. Before this
+/// was a plain function the handler returned nothing at all, which the analyzer
+/// flagged (body_might_complete_normally_catch_error) and which threw
+/// "The error handler of Future.catchError must return a value of the future's
+/// type" into the zone on every failed startup pull.
+Future<void> _startupPull(DbSyncService dbSyncService) async {
+  try {
+    await dbSyncService.pull();
+  } catch (e, st) {
+    print('[main] pull() top-level error: $e\n$st');
   }
 }
 
