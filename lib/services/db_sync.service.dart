@@ -10,6 +10,59 @@ import 'package:immich_mobile/entities/store.entity.dart';
 import 'package:immich_mobile/infrastructure/ml/face_ml_schema.dart';
 import 'package:immich_mobile/services/s3/s3_service.dart';
 
+/// What [DbSyncService.pull] actually did, so [DbSyncService.push] can decide
+/// whether the local DB is safe to publish over the remote one.
+///
+/// The distinction exists because a pull can complete successfully without
+/// having merged anything, which is exactly how an empty DB once replaced a
+/// 7,075-asset remote: the old schema-version gate refused by returning, not
+/// throwing, so `push()` could not tell the difference.
+enum PullOutcome {
+  /// The remote DB was downloaded and merged into the local DB.
+  merged,
+
+  /// The remote was not newer than the last local sync, so nothing was
+  /// downloaded. The local DB already contains everything the remote had.
+  upToDate,
+
+  /// Another pull was already running; this call did nothing and the local
+  /// DB's completeness is unknown to this caller.
+  alreadyInProgress,
+
+  /// This service has no local Drift DB attached, so there was nothing to merge
+  /// into. Only reachable in tests — [DbSyncService.register] always supplies
+  /// one.
+  noLocalDb,
+}
+
+/// The outcome of a [DbSyncService.pull], plus what the remote status file
+/// claimed, so a caller can compare without a second network round trip.
+class PullResult {
+  final PullOutcome outcome;
+
+  /// `assetCount` from `.meta/db-status.json`, or null when the status file was
+  /// missing, unparseable, or written by a tool that predates the field.
+  final int? remoteAssetCount;
+
+  /// Whether a status file was fetched and parsed at all. Distinguishes "the
+  /// remote has no status file yet" (a fresh bucket) from "the status file
+  /// exists but carries no assetCount" (an older writer).
+  final bool remoteStatusFound;
+
+  const PullResult(
+    this.outcome, {
+    this.remoteAssetCount,
+    this.remoteStatusFound = false,
+  });
+
+  /// True when this pull established that the local DB holds everything the
+  /// remote holds. False when the pull did not run to a conclusion.
+  bool get provesLocalIsCurrent =>
+      outcome == PullOutcome.merged ||
+      outcome == PullOutcome.upToDate ||
+      outcome == PullOutcome.noLocalDb;
+}
+
 class DbSyncService {
   final S3Service _s3Service;
   final String _dbPath;
@@ -101,10 +154,10 @@ class DbSyncService {
     _log.info('push() completed, dbLastSyncTime=$now');
   }
 
-  Future<void> pull() async {
+  Future<PullResult> pull() async {
     if (_isPulling) {
       _log.info('pull() skipped — already in progress');
-      return;
+      return const PullResult(PullOutcome.alreadyInProgress);
     }
     _isPulling = true;
     _log.info('pull() started, configured=${_s3Service.isConfigured}');
@@ -113,17 +166,25 @@ class DbSyncService {
       final lastSyncTime = lastSyncStr != null ? DateTime.parse(lastSyncStr) : null;
 
       DateTime? remoteModified;
+      int? remoteAssetCount;
+      bool remoteStatusFound = false;
       try {
         final statusBytes = await _s3Service.getObject(_statusKey);
         final statusJson = utf8.decode(statusBytes is Uint8List
             ? statusBytes
             : Uint8List.fromList(statusBytes));
         final decoded = jsonDecode(statusJson) as Map<String, dynamic>;
+        remoteStatusFound = true;
         final ms = decoded['lastModified'];
         if (ms is int) {
           remoteModified = DateTime.fromMillisecondsSinceEpoch(ms, isUtc: true);
         }
-        _log.info('remote lastModified=$remoteModified lastSyncTime=$lastSyncTime');
+        final count = decoded['assetCount'];
+        if (count is int) {
+          remoteAssetCount = count;
+        }
+        _log.info('remote lastModified=$remoteModified assetCount=$remoteAssetCount '
+            'lastSyncTime=$lastSyncTime');
       } catch (e) {
         _log.warning('status fetch failed', e);
       }
@@ -137,9 +198,14 @@ class DbSyncService {
         // blip) — retry it independently of the download gate, since it's a
         // cheap, purely-local-DB-driven check with no remote DB involved.
         await _rehydrateMissingFaceVectors();
-        return;
+        return PullResult(
+          PullOutcome.upToDate,
+          remoteAssetCount: remoteAssetCount,
+          remoteStatusFound: remoteStatusFound,
+        );
       }
 
+      bool merged = false;
       _log.info('downloading $_remoteKey …');
       if (_db != null) {
         final tempPath = '$_dbPath.remote_tmp';
@@ -148,9 +214,15 @@ class DbSyncService {
         await _mergeRemoteDb(tempPath);
         await File(tempPath).delete();
         _log.info('merge complete');
+        merged = true;
       }
       final newSyncTime = remoteModified ?? DateTime.now().toUtc();
       await Store.put(StoreKey.dbLastSyncTime, newSyncTime.toIso8601String());
+      return PullResult(
+        merged ? PullOutcome.merged : PullOutcome.noLocalDb,
+        remoteAssetCount: remoteAssetCount,
+        remoteStatusFound: remoteStatusFound,
+      );
     } catch (e, st) {
       _log.severe('pull() FAILED', e, st);
       rethrow;

@@ -480,6 +480,73 @@ void main() {
       expect(infoMessages, contains('pull() finished'));
     });
 
+    test('pull reports upToDate and the remote assetCount when nothing changed', () async {
+      final sameTime = DateTime.utc(2024, 1, 5, 12);
+      await Store.put(StoreKey.dbLastSyncTime, sameTime.toIso8601String());
+      final statusJson = utf8.encode(
+        '{"lastModified":${sameTime.millisecondsSinceEpoch},"assetCount":7075}',
+      );
+      when(() => s3.getObject('.meta/db-status.json')).thenAnswer((_) async => statusJson);
+
+      final result = await svc.pull();
+
+      expect(result.outcome, PullOutcome.upToDate);
+      expect(result.remoteAssetCount, 7075);
+      expect(result.remoteStatusFound, isTrue);
+      expect(result.provesLocalIsCurrent, isTrue);
+    });
+
+    test('pull reports a null assetCount when the status file predates the field', () async {
+      final sameTime = DateTime.utc(2024, 1, 5, 12);
+      await Store.put(StoreKey.dbLastSyncTime, sameTime.toIso8601String());
+      final statusJson = utf8.encode('{"lastModified":${sameTime.millisecondsSinceEpoch}}');
+      when(() => s3.getObject('.meta/db-status.json')).thenAnswer((_) async => statusJson);
+
+      final result = await svc.pull();
+
+      expect(result.outcome, PullOutcome.upToDate);
+      expect(result.remoteAssetCount, isNull);
+      expect(result.remoteStatusFound, isTrue);
+    });
+
+    test('pull reports remoteStatusFound false when there is no status file at all', () async {
+      when(() => s3.getObject('.meta/db-status.json')).thenThrow(Exception('NoSuchKey'));
+
+      final result = await svc.pull();
+
+      expect(result.remoteStatusFound, isFalse);
+      expect(result.remoteAssetCount, isNull);
+      // This service instance has no Drift db attached, so there was nothing to
+      // merge into — distinct from a merge that ran.
+      expect(result.outcome, PullOutcome.noLocalDb);
+    });
+
+    test('pull reports merged when it downloaded and merged a remote db', () async {
+      final tempDir = await Directory.systemTemp.createTemp('db_sync_outcome_merged_test');
+      final remoteDbPath = '${tempDir.path}/remote.sqlite';
+      addTearDown(() => tempDir.delete(recursive: true));
+
+      final remoteDb = Drift(drift.DatabaseConnection(NativeDatabase(File(remoteDbPath))));
+      await FaceMlSchema.ensureColumns(remoteDb, vectorsDbPath: ':memory:');
+      await remoteDb.close();
+
+      final localDb = Drift(drift.DatabaseConnection(NativeDatabase.memory()));
+      await FaceMlSchema.ensureColumns(localDb, vectorsDbPath: ':memory:');
+      final localSvc = DbSyncService(s3Service: s3, dbPath: '/tmp/test.db', db: localDb);
+      addTearDown(localDb.close);
+
+      when(() => s3.getObject('.meta/db-status.json')).thenThrow(Exception('NoSuchKey'));
+      when(() => s3.downloadAndDecompress('.meta/s3immich.db.gz', any())).thenAnswer((invocation) async {
+        final destPath = invocation.positionalArguments[1] as String;
+        await File(remoteDbPath).copy(destPath);
+      });
+
+      final result = await localSvc.pull();
+
+      expect(result.outcome, PullOutcome.merged);
+      expect(result.provesLocalIsCurrent, isTrue);
+    });
+
     test('push logs and stops before writing the status file when the gzip upload itself fails', () async {
       final records = <LogRecord>[];
       final sub = Logger('DbSyncService').onRecord.listen(records.add);
