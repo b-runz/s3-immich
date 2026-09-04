@@ -34,7 +34,9 @@ void main() {
     await localDb.customStatement('PRAGMA foreign_keys = ON');
 
     s3 = MockS3Service();
-    service = GallerySyncService(localDb, s3, tempDbPath: tempDbPath);
+    // These tests only exercise pull(), which never touches localDbPath (that's
+    // push()'s file to upload) — a placeholder is fine here.
+    service = GallerySyncService(localDb, s3, localDbPath: p.join(tempDir.path, 'unused_local.db'), tempDbPath: tempDbPath);
   });
 
   tearDown(() async {

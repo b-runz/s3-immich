@@ -53,14 +53,29 @@ enum PullOutcome {
 class GallerySyncService {
   final DatabaseConnectionUser _db;
   final S3Service _s3;
+  final String _localDbPath;
   final String? _tempDbPath;
 
-  /// [tempDbPath] is the file [_s3]'s download is written to before
-  /// `ATTACH`. Injectable so tests never touch the platform's real temp
-  /// directory (`path_provider` requires plugin bindings tests do not set
-  /// up); production call sites can omit it and get a real temp path via
-  /// `path_provider`.
-  GallerySyncService(this._db, this._s3, {String? tempDbPath}) : _tempDbPath = tempDbPath;
+  /// The outcome of the most recent [pull] call on this instance, or `null`
+  /// if [pull] has never run. [push] refuses to upload unless this is
+  /// [PullOutcome.unioned] or [PullOutcome.noRemote] — see [push]'s doc
+  /// comment. Set at the end of [pull] regardless of outcome (including
+  /// [PullOutcome.failed]), so the gate always reflects the truth.
+  PullOutcome? _lastPullOutcome;
+
+  /// Set by [markDirty], cleared on a successful [push]. Left set when an
+  /// upload throws, so a later [flush]/[push] retries.
+  bool _dirty = false;
+
+  /// [localDbPath] is the on-disk path of the local database itself — what
+  /// [push] gzips and uploads. [tempDbPath] is the file [_s3]'s download is
+  /// written to before `ATTACH`. [tempDbPath] is injectable so tests never
+  /// touch the platform's real temp directory (`path_provider` requires
+  /// plugin bindings tests do not set up); production call sites can omit
+  /// it and get a real temp path via `path_provider`.
+  GallerySyncService(this._db, this._s3, {required String localDbPath, String? tempDbPath})
+    : _localDbPath = localDbPath,
+      _tempDbPath = tempDbPath;
 
   static const _remoteDbKey = '.meta/s3immich.db.gz';
 
@@ -78,7 +93,20 @@ class GallerySyncService {
     'label_embedding',
   ];
 
+  /// Downloads and unions the remote database into the local one. See the
+  /// class doc comment for the union policy.
+  ///
+  /// Always records its outcome in [_lastPullOutcome] before returning —
+  /// including [PullOutcome.failed] — so [push]'s gate always reflects the
+  /// truth of the most recent pull, never a stale success from an earlier
+  /// cycle.
   Future<PullOutcome> pull() async {
+    final outcome = await _pull();
+    _lastPullOutcome = outcome;
+    return outcome;
+  }
+
+  Future<PullOutcome> _pull() async {
     final tempPath = await _resolveTempPath();
 
     try {
@@ -109,6 +137,73 @@ class GallerySyncService {
       }
     } finally {
       await _deleteQuietly(tempPath);
+    }
+  }
+
+  /// Records that a mutation happened locally. Idempotent — repeated calls
+  /// before the next successful [push] still produce exactly one upload,
+  /// which is the whole point of bundling: see [flush].
+  void markDirty() {
+    _dirty = true;
+  }
+
+  /// The gated, immediate upload. Uploads the local database's own file
+  /// (via [S3Service.uploadFileGzipped], which streams and gzips it
+  /// directly — no separate compression step here) to [_remoteDbKey].
+  ///
+  /// **The one guard that survives this design:** refuses to upload unless
+  /// the most recent [pull] on this instance returned
+  /// [PullOutcome.unioned] or [PullOutcome.noRemote]. A `null`
+  /// [_lastPullOutcome] (no [pull] has ever run) is exactly as unsafe as
+  /// [PullOutcome.failed] and is refused the same way — fail closed by
+  /// default. Without this: fresh install → pull fails → local DB is
+  /// empty → one photo → push replaces the whole remote library. That is
+  /// the 2026-08-31 incident this guard exists to prevent, and it is a
+  /// boolean check, never a row-count comparison.
+  ///
+  /// A refusal is a normal, expected outcome — not an error — so this
+  /// returns silently rather than throwing.
+  ///
+  /// On success, clears the dirty flag set by [markDirty]. If the upload
+  /// itself throws, the exception propagates and the dirty flag is left
+  /// set, so a later [push]/[flush] retries.
+  Future<void> push() async {
+    final gate = _lastPullOutcome;
+    if (gate != PullOutcome.unioned && gate != PullOutcome.noRemote) {
+      return;
+    }
+
+    await _checkpointQuietly();
+    await _s3.uploadFileGzipped(_remoteDbKey, _localDbPath);
+    _dirty = false;
+  }
+
+  /// Pulls, then uploads if a mutation happened since the last successful
+  /// push — this is the "bundled" cadence: many [markDirty] calls between
+  /// flushes still produce one upload. [pull] always runs regardless of
+  /// dirty state, since it also refreshes the gate [push] checks.
+  Future<void> flush() async {
+    await pull();
+    if (_dirty) {
+      await push();
+    }
+  }
+
+  /// Best-effort: a recently committed row can still sit only in the `-wal`
+  /// file under `PRAGMA journal_mode = WAL` (set at open, see
+  /// `db.repository.dart`), so [push] must fold it back into the main
+  /// database file before uploading that file directly — otherwise the
+  /// upload would silently omit it. If the checkpoint reports `busy`
+  /// (blocked by a concurrent reader/writer), proceed with the upload
+  /// anyway rather than blocking or failing [push] over it: there is no
+  /// row-count guard left downstream that would use the checkpoint result,
+  /// and refusing to upload over a transient WAL lock would be worse than
+  /// uploading a file that is very slightly behind the WAL.
+  Future<void> _checkpointQuietly() async {
+    try {
+      await _db.customStatement('PRAGMA wal_checkpoint(TRUNCATE)');
+    } catch (_) {
+      // See doc comment: proceed with the upload regardless.
     }
   }
 
