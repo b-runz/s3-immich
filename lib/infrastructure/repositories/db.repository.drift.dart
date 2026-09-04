@@ -13,6 +13,8 @@ import 'package:immich_mobile/infrastructure/entities/store.entity.drift.dart'
     as i5;
 import 'package:immich_mobile/infrastructure/entities/settings.entity.drift.dart'
     as i6;
+import 'package:immich_mobile/infrastructure/db/gallery_schema.drift.dart'
+    as i7;
 
 abstract class $Drift extends i0.GeneratedDatabase {
   $Drift(i0.QueryExecutor e) : super(e);
@@ -30,6 +32,18 @@ abstract class $Drift extends i0.GeneratedDatabase {
   late final i6.$SettingsEntityTable settingsEntity = i6.$SettingsEntityTable(
     this,
   );
+  late final i7.$GalleryAssetEntityTable galleryAssetEntity = i7
+      .$GalleryAssetEntityTable(this);
+  late final i7.$GalleryLabelEntityTable galleryLabelEntity = i7
+      .$GalleryLabelEntityTable(this);
+  late final i7.$GalleryFaceEntityTable galleryFaceEntity = i7
+      .$GalleryFaceEntityTable(this);
+  late final i7.$PersonEntityTable personEntity = i7.$PersonEntityTable(this);
+  late final i7.$AlbumEntityTable albumEntity = i7.$AlbumEntityTable(this);
+  late final i7.$LabelEmbeddingEntityTable labelEmbeddingEntity = i7
+      .$LabelEmbeddingEntityTable(this);
+  late final i7.$ImportFailureEntityTable importFailureEntity = i7
+      .$ImportFailureEntityTable(this);
   @override
   Iterable<i0.TableInfo<i0.Table, Object?>> get allTables =>
       allSchemaEntities.whereType<i0.TableInfo<i0.Table, Object?>>();
@@ -41,7 +55,20 @@ abstract class $Drift extends i0.GeneratedDatabase {
     partnerEntity,
     storeEntity,
     settingsEntity,
+    galleryAssetEntity,
+    galleryLabelEntity,
+    galleryFaceEntity,
+    personEntity,
+    albumEntity,
+    labelEmbeddingEntity,
+    importFailureEntity,
     i4.idxPartnerSharedWithId,
+    i7.idxAssetSort,
+    i7.idxAssetBackup,
+    i7.idxAssetLabelScan,
+    i7.idxAssetLocal,
+    i7.idxAssetRemote,
+    i7.idxFacePerson,
   ];
   @override
   i0.StreamQueryUpdateRules get streamUpdateRules =>
@@ -73,6 +100,20 @@ abstract class $Drift extends i0.GeneratedDatabase {
             i0.TableUpdate('partner_entity', kind: i0.UpdateKind.delete),
           ],
         ),
+        i0.WritePropagation(
+          on: i0.TableUpdateQuery.onTableName(
+            'gallery_asset',
+            limitUpdateKind: i0.UpdateKind.delete,
+          ),
+          result: [i0.TableUpdate('gallery_label', kind: i0.UpdateKind.delete)],
+        ),
+        i0.WritePropagation(
+          on: i0.TableUpdateQuery.onTableName(
+            'gallery_asset',
+            limitUpdateKind: i0.UpdateKind.delete,
+          ),
+          result: [i0.TableUpdate('gallery_face', kind: i0.UpdateKind.delete)],
+        ),
       ]);
   @override
   i0.DriftDatabaseOptions get options =>
@@ -94,4 +135,18 @@ class $DriftManager {
       i5.$$StoreEntityTableTableManager(_db, _db.storeEntity);
   i6.$$SettingsEntityTableTableManager get settingsEntity =>
       i6.$$SettingsEntityTableTableManager(_db, _db.settingsEntity);
+  i7.$$GalleryAssetEntityTableTableManager get galleryAssetEntity =>
+      i7.$$GalleryAssetEntityTableTableManager(_db, _db.galleryAssetEntity);
+  i7.$$GalleryLabelEntityTableTableManager get galleryLabelEntity =>
+      i7.$$GalleryLabelEntityTableTableManager(_db, _db.galleryLabelEntity);
+  i7.$$GalleryFaceEntityTableTableManager get galleryFaceEntity =>
+      i7.$$GalleryFaceEntityTableTableManager(_db, _db.galleryFaceEntity);
+  i7.$$PersonEntityTableTableManager get personEntity =>
+      i7.$$PersonEntityTableTableManager(_db, _db.personEntity);
+  i7.$$AlbumEntityTableTableManager get albumEntity =>
+      i7.$$AlbumEntityTableTableManager(_db, _db.albumEntity);
+  i7.$$LabelEmbeddingEntityTableTableManager get labelEmbeddingEntity =>
+      i7.$$LabelEmbeddingEntityTableTableManager(_db, _db.labelEmbeddingEntity);
+  i7.$$ImportFailureEntityTableTableManager get importFailureEntity =>
+      i7.$$ImportFailureEntityTableTableManager(_db, _db.importFailureEntity);
 }

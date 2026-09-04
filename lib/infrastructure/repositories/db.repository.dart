@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:drift/drift.dart';
 import 'package:drift_flutter/drift_flutter.dart';
+import 'package:immich_mobile/infrastructure/db/gallery_schema.dart';
 import 'package:immich_mobile/infrastructure/entities/auth_user.entity.dart';
 import 'package:immich_mobile/infrastructure/entities/settings.entity.dart';
 import 'package:immich_mobile/infrastructure/entities/partner.entity.dart';
@@ -11,7 +12,23 @@ import 'package:immich_mobile/infrastructure/entities/user_metadata.entity.dart'
 import 'package:immich_mobile/infrastructure/repositories/db.repository.drift.dart';
 import 'package:logging/logging.dart';
 
-@DriftDatabase(tables: [AuthUserEntity, UserEntity, UserMetadataEntity, PartnerEntity, StoreEntity, SettingsEntity])
+@DriftDatabase(
+  tables: [
+    AuthUserEntity,
+    UserEntity,
+    UserMetadataEntity,
+    PartnerEntity,
+    StoreEntity,
+    SettingsEntity,
+    GalleryAssetEntity,
+    GalleryLabelEntity,
+    GalleryFaceEntity,
+    PersonEntity,
+    AlbumEntity,
+    LabelEmbeddingEntity,
+    ImportFailureEntity,
+  ],
+)
 class Drift extends $Drift {
   Drift([QueryExecutor? executor])
     : super(executor ?? driftDatabase(name: 'immich', native: const DriftNativeOptions(shareAcrossIsolates: true)));

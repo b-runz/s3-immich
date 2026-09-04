@@ -18,6 +18,7 @@ targets:
          generate_for: &drift_generate_for
            - lib/infrastructure/entities/*.dart
            - lib/infrastructure/entities/*.drift
+           - lib/infrastructure/db/*.dart
            - lib/infrastructure/repositories/db.repository.dart
            - lib/infrastructure/repositories/logger_db.repository.dart
        drift_dev:modular:
