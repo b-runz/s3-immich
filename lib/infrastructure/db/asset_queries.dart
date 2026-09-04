@@ -1,0 +1,157 @@
+import 'package:drift/drift.dart';
+import 'package:immich_mobile/domain/models/asset/base_asset.model.dart';
+import 'package:immich_mobile/infrastructure/db/gallery_schema.drift.dart';
+import 'package:immich_mobile/infrastructure/db/text_folding.dart';
+
+/// Every read against `gallery_asset` goes through here — the read-path
+/// counterpart to `AssetWriter`. Eight methods, each one fixed SQL shape from
+/// the spec's *"The complete SQL surface"* section: no `CASE`, no query
+/// assembled from conditional branches (rule 4).
+///
+/// All eight return `GalleryAssetEntityData` — Drift's generated row class
+/// for `gallery_asset` — regardless of whether the query underneath is a
+/// plain typed filter (`timeline`, `backupQueue`, `scanQueue`, the
+/// single-row lookups) or a raw `JOIN`/`MATCH` query that Drift's query
+/// builder cannot express (`search`, `byPerson`, `searchWithPerson`). The
+/// raw-SQL methods map each `QueryRow` back into `GalleryAssetEntityData`
+/// via the generated table's own `.map(...)`, so callers never see a
+/// different shape depending on which method they called.
+class AssetQueries {
+  final GeneratedDatabase _db;
+  late final $GalleryAssetEntityTable _assets = $GalleryAssetEntityTable(_db);
+
+  AssetQueries(DatabaseConnectionUser db) : _db = db as GeneratedDatabase;
+
+  /// `WHERE visibility = 0 ORDER BY sort_time_utc_ms DESC LIMIT ? OFFSET ?`
+  /// — `visibility = 0` is `AssetVisibility.timeline`.
+  Future<List<GalleryAssetEntityData>> timeline({int limit = 200, int offset = 0}) {
+    return (_db.select(_assets)
+          ..where((t) => t.visibility.equalsValue(AssetVisibility.timeline))
+          ..orderBy([(t) => OrderingTerm(expression: t.sortTimeUtcMs, mode: OrderingMode.desc)])
+          ..limit(limit, offset: offset))
+        .get();
+  }
+
+  /// `gallery_asset JOIN gallery_fts ON f.rowid = a.rowid WHERE gallery_fts
+  /// MATCH ? AND a.visibility = 0 ORDER BY a.sort_time_utc_ms DESC LIMIT ?`.
+  /// [match] is an already-folded FTS5 expression — built by
+  /// [buildMatchExpression] — this method does not fold anything itself.
+  Future<List<GalleryAssetEntityData>> search({required String match, int limit = 200}) {
+    return _rawQuery(
+      'SELECT a.* FROM gallery_asset a JOIN gallery_fts f ON f.rowid = a.rowid '
+      'WHERE gallery_fts MATCH ? AND a.visibility = ? '
+      'ORDER BY a.sort_time_utc_ms DESC LIMIT ?',
+      [Variable.withString(match), Variable.withInt(AssetVisibility.timeline.index), Variable.withInt(limit)],
+    );
+  }
+
+  /// The `gallery_face` join, not a token match — see the spec's "People are
+  /// relational, not tokenised" section for why `person_tokens` does not
+  /// exist.
+  Future<List<GalleryAssetEntityData>> byPerson(String personId, {int limit = 200}) {
+    return _rawQuery(
+      'SELECT a.* FROM gallery_asset a JOIN gallery_face f ON f.checksum = a.checksum '
+      'WHERE f.person_id = ? ORDER BY a.sort_time_utc_ms DESC LIMIT ?',
+      [Variable.withString(personId), Variable.withInt(limit)],
+    );
+  }
+
+  /// The intersection: an FTS match AND membership in the person's faces,
+  /// via a `checksum IN (...)` subquery — one statement, no extra join.
+  Future<List<GalleryAssetEntityData>> searchWithPerson({
+    required String match,
+    required String personId,
+    int limit = 200,
+  }) {
+    return _rawQuery(
+      'SELECT a.* FROM gallery_asset a JOIN gallery_fts f ON f.rowid = a.rowid '
+      'WHERE gallery_fts MATCH ? '
+      'AND a.checksum IN (SELECT checksum FROM gallery_face WHERE person_id = ?) '
+      'ORDER BY a.sort_time_utc_ms DESC LIMIT ?',
+      [Variable.withString(match), Variable.withString(personId), Variable.withInt(limit)],
+    );
+  }
+
+  /// `WHERE backup_state = 0 ORDER BY sort_time_utc_ms`.
+  Future<List<GalleryAssetEntityData>> backupQueue({int limit = 200}) {
+    return (_db.select(_assets)
+          ..where((t) => t.backupState.equals(0))
+          ..orderBy([(t) => OrderingTerm(expression: t.sortTimeUtcMs)])
+          ..limit(limit))
+        .get();
+  }
+
+  /// `WHERE label_scanned_at_ms = 0 AND label_failures < 3`.
+  Future<List<GalleryAssetEntityData>> scanQueue({int limit = 200}) {
+    return (_db.select(_assets)
+          ..where((t) => t.labelScannedAtMs.equals(0) & t.labelFailures.isSmallerThanValue(3))
+          ..limit(limit))
+        .get();
+  }
+
+  Future<GalleryAssetEntityData?> byRemoteKey(String remoteKey) =>
+      _singleRow((t) => t.remoteKey.equals(remoteKey));
+
+  Future<GalleryAssetEntityData?> byLocalId(String localId) => _singleRow((t) => t.localId.equals(localId));
+
+  Future<GalleryAssetEntityData?> byChecksum(String checksum) => _singleRow((t) => t.checksum.equals(checksum));
+
+  Future<GalleryAssetEntityData?> _singleRow(
+    Expression<bool> Function($GalleryAssetEntityTable t) predicate,
+  ) async {
+    final rows = await (_db.select(_assets)
+          ..where(predicate)
+          ..limit(1))
+        .get();
+    return rows.isEmpty ? null : rows.single;
+  }
+
+  Future<List<GalleryAssetEntityData>> _rawQuery(String sql, List<Variable<Object>> variables) async {
+    final rows = await _db.customSelect(sql, variables: variables, readsFrom: {_assets}).get();
+    return rows.map((row) => _assets.map(row.data)).toList();
+  }
+}
+
+/// Builds an FTS5 `MATCH` expression by ANDing together only the criteria
+/// that are given — no `CASE`, no conditional string-building that produces
+/// different SHAPES of query (rule 4: every query compiles the same way,
+/// criteria just contribute or don't).
+///
+/// - [freeText], if given, is folded via [foldForSearch] and used bare —
+///   matches any FTS column.
+/// - [albumId], if given, is NOT folded (ids are opaque tokens, same
+///   reasoning as `album_tokens` in `AssetWriter`) and becomes
+///   `album_tokens : <id>`.
+/// - [name], if given, is folded and becomes `name_normalized : <folded>`.
+///
+/// Calling this with nothing set throws an [ArgumentError] rather than
+/// returning some stand-in "match everything" expression: FTS5 has no
+/// syntax for an unconditional match, and a caller with nothing to search
+/// for should call [AssetQueries.timeline] instead of [AssetQueries.search].
+String buildMatchExpression({String? freeText, String? albumId, String? name}) {
+  final clauses = <String>[];
+
+  if (freeText != null && freeText.isNotEmpty) {
+    final folded = foldForSearch(freeText);
+    if (folded.isNotEmpty) {
+      clauses.add(folded);
+    }
+  }
+
+  if (albumId != null && albumId.isNotEmpty) {
+    clauses.add('album_tokens : $albumId');
+  }
+
+  if (name != null && name.isNotEmpty) {
+    final folded = foldForSearch(name);
+    if (folded.isNotEmpty) {
+      clauses.add('name_normalized : $folded');
+    }
+  }
+
+  if (clauses.isEmpty) {
+    throw ArgumentError('buildMatchExpression requires at least one non-empty criterion');
+  }
+
+  return clauses.join(' AND ');
+}
