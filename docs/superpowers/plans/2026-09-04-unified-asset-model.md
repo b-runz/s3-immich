@@ -370,31 +370,190 @@ Behaviour — the spec's *Person ids are stable* section:
 - [ ] Run, confirm failure. Implement. Run, confirm pass.
 - [ ] Commit: `feat: assign faces to stable person ids incrementally`
 
-### Task 12: Cutover and deletion
+### Task 12: Cutover and deletion — split into five
 
-**Files:** Modify `lib/main.dart`, `lib/providers/infrastructure/db.provider.dart`, the local API
-handlers; delete the old repositories, handlers, services and their tests.
+Split 2026-09-04 (was one task; too large to review as a single unit). `lib/infrastructure/repositories/`
+(asset, album, timeline, people, map, search, backup, sync-stream), `db_sync.service.dart` and the
+`ml/*_schema.dart` files were **already deleted by Task 0** — every call site that used them has
+been sitting behind a `// TODO(unified-model)` marker since then. Task 0 pre-sorted those markers
+by which task restores them; the real counts, from the tree as it stands after Task 11:
+
+| Bucket (marker text) | Files | Markers |
+|---|---|---|
+| `restored in Task 6/7` | 34 | 152 |
+| `restored in Tasks 8-10` | 8 | 14 |
+| `restored in Task 12` | 9 | 34 |
+
+The five sub-tasks below follow that structure, plus the handler rewrite and final sweep the
+original Task 12 always called for. **Run them in order** — 12.1 is a prerequisite for testing
+the others end-to-end, though each is independently committable. A file with markers from more
+than one bucket (`main.dart`, `foreground_upload.service.dart`, `background_worker.service.dart`)
+is resolved COMPLETELY by whichever sub-task visits it first — never split one file's rewiring
+across two sub-tasks.
+
+Every sub-task ends the same way: `mise codegen` if any Drift-adjacent import changed, run only
+the tests relevant to the files touched plus a full `mise test`, `dart analyze` (expect only the 3
+pre-existing `gemini_config.dart` errors), and a look at `git diff -- lib/presentation` for that
+sub-task's files — imports/call-sites/types only, per the Global Constraints rule.
+
+---
+
+#### Task 12.1: DI and startup wiring
+
+**Files:** `lib/main.dart`, `lib/providers/infrastructure/db.provider.dart`.
 
 `driftProvider` is the single DI seam — everything resolves `Drift` through it, so wiring the new
-schema is a change at one point.
+schema is a change at one point. `main.dart` carries its own `restored in Tasks 8-10` markers
+(the startup pull) — resolve them here, not in 12.2.
 
-- [ ] Point startup at the new schema: open the DB, `ensureFts`, `attachVectors`, then `pull()`.
-- [ ] Rewrite the local API handlers (`asset_handler`, `search_handler`, `map_handler`,
-      `trash_handler`) against `AssetQueries` and `AssetWriter`. `/trash` returns an empty list;
-      `/trash/restore` and `/trash/empty` are no-ops.
-- [ ] Delete the superseded code and its tests: `lib/infrastructure/repositories/` (asset, album,
-      timeline, people, map, search, backup, sync-stream), `lib/services/db_sync.service.dart`,
-      `lib/infrastructure/ml/*_schema.dart`, and every test file whose subject is gone.
-- [ ] Remove every `// TODO(unified-model)` marker left by Task 0, restoring the commented-out
-      call sites against the new repositories. Search for the marker and confirm none remain.
-- [ ] Run `mise codegen`, then `mise test`. **Expect the total test count to fall substantially** —
-      old tests are deleted with their subjects. Report the before/after counts rather than
-      treating the drop as a regression.
-- [ ] Run `mise analyze`; expect no new warnings.
-- [ ] Review `git diff -- lib/presentation` line by line. Every hunk must be an import, a call
-      site, or a type — no changed widget structure, no changed navigation, no changed copy. If a
-      hunk changes what the user sees, revert it and solve it in the repository instead.
-- [ ] Commit: `refactor: cut over to the unified asset model and delete the old layer`
+- [ ] Point startup at the new schema: open the DB, call `ensureFts(db)`, `attachVectors(db)` (or
+      via a constructed `VectorStore`), then run `GallerySyncService.pull()`.
+- [ ] Construct `GallerySyncService` once at startup (needs a real `localDbPath` — the same path
+      `driftDatabase(name: 'immich', ...)` resolves to; find it via `drift_flutter`'s path helper
+      or wherever the existing Drift setup already computes a file path) and expose it however the
+      rest of the app will reach it (a provider, a static instance — match whatever pattern
+      `S3Service.global`/`ThumbnailCacheService.instance` already use, since those are the two
+      existing "reach a service from anywhere" precedents in this codebase).
+- [ ] Remove the markers in `main.dart` this resolves.
+- [ ] Commit: `feat: wire the unified schema and sync service into app startup`
+
+---
+
+#### Task 12.2: Sync-path and backup-upload rewiring
+
+**Files:** the 8 `Tasks 8-10` files (`domain/services/background_worker.service.dart`,
+`domain/services/sync_stream.service.dart`, `domain/utils/background_sync.dart`,
+`presentation/pages/s3_setup/s3_setup.page.dart`, `providers/infrastructure/sync.provider.dart`,
+`repositories/auth.repository.dart`) plus `services/foreground_upload.service.dart` and
+`services/background_upload.service.dart` (their upload-then-record-then-push call sites are
+tightly coupled to `GallerySyncService`, even though some of their markers are tagged `6/7`).
+
+**Consumes:** `GallerySyncService` (Tasks 8-10), `AssetWriter` (Task 5), Task 12.1's app-reachable
+instance.
+
+- [ ] `background_sync.dart`'s `syncRemote` task calls `GallerySyncService.pull()` (or `flush()`,
+      if this is also where periodic upload should be triggered — check what `syncRemote` did
+      before Task 0 via `git show 442babfa:lib/domain/utils/background_sync.dart` for the cadence
+      this replaces).
+- [ ] `foreground_upload.service.dart`/`background_upload.service.dart`: after a successful S3
+      upload, call `AssetWriter.upsertAsset`/equivalent to record backup state (replacing the
+      deleted `DriftBackupRepository.markAsBackedUp`), then `GallerySyncService.markDirty()` (the
+      actual `flush()`/`push()` timing is a bundling decision — call `markDirty()` here and let a
+      periodic task, e.g. `background_sync.dart`'s cadence, call `flush()`; do not upload the
+      database on every single photo — see the spec's "Upload cadence — bundled" section).
+- [ ] `auth.repository.dart`'s `clearLocalData` — wipes local state; check what it wiped before
+      (`git show 442babfa:...`) and wipe the equivalent new-schema state.
+- [ ] `sync.provider.dart`, `sync_stream.service.dart`, `background_worker.service.dart`,
+      `s3_setup.page.dart` — resolve their markers against `GallerySyncService`.
+- [ ] Remove every marker in these 8 files (all buckets — a file is fully resolved once visited).
+- [ ] Commit: `feat: rewire backup upload and background sync onto GallerySyncService`
+
+---
+
+#### Task 12.3: Asset, backup, timeline and trash rewiring
+
+**Files (19, ~77 markers):** `services/action.service.dart` (30 — the largest single file),
+`presentation/widgets/action_buttons/edit_image_action_button.widget.dart`,
+`services/cleanup.service.dart`, `providers/cleanup.provider.dart`,
+`infrastructure/ml/local_photo_watcher.service.dart`,
+`providers/infrastructure/local_photo_watcher.provider.dart`,
+`providers/infrastructure/timeline.provider.dart`, `domain/services/timeline.service.dart`,
+`providers/infrastructure/asset.provider.dart`, `domain/services/asset.service.dart`,
+`pages/backup/drift_upload_detail.page.dart`, `providers/backup/drift_backup.provider.dart`,
+`providers/backup/backup_album.provider.dart`, `presentation/pages/dev/media_stat.page.dart`,
+`domain/services/hash.service.dart`, `domain/services/local_sync.service.dart`,
+`domain/utils/migrate_cloud_ids.dart`, `providers/infrastructure/stack.provider.dart`,
+`providers/infrastructure/trash_sync.provider.dart`.
+
+**Consumes:** `AssetQueries`, `AssetWriter`, `asset_mapper.dart`'s `toDomain`/`toDomainWithExif`.
+
+This is the day-to-day asset lifecycle: taking a photo, backing it up, trashing/deleting,
+favoriting, viewing the timeline, hashing, stacks. `action.service.dart` alone carries 30 markers
+— read it fully before starting; it likely needs `AssetWriter.deleteAsset` for trash/delete
+(recall: this fork has no trashcan, hard delete everywhere, per the design's Non-Goals) and
+`AssetQueries` for whatever it reads before acting.
+
+- [ ] Rewire each file against `AssetQueries`/`AssetWriter`/the mapper. Use `git show
+      442babfa:<path>` freely to see what each call site did before — the GOAL is matching that
+      behavior, not inventing new behavior.
+- [ ] `media_stat.page.dart` currently `throw UnimplementedError` in `build()` (from Task 0) —
+      restore it against `AssetQueries` so the dev diagnostics page works again.
+- [ ] Remove every marker in these 19 files.
+- [ ] Commit: `feat: rewire asset, backup, timeline and trash flows onto the unified model`
+
+---
+
+#### Task 12.4: Album, people, map and memory rewiring
+
+**Files (12, ~55 markers):** `domain/services/remote_album.service.dart` (30),
+`providers/infrastructure/album.provider.dart`, `domain/services/sync_linked_album.service.dart`,
+`domain/services/local_album.service.dart`, `providers/infrastructure/people.provider.dart`,
+`domain/services/people.service.dart`, `providers/infrastructure/map.provider.dart`,
+`domain/services/map.service.dart`, `presentation/widgets/map/map.state.dart`,
+`presentation/widgets/bottom_sheet/map_bottom_sheet.widget.dart`,
+`providers/infrastructure/memory.provider.dart`, `domain/services/memory.service.dart`.
+
+**Consumes:** `AssetQueries` (in particular `byPerson`/`searchWithPerson` for people; the
+`album_tokens`-based `search`/`buildMatchExpression` path for albums — album MEMBERSHIP has no
+join table, see the spec), `AssetWriter`.
+
+- [ ] Album membership writes go through whatever `AssetWriter` exposes for `album_tokens` —
+      check `upsertAsset`'s `albumIds` field (Task 5); if album add/remove needs a narrower method
+      than a full `upsertAsset` call, that's a small addition to `AssetWriter` in this task, not a
+      new task (keep it minimal, mirror `setLabels`' replace-and-recompute shape if so).
+- [ ] People rewiring goes through `AssetQueries.byPerson`/`searchWithPerson`, not tokens.
+- [ ] `remote_album.service.dart` (30 markers) — read it fully; likely the album CRUD + membership
+      surface the UI's album screens depend on.
+- [ ] Remove every marker in these 12 files.
+- [ ] Commit: `feat: rewire album, people, map and memory flows onto the unified model`
+
+---
+
+#### Task 12.5: Local-server handlers, ML wiring, and final cutover
+
+**Files (9 marker files + 4 rewritten-from-scratch handlers):**
+`infrastructure/local_server/handlers/album_handler.dart`,
+`infrastructure/local_server/handlers/person_handler.dart`,
+`infrastructure/local_server/local_api_client.dart`, `infrastructure/ml/ml_worker.service.dart`,
+`providers/infrastructure/ml_worker.provider.dart`,
+`infrastructure/repositories/asset_face_ml.repository.dart`,
+`infrastructure/repositories/asset_label.repository.dart`,
+`infrastructure/repositories/local_search.repository.dart`,
+`presentation/pages/search/drift_search.page.dart`.
+
+Plus: `asset_handler.dart`, `search_handler.dart`, `map_handler.dart`, `trash_handler.dart` were
+**deleted outright by Task 0** (not marker-commented) — these need writing from scratch against
+`AssetQueries`/`AssetWriter`, following the spec's SQL surface directly. `/trash` returns an empty
+list; `/trash/restore` and `/trash/empty` are no-ops (this fork has no trashcan).
+
+- [ ] Rewrite the four deleted handlers. `asset_handler` in particular previously carried the
+      S3-key-as-id parsing and live-photo-sibling-lookup complexity described in earlier design
+      review — none of that is needed now: `remote_key`/`thumb_key`/`live_photo_key`/
+      `face_sidecar_key` are columns on the row, not derived. Deletion is `AssetWriter.deleteAsset`
+      plus deleting the returned keys from S3 directly in the handler — no bucket listing, no
+      extension guessing.
+- [ ] `ml_worker.service.dart`/`ml_worker.provider.dart` — wire label/OCR/face results through
+      `AssetWriter.setLabels`/`setOcr` and `PersonClustering.assignFace` (Task 11).
+- [ ] `asset_face_ml.repository.dart`, `asset_label.repository.dart`, `local_search.repository.dart`
+      — check whether these are still needed as separate classes at all, or whether their callers
+      should call `AssetQueries`/`AssetWriter`/`PersonClustering` directly; prefer deleting a
+      repository outright over rewiring it if it's now a thin, pointless wrapper.
+- [ ] `album_handler.dart`, `person_handler.dart`, `local_api_client.dart`, `drift_search.page.dart`
+      — resolve remaining markers.
+- [ ] **Final sweep:** `grep -rn "TODO(unified-model)" lib/ test/` must return nothing. If it does,
+      that marker's task was missed — go back and resolve it, don't delete the marker without
+      fixing what it points at.
+- [ ] Delete any test file whose subject is now fully gone (check the ones Task 0's report
+      flagged as "mechanically repaired and kept": `local_photo_watcher_service_test`,
+      `background_upload.service_test`, `backup_album_provider_test`, `repository.mock.dart`,
+      `medium/repository_context.dart`, `test_utils/medium_factory.dart` — these may need further
+      updates now that their subjects are fully rewired, not just compiling).
+- [ ] Run `mise codegen`, then `mise test`. Report before/after counts.
+- [ ] Run `dart analyze` — only the 3 pre-existing `gemini_config.dart` errors.
+- [ ] Review `git diff -- lib/presentation` for the ENTIRE Task 12 split (all five sub-tasks) line
+      by line. Every hunk must be an import, a call site, or a type — no changed widget structure,
+      no changed navigation, no changed copy.
+- [ ] Commit: `refactor: complete the cutover to the unified asset model`
 
 ---
 
