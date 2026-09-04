@@ -44,5 +44,19 @@ void main() {
     test('a string with only punctuation folds to an empty string after trim', () {
       expect(foldForSearch('...---...'), '');
     });
+
+    test('Cyrillic text folds to a non-empty, lowercased string', () {
+      final result = foldForSearch('Москва');
+      expect(result, isNotEmpty);
+      expect(result, 'москва');
+    });
+
+    test('a CJK string folds to itself (no accent stripping needed) and is not emptied', () {
+      expect(foldForSearch('東京'), '東京');
+    });
+
+    test('mixed Latin and non-Latin scripts all survive, space-separated', () {
+      expect(foldForSearch('Tokyo 東京 2024'), 'tokyo 東京 2024');
+    });
   });
 }

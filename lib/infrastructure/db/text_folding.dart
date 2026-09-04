@@ -17,9 +17,11 @@
 /// realistic input for this app (photo filenames, camera/device names, OCR
 /// text, place names), which is overwhelmingly Latin-script. A character not
 /// in the table (e.g. CJK, Cyrillic, Arabic script) is left as-is by the
-/// diacritic-stripping step and then run through the same
-/// letter-or-digit-or-space folding as everything else, so it still folds
-/// consistently even though no accent is stripped from it.
+/// diacritic-stripping step. The letter-or-digit-or-space folding that
+/// follows uses Unicode property escapes (`\p{L}`, `\p{Nd}`), not an
+/// ASCII-only character class, so those scripts' own letters and digits are
+/// recognised and preserved rather than being treated as punctuation and
+/// collapsed to nothing.
 library;
 
 /// Maps precomposed accented/ligature Latin-1 Supplement, Latin Extended-A/B
@@ -102,7 +104,12 @@ String _stripDiacritics(String input) {
   return buffer.toString();
 }
 
-final RegExp _nonAlphanumeric = RegExp(r'[^a-z0-9]+');
+// `\p{L}` (any Unicode letter) and `\p{Nd}` (any Unicode decimal digit)
+// require `unicode: true` for Dart's RegExp to accept property escapes.
+// An ASCII-only class like `[^a-z0-9]` would treat every non-Latin letter
+// (Cyrillic, Greek, CJK, ...) as punctuation and fold the whole string to
+// nothing.
+final RegExp _nonAlphanumeric = RegExp(r'[^\p{L}\p{Nd}]+', unicode: true);
 
 /// Folds [input] into the normalised form used for FTS5 indexing and
 /// querying: diacritics stripped, lowercased, non-alphanumeric runs replaced
