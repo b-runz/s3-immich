@@ -1,0 +1,344 @@
+import 'package:drift/drift.dart';
+import 'package:immich_mobile/domain/models/asset/base_asset.model.dart';
+import 'package:immich_mobile/infrastructure/db/text_folding.dart';
+
+/// Everything `AssetWriter.upsertAsset` needs, minus the columns it must
+/// never take as input: the four derived search-text columns
+/// (`name_normalized`, `label_text`, `camera_text`, `album_tokens` — computed
+/// by `upsertAsset` itself) and the scan-bookkeeping columns
+/// (`face_scanned_at_ms`, `ocr_scanned_at_ms`, `label_scanned_at_ms`,
+/// `label_model`, `label_failures` — owned by the narrower scan-recording
+/// methods, none of which exist yet in this task).
+///
+/// [albumIds] are raw, opaque ids — `upsertAsset` joins them into
+/// `album_tokens` without folding, since folding is for natural-language
+/// text and could mangle a UUID-like id.
+class GalleryAssetDraft {
+  final String checksum;
+  final AssetType type;
+  final String name;
+
+  final String localId;
+  final String remoteKey;
+  final String thumbKey;
+  final String livePhotoKey;
+  final String faceSidecarKey;
+
+  final int width;
+  final int height;
+  final int durationMs;
+  final int orientation;
+
+  final int sortTimeUtcMs;
+  final int addedAtUtcMs;
+  final int fileModifiedUtcMs;
+
+  final double latitude;
+  final double longitude;
+  final bool hasLocation;
+  final String placeCity;
+  final String placeState;
+  final String placeCountry;
+
+  final String cameraMake;
+  final String cameraModel;
+  final String lens;
+  final int iso;
+  final double fNumber;
+  final String exposureTime;
+  final double focalLength;
+  final int fileSizeBytes;
+  final String mimeType;
+
+  final bool isFavorite;
+  final AssetVisibility visibility;
+
+  final int backupState;
+  final int backedUpAtUtcMs;
+  final int backupAttempts;
+  final String backupError;
+
+  final String ocrText;
+
+  /// Raw album ids this asset belongs to — the input `album_tokens` is
+  /// derived from, not a `gallery_asset` column itself.
+  final List<String> albumIds;
+
+  const GalleryAssetDraft({
+    required this.checksum,
+    this.type = AssetType.other,
+    this.name = '',
+    this.localId = '',
+    this.remoteKey = '',
+    this.thumbKey = '',
+    this.livePhotoKey = '',
+    this.faceSidecarKey = '',
+    this.width = 0,
+    this.height = 0,
+    this.durationMs = 0,
+    this.orientation = 0,
+    this.sortTimeUtcMs = 0,
+    this.addedAtUtcMs = 0,
+    this.fileModifiedUtcMs = 0,
+    this.latitude = 0.0,
+    this.longitude = 0.0,
+    this.hasLocation = false,
+    this.placeCity = '',
+    this.placeState = '',
+    this.placeCountry = '',
+    this.cameraMake = '',
+    this.cameraModel = '',
+    this.lens = '',
+    this.iso = 0,
+    this.fNumber = 0.0,
+    this.exposureTime = '',
+    this.focalLength = 0.0,
+    this.fileSizeBytes = 0,
+    this.mimeType = '',
+    this.isFavorite = false,
+    this.visibility = AssetVisibility.timeline,
+    this.backupState = 0,
+    this.backedUpAtUtcMs = 0,
+    this.backupAttempts = 0,
+    this.backupError = '',
+    this.ocrText = '',
+    this.albumIds = const [],
+  });
+}
+
+/// One label detected on an asset — mirrors `gallery_label`'s own columns.
+class LabelDraft {
+  final String text;
+  final double confidence;
+  final double boxX;
+  final double boxY;
+  final double boxWidth;
+  final double boxHeight;
+
+  const LabelDraft({
+    required this.text,
+    required this.confidence,
+    this.boxX = 0.0,
+    this.boxY = 0.0,
+    this.boxWidth = 0.0,
+    this.boxHeight = 0.0,
+  });
+}
+
+/// The single writer for `gallery_asset` and its children. No other code
+/// should write those tables directly — this is a convention, not something
+/// enforced at the type level, but every derived column
+/// (`name_normalized`, `label_text`, `camera_text`, `album_tokens`) is
+/// computed here and nowhere else, which is what keeps FTS in sync with the
+/// text callers actually meant to index.
+///
+/// See `docs/superpowers/specs/2026-09-03-unified-asset-model-design.md`
+/// ("Local discovery — upsert, not insert", "Delete") and the unified-asset-
+/// model plan's Task 5 for the exact semantics each method implements.
+class AssetWriter {
+  final DatabaseConnectionUser _db;
+
+  AssetWriter(this._db);
+
+  /// Full write of every column `upsertAsset` owns: everything on [draft]
+  /// plus the three text-derived columns computed from it, plus
+  /// `label_text` recomputed from whatever is currently in `gallery_label`
+  /// for this checksum (empty if none exist yet). Columns owned exclusively
+  /// by narrower methods — the scan-bookkeeping group, and `local_id`'s
+  /// upsert-only path — are written from [draft] like any other owned
+  /// column; the scan-bookkeeping columns are deliberately absent from
+  /// [GalleryAssetDraft] and therefore never touched by the `ON CONFLICT`
+  /// clause this builds, so a re-run of `upsertAsset` against an existing
+  /// row cannot clobber scan history it knows nothing about.
+  Future<void> upsertAsset(GalleryAssetDraft draft) async {
+    final labels = await _labelsFor(draft.checksum);
+    final cameraWords = [draft.cameraMake, draft.cameraModel].where((s) => s.isNotEmpty).join(' ');
+
+    final columns = <String, Object?>{
+      'checksum': draft.checksum,
+      'type': draft.type.index,
+      'name': draft.name,
+      'name_normalized': foldForSearch(draft.name),
+      'local_id': draft.localId,
+      'remote_key': draft.remoteKey,
+      'thumb_key': draft.thumbKey,
+      'live_photo_key': draft.livePhotoKey,
+      'face_sidecar_key': draft.faceSidecarKey,
+      'width': draft.width,
+      'height': draft.height,
+      'duration_ms': draft.durationMs,
+      'orientation': draft.orientation,
+      'sort_time_utc_ms': draft.sortTimeUtcMs,
+      'added_at_utc_ms': draft.addedAtUtcMs,
+      'file_modified_utc_ms': draft.fileModifiedUtcMs,
+      'latitude': draft.latitude,
+      'longitude': draft.longitude,
+      'has_location': draft.hasLocation,
+      'place_city': draft.placeCity,
+      'place_state': draft.placeState,
+      'place_country': draft.placeCountry,
+      'camera_make': draft.cameraMake,
+      'camera_model': draft.cameraModel,
+      'lens': draft.lens,
+      'iso': draft.iso,
+      'f_number': draft.fNumber,
+      'exposure_time': draft.exposureTime,
+      'focal_length': draft.focalLength,
+      'file_size_bytes': draft.fileSizeBytes,
+      'mime_type': draft.mimeType,
+      'is_favorite': draft.isFavorite,
+      'visibility': draft.visibility.index,
+      'backup_state': draft.backupState,
+      'backed_up_at_utc_ms': draft.backedUpAtUtcMs,
+      'backup_attempts': draft.backupAttempts,
+      'backup_error': draft.backupError,
+      'ocr_text': draft.ocrText,
+      'label_text': _computeLabelText(labels),
+      'camera_text': foldForSearch(cameraWords),
+      'album_tokens': draft.albumIds.join(' '),
+    };
+
+    await _upsertOwnedColumns(columns);
+  }
+
+  /// `ON CONFLICT(checksum) DO UPDATE SET local_id = excluded.local_id` and
+  /// nothing else — an insert-only statement would leave a restored row
+  /// carrying the previous device's `local_id`, pointing at nothing.
+  /// Inserting for an unknown checksum succeeds with a minimal row (every
+  /// other column at its schema default): local discovery may be the first
+  /// time this checksum has ever been seen.
+  Future<void> upsertLocal(String checksum, String localId) async {
+    await _db.customStatement(
+      'INSERT INTO gallery_asset (checksum, local_id) VALUES (?, ?) '
+      'ON CONFLICT(checksum) DO UPDATE SET local_id = excluded.local_id',
+      [checksum, localId],
+    );
+  }
+
+  /// Replaces every `gallery_label` row for [checksum] — even with an empty
+  /// [labels], which is the "scanned, found nothing" case — and recomputes
+  /// `gallery_asset.label_text` from the new set via the same helper
+  /// `upsertAsset` uses, so there is exactly one place that turns a label
+  /// list into `label_text`.
+  Future<void> setLabels(String checksum, List<LabelDraft> labels) async {
+    await _db.transaction(() async {
+      await _db.customStatement('DELETE FROM gallery_label WHERE checksum = ?', [checksum]);
+
+      for (final label in labels) {
+        await _db.customStatement(
+          'INSERT INTO gallery_label (checksum, label, confidence, box_x, box_y, box_width, box_height) '
+          'VALUES (?, ?, ?, ?, ?, ?, ?)',
+          [checksum, label.text, label.confidence, label.boxX, label.boxY, label.boxWidth, label.boxHeight],
+        );
+      }
+
+      await _db.customStatement('UPDATE gallery_asset SET label_text = ? WHERE checksum = ?', [
+        _computeLabelText(labels),
+        checksum,
+      ]);
+    });
+  }
+
+  /// OCR text is stored exactly as given — unfolded. FTS5's `unicode61`
+  /// tokenizer already normalises for matching, so folding here would only
+  /// lose casing/accents a caller might want back for display or snippets.
+  Future<void> setOcr(String checksum, String text) async {
+    await _db.customStatement('UPDATE gallery_asset SET ocr_text = ? WHERE checksum = ?', [text, checksum]);
+  }
+
+  /// Reads the four S3 key columns off the row before deleting it — children
+  /// cascade via FK and the FTS row goes via the Task 3 trigger — and
+  /// returns the non-empty keys the caller must delete from S3. An unknown
+  /// checksum returns an empty set rather than throwing.
+  Future<Set<String>> deleteAsset(String checksum) async {
+    final rows = await _db
+        .customSelect(
+          'SELECT remote_key, thumb_key, live_photo_key, face_sidecar_key FROM gallery_asset WHERE checksum = ?',
+          variables: [Variable.withString(checksum)],
+        )
+        .get();
+
+    if (rows.isEmpty) {
+      return {};
+    }
+
+    final row = rows.first;
+    final keys = <String>{
+      row.read<String>('remote_key'),
+      row.read<String>('thumb_key'),
+      row.read<String>('live_photo_key'),
+      row.read<String>('face_sidecar_key'),
+    }..removeWhere((key) => key.isEmpty);
+
+    await _db.customStatement('DELETE FROM gallery_asset WHERE checksum = ?', [checksum]);
+
+    return keys;
+  }
+
+  /// `gallery_asset` has no involvement — this is the diagnostic
+  /// `import_failure` table only. A second failure for the same [localId]
+  /// increments `attempts` and refreshes the reason/timestamp rather than
+  /// duplicating the row.
+  Future<void> recordImportFailure(String localId, String reason) async {
+    await _db.customStatement(
+      'INSERT INTO import_failure (local_id, reason, attempts, last_try_utc_ms) VALUES (?, ?, 1, ?) '
+      'ON CONFLICT(local_id) DO UPDATE SET '
+      'reason = excluded.reason, attempts = attempts + 1, last_try_utc_ms = excluded.last_try_utc_ms',
+      [localId, reason, DateTime.now().millisecondsSinceEpoch],
+    );
+  }
+
+  Future<List<LabelDraft>> _labelsFor(String checksum) async {
+    final rows = await _db
+        .customSelect(
+          'SELECT label, confidence, box_x, box_y, box_width, box_height FROM gallery_label WHERE checksum = ?',
+          variables: [Variable.withString(checksum)],
+        )
+        .get();
+
+    return rows
+        .map(
+          (row) => LabelDraft(
+            text: row.read<String>('label'),
+            confidence: row.read<double>('confidence'),
+            boxX: row.read<double>('box_x'),
+            boxY: row.read<double>('box_y'),
+            boxWidth: row.read<double>('box_width'),
+            boxHeight: row.read<double>('box_height'),
+          ),
+        )
+        .toList();
+  }
+
+  /// The one place that turns a label list into `label_text`: sort by
+  /// confidence descending, fold each label's text, drop duplicates
+  /// (keeping the first occurrence after sorting), and join with a single
+  /// space. Shared by `upsertAsset` (recomputing from existing rows) and
+  /// `setLabels` (recomputing from the replacement set).
+  String _computeLabelText(List<LabelDraft> labels) {
+    final sorted = [...labels]..sort((a, b) => b.confidence.compareTo(a.confidence));
+
+    final seen = <String>{};
+    final folded = <String>[];
+    for (final label in sorted) {
+      final term = foldForSearch(label.text);
+      if (seen.add(term)) {
+        folded.add(term);
+      }
+    }
+
+    return folded.join(' ');
+  }
+
+  Future<void> _upsertOwnedColumns(Map<String, Object?> columns) async {
+    final names = columns.keys.toList();
+    final placeholders = List.filled(names.length, '?').join(', ');
+    final updateSet = names.where((name) => name != 'checksum').map((name) => '$name = excluded.$name').join(', ');
+
+    await _db.customStatement(
+      'INSERT INTO gallery_asset (${names.join(', ')}) VALUES ($placeholders) '
+      'ON CONFLICT(checksum) DO UPDATE SET $updateSet',
+      columns.values.toList(),
+    );
+  }
+}

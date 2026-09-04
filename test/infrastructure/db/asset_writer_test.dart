@@ -1,0 +1,196 @@
+import 'package:drift/drift.dart';
+import 'package:drift/native.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:immich_mobile/infrastructure/db/asset_writer.dart';
+import 'package:immich_mobile/infrastructure/db/gallery_fts.dart';
+import 'package:immich_mobile/infrastructure/db/gallery_schema.drift.dart';
+import 'package:immich_mobile/infrastructure/repositories/db.repository.dart';
+
+Future<List<String>> _matches(Drift db, String match) async {
+  final rows = await db
+      .customSelect(
+        'SELECT checksum FROM gallery_fts JOIN gallery_asset ON gallery_asset.rowid = gallery_fts.rowid '
+        'WHERE gallery_fts MATCH ?',
+        variables: [Variable.withString(match)],
+      )
+      .get();
+  return rows.map((r) => r.read<String>('checksum')).toList();
+}
+
+void main() {
+  late Drift db;
+  late AssetWriter writer;
+
+  setUp(() async {
+    db = Drift(DatabaseConnection(NativeDatabase.memory(), closeStreamsSynchronously: true));
+    await ensureFts(db);
+    await db.customStatement('PRAGMA foreign_keys = ON');
+    writer = AssetWriter(db);
+  });
+
+  tearDown(() async {
+    await db.close();
+  });
+
+  Future<GalleryAssetEntityData> rowFor(String checksum) =>
+      (db.select(db.galleryAssetEntity)..where((t) => t.checksum.equals(checksum))).getSingle();
+
+  group('upsertAsset', () {
+    test('populates every derived column on a fresh checksum', () async {
+      await writer.upsertAsset(
+        const GalleryAssetDraft(
+          checksum: 'c1',
+          name: 'IMG_0001.JPG',
+          cameraMake: 'Canon',
+          cameraModel: 'EOS R5',
+          albumIds: ['album-b', 'album-a'],
+        ),
+      );
+
+      final row = await rowFor('c1');
+      expect(row.nameNormalized, 'img 0001 jpg');
+      expect(row.cameraText, 'canon eos r5');
+      expect(row.albumTokens, 'album-b album-a');
+      expect(row.labelText, '', reason: 'no gallery_label rows exist yet for a brand-new asset');
+    });
+
+    test('camera_text folds only the non-empty half when make or model is missing', () async {
+      await writer.upsertAsset(const GalleryAssetDraft(checksum: 'c1b', cameraModel: 'Pixel 9'));
+
+      final row = await rowFor('c1b');
+      expect(row.cameraText, 'pixel 9');
+    });
+  });
+
+  group('upsertLocal', () {
+    test('on an existing checksum changes local_id and leaves other columns untouched', () async {
+      await writer.upsertAsset(
+        const GalleryAssetDraft(checksum: 'c2', localId: 'local-old', remoteKey: 'remote-2', backupState: 1),
+      );
+      await writer.setLabels('c2', [const LabelDraft(text: 'dog', confidence: 0.9)]);
+
+      await writer.upsertLocal('c2', 'local-new');
+
+      final row = await rowFor('c2');
+      expect(row.localId, 'local-new');
+      expect(row.remoteKey, 'remote-2');
+      expect(row.backupState, 1);
+      expect(row.labelText, 'dog');
+    });
+
+    test('on an unknown checksum inserts a minimal row rather than throwing', () async {
+      await writer.upsertLocal('c3', 'local-3');
+
+      final row = await rowFor('c3');
+      expect(row.localId, 'local-3');
+      expect(row.remoteKey, '');
+      expect(row.labelText, '');
+    });
+  });
+
+  group('setLabels', () {
+    test('replaces rather than appends', () async {
+      await writer.upsertAsset(const GalleryAssetDraft(checksum: 'c4'));
+
+      await writer.setLabels('c4', [const LabelDraft(text: 'dog', confidence: 0.9)]);
+      await writer.setLabels('c4', [const LabelDraft(text: 'cat', confidence: 0.8)]);
+
+      final labels = await (db.select(db.galleryLabelEntity)..where((t) => t.checksum.equals('c4'))).get();
+      expect(labels.map((l) => l.label).toList(), ['cat']);
+
+      final row = await rowFor('c4');
+      expect(row.labelText, 'cat');
+    });
+
+    test('sorts by confidence descending and dedupes folded text, preserving first-seen order', () async {
+      await writer.upsertAsset(const GalleryAssetDraft(checksum: 'c4b'));
+
+      await writer.setLabels('c4b', [
+        const LabelDraft(text: 'Dog', confidence: 0.5),
+        const LabelDraft(text: 'Cat', confidence: 0.9),
+        const LabelDraft(text: 'dog', confidence: 0.99), // folds to the same term as 'Dog', but ranks first
+      ]);
+
+      final row = await rowFor('c4b');
+      expect(row.labelText, 'dog cat');
+    });
+
+    test('an empty list clears prior labels and label_text without throwing', () async {
+      await writer.upsertAsset(const GalleryAssetDraft(checksum: 'c5'));
+      await writer.setLabels('c5', [const LabelDraft(text: 'dog', confidence: 0.9)]);
+
+      await writer.setLabels('c5', []);
+
+      final labels = await (db.select(db.galleryLabelEntity)..where((t) => t.checksum.equals('c5'))).get();
+      expect(labels, isEmpty);
+
+      final row = await rowFor('c5');
+      expect(row.labelText, '');
+    });
+  });
+
+  group('setOcr', () {
+    test('writes the text verbatim, unfolded', () async {
+      await writer.upsertAsset(const GalleryAssetDraft(checksum: 'c6'));
+
+      await writer.setOcr('c6', 'Café Total: \$42');
+
+      final row = await rowFor('c6');
+      expect(row.ocrText, 'Café Total: \$42');
+    });
+  });
+
+  group('deleteAsset', () {
+    test('returns exactly the non-empty S3 keys and removes children and the FTS entry', () async {
+      await writer.upsertAsset(
+        const GalleryAssetDraft(
+          checksum: 'c7',
+          name: 'findme',
+          remoteKey: 'remote-7',
+          thumbKey: '.thumbs/remote-7',
+          livePhotoKey: '',
+          faceSidecarKey: '.faces/remote-7.json.gz',
+        ),
+      );
+      await db
+          .into(db.galleryLabelEntity)
+          .insert(GalleryLabelEntityCompanion.insert(checksum: 'c7', label: 'dog'));
+      await db.into(db.galleryFaceEntity).insert(GalleryFaceEntityCompanion.insert(faceId: 'face-7', checksum: 'c7'));
+
+      expect(await _matches(db, 'findme'), contains('c7'));
+
+      final keys = await writer.deleteAsset('c7');
+
+      expect(keys, {'remote-7', '.thumbs/remote-7', '.faces/remote-7.json.gz'});
+
+      final labels = await (db.select(db.galleryLabelEntity)..where((t) => t.checksum.equals('c7'))).get();
+      expect(labels, isEmpty, reason: 'gallery_label should cascade with the asset row');
+
+      final faces = await (db.select(db.galleryFaceEntity)..where((t) => t.checksum.equals('c7'))).get();
+      expect(faces, isEmpty, reason: 'gallery_face should cascade with the asset row');
+
+      expect(
+        await _matches(db, 'findme'),
+        isNot(contains('c7')),
+        reason: 'the AFTER DELETE trigger from Task 3 must fire on this write path, not just on a raw DELETE',
+      );
+    });
+
+    test('on an unknown checksum returns an empty set and does not throw', () async {
+      final keys = await writer.deleteAsset('does-not-exist');
+      expect(keys, isEmpty);
+    });
+  });
+
+  group('recordImportFailure', () {
+    test('a second call for the same local_id increments attempts rather than duplicating the row', () async {
+      await writer.recordImportFailure('local-x', 'permission denied');
+      await writer.recordImportFailure('local-x', 'still denied');
+
+      final rows = await db.select(db.importFailureEntity).get();
+      expect(rows, hasLength(1));
+      expect(rows.single.attempts, 2);
+      expect(rows.single.reason, 'still denied');
+    });
+  });
+}
