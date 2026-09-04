@@ -450,36 +450,53 @@ instance.
 
 ---
 
-#### Task 12.3: Asset, backup, timeline and trash rewiring
+#### Task 12.3: Asset, backup, timeline and trash rewiring — split into three
 
-**Files (19, ~77 markers):** `services/action.service.dart` (30 — the largest single file),
+Split 2026-09-04, same reasoning as the original Task 12 split: 19 files / ~77 markers is ~5.5×
+the size of Task 12.2 (8 files / 14 markers, which alone took 153 tool calls). All three share:
+**Consumes:** `AssetQueries`, `AssetWriter`, `asset_mapper.dart`'s `toDomain`/`toDomainWithExif`.
+Use `git show 442babfa:<path>` freely for every file — the goal is matching old behavior against
+the new schema, not inventing new behavior.
+
+##### Task 12.3a: Actions and trash (4 files, ~36 markers)
+
+`services/action.service.dart` (30 — the largest single file in the whole split),
 `presentation/widgets/action_buttons/edit_image_action_button.widget.dart`,
+`providers/infrastructure/trash_sync.provider.dart`, `providers/infrastructure/stack.provider.dart`.
+
+- [ ] Read `action.service.dart` in full before starting anything else in this sub-task — it is
+      the user-facing "do something to a photo" surface: trash/delete, favorite, archive, restore
+      (restore is a no-op now — no trashcan, hard delete everywhere, per the design's Non-Goals).
+      It likely needs `AssetWriter.deleteAsset` for delete/trash and `AssetQueries` for whatever it
+      reads before acting.
+- [ ] Remove every marker in these 4 files.
+- [ ] Commit: `feat: rewire asset actions and trash onto the unified model`
+
+##### Task 12.3b: Backup, hashing and local sync (10 files, ~27 markers)
+
 `services/cleanup.service.dart`, `providers/cleanup.provider.dart`,
+`pages/backup/drift_upload_detail.page.dart`, `providers/backup/drift_backup.provider.dart`,
+`providers/backup/backup_album.provider.dart`, `domain/services/hash.service.dart`,
+`domain/services/local_sync.service.dart`, `domain/utils/migrate_cloud_ids.dart`,
 `infrastructure/ml/local_photo_watcher.service.dart`,
-`providers/infrastructure/local_photo_watcher.provider.dart`,
+`providers/infrastructure/local_photo_watcher.provider.dart`.
+
+- [ ] Rewire each against `AssetQueries`/`AssetWriter`. `hash.service.dart`/`local_sync.service.dart`
+      are where the checksum-during-discovery rule from the spec's Identity section actually gets
+      implemented — read that section again before touching these two.
+- [ ] Remove every marker in these 10 files.
+- [ ] Commit: `feat: rewire backup, hashing and local sync onto the unified model`
+
+##### Task 12.3c: Timeline, asset provider/service, dev diagnostics (5 files, ~14 markers)
+
 `providers/infrastructure/timeline.provider.dart`, `domain/services/timeline.service.dart`,
 `providers/infrastructure/asset.provider.dart`, `domain/services/asset.service.dart`,
-`pages/backup/drift_upload_detail.page.dart`, `providers/backup/drift_backup.provider.dart`,
-`providers/backup/backup_album.provider.dart`, `presentation/pages/dev/media_stat.page.dart`,
-`domain/services/hash.service.dart`, `domain/services/local_sync.service.dart`,
-`domain/utils/migrate_cloud_ids.dart`, `providers/infrastructure/stack.provider.dart`,
-`providers/infrastructure/trash_sync.provider.dart`.
+`presentation/pages/dev/media_stat.page.dart`.
 
-**Consumes:** `AssetQueries`, `AssetWriter`, `asset_mapper.dart`'s `toDomain`/`toDomainWithExif`.
-
-This is the day-to-day asset lifecycle: taking a photo, backing it up, trashing/deleting,
-favoriting, viewing the timeline, hashing, stacks. `action.service.dart` alone carries 30 markers
-— read it fully before starting; it likely needs `AssetWriter.deleteAsset` for trash/delete
-(recall: this fork has no trashcan, hard delete everywhere, per the design's Non-Goals) and
-`AssetQueries` for whatever it reads before acting.
-
-- [ ] Rewire each file against `AssetQueries`/`AssetWriter`/the mapper. Use `git show
-      442babfa:<path>` freely to see what each call site did before — the GOAL is matching that
-      behavior, not inventing new behavior.
 - [ ] `media_stat.page.dart` currently `throw UnimplementedError` in `build()` (from Task 0) —
       restore it against `AssetQueries` so the dev diagnostics page works again.
-- [ ] Remove every marker in these 19 files.
-- [ ] Commit: `feat: rewire asset, backup, timeline and trash flows onto the unified model`
+- [ ] Remove every marker in these 5 files.
+- [ ] Commit: `feat: rewire timeline and asset providers onto the unified model`
 
 ---
 
