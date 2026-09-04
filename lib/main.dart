@@ -38,8 +38,11 @@ import 'package:immich_mobile/domain/models/store.model.dart';
 import 'package:immich_mobile/entities/store.entity.dart';
 import 'package:immich_mobile/infrastructure/local_server/local_api_service.dart';
 import 'package:immich_mobile/providers/infrastructure/db.provider.dart';
+import 'package:immich_mobile/infrastructure/db/gallery_fts.dart';
+import 'package:immich_mobile/infrastructure/db/vector_store.dart';
 import 'package:immich_mobile/infrastructure/entities/user.entity.drift.dart';
 import 'package:immich_mobile/domain/utils/background_sync.dart';
+import 'package:immich_mobile/services/gallery_sync.service.dart';
 import 'package:immich_mobile/services/s3/s3_service_provider.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -99,19 +102,22 @@ void main() async {
       s3: s3Service,
     );
 
-    // TODO(unified-model): restored in Tasks 8-10 - DbSyncService was deleted with the old schema. Task 12 points startup at the
-    // new schema instead: open the DB, ensureFts, attachVectors, then pull().
-    // final dbSyncService = DbSyncService.register(
-    //   drift: drift,
-    //   s3Service: s3Service,
-    //   documentsPath: documentsDir.path,
-    // );
+    await ensureFts(drift);
+    await VectorStore(drift).attachVectors(path: p.join(documentsDir.path, 'face_vectors.sqlite'));
+
+    final gallerySyncService = GallerySyncService(
+      drift,
+      s3Service,
+      localDbPath: p.join(documentsDir.path, 'immich.sqlite'),
+    );
+    GallerySyncService.instance = gallerySyncService;
+
     print('[main] S3 configured=${s3Service.isConfigured}, documentsPath=${documentsDir.path}');
-    // if (s3Service.isConfigured) {
-    //   unawaited(_startupPull(dbSyncService));
-    // } else {
-    //   print('[main] S3 not configured - skipping pull');
-    // }
+    if (s3Service.isConfigured) {
+      unawaited(_startupPull(gallerySyncService));
+    } else {
+      print('[main] S3 not configured - skipping pull');
+    }
 
     runApp(ProviderScope(
       overrides: [
@@ -125,26 +131,25 @@ void main() async {
   }
 }
 
-// TODO(unified-model): restored in Tasks 8-10 - _startupPull drove DbSyncService.pull().
-// /// Runs the startup DB sync without blocking `runApp()`, logging rather than
-// /// propagating a failure: launching offline or with S3 unreachable is routine,
-// /// and the app is fully usable from the local DB until the next pull succeeds.
-// ///
-// /// A `try`/`await` rather than `pull().catchError(...)`: `pull()` returns a
-// /// [PullResult], so a `catchError` handler would have to produce one — and the
-// /// only PullResult it could invent is a lie about what the pull established,
-// /// which is exactly the confusion [PullResult] exists to remove. Before this
-// /// was a plain function the handler returned nothing at all, which the analyzer
-// /// flagged (body_might_complete_normally_catch_error) and which threw
-// /// "The error handler of Future.catchError must return a value of the future's
-// /// type" into the zone on every failed startup pull.
-// Future<void> _startupPull(DbSyncService dbSyncService) async {
-//   try {
-//     await dbSyncService.pull();
-//   } catch (e, st) {
-//     print('[main] pull() top-level error: $e\n$st');
-//   }
-// }
+/// Runs the startup DB sync without blocking `runApp()`, logging rather than
+/// propagating a failure: launching offline or with S3 unreachable is routine,
+/// and the app is fully usable from the local DB until the next pull succeeds.
+///
+/// A `try`/`await` rather than `pull().catchError(...)`: `pull()` returns a
+/// [PullOutcome], so a `catchError` handler would have to produce one — and the
+/// only PullOutcome it could invent is a lie about what the pull established,
+/// which is exactly the confusion [PullOutcome] exists to remove. Before this
+/// was a plain function the handler returned nothing at all, which the analyzer
+/// flagged (body_might_complete_normally_catch_error) and which threw
+/// "The error handler of Future.catchError must return a value of the future's
+/// type" into the zone on every failed startup pull.
+Future<void> _startupPull(GallerySyncService gallerySyncService) async {
+  try {
+    await gallerySyncService.pull();
+  } catch (e, st) {
+    print('[main] pull() top-level error: $e\n$st');
+  }
+}
 
 Future<void> initApp() async {
   await initializeDateFormatting();

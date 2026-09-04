@@ -53,6 +53,14 @@ enum PullOutcome {
 /// `test/services/gallery_sync_pull_test.dart`'s "adopted rows are findable
 /// by search" case, which passes with no extra code here.
 class GallerySyncService {
+  /// The app-wide instance, set once in `main.dart` after construction —
+  /// mirrors `S3Service.global`/`ThumbnailCacheService.instance`, the
+  /// existing precedent in this codebase for reaching a service from
+  /// anywhere without full DI plumbing. Dart statics are per-isolate, so any
+  /// isolate that needs to sync (e.g. a background worker) must set this
+  /// itself rather than relying on the value `main()` set in the UI isolate.
+  static GallerySyncService? instance;
+
   final DatabaseConnectionUser _db;
   final S3Service _s3;
   final String _localDbPath;
