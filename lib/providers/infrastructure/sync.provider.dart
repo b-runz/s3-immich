@@ -14,11 +14,6 @@ import 'package:immich_mobile/repositories/permission.repository.dart';
 final syncMigrationRepositoryProvider = Provider((ref) => SyncMigrationRepository(ref.watch(driftProvider)));
 
 final syncStreamServiceProvider = Provider(
-  // TODO(unified-model): restored in Tasks 8-10 — SyncStreamRepository, DriftLocalAssetRepository
-  // and DriftTrashedLocalAssetRepository were deleted with the old schema.
-  //   syncStreamRepository: ref.watch(syncStreamRepositoryProvider),
-  //   localAssetRepository: ref.watch(localAssetRepository),
-  //   trashedLocalAssetRepository: ref.watch(trashedLocalAssetRepository),
   (ref) => SyncStreamService(
     syncApiRepository: ref.watch(syncApiRepositoryProvider),
     assetMediaRepository: ref.watch(assetMediaRepositoryProvider),
@@ -31,14 +26,7 @@ final syncStreamServiceProvider = Provider(
 
 final syncApiRepositoryProvider = Provider((ref) => SyncApiRepository(ref.watch(apiServiceProvider)));
 
-// TODO(unified-model): restored in Tasks 8-10 — SyncStreamRepository went with the old schema.
-// final syncStreamRepositoryProvider = Provider((ref) => SyncStreamRepository(ref.watch(driftProvider)));
-
 final localSyncServiceProvider = Provider(
-  // TODO(unified-model): restored in Task 6/7 — the local album/asset repositories are gone.
-  //   localAlbumRepository: ref.watch(localAlbumRepository),
-  //   localAssetRepository: ref.watch(localAssetRepository),
-  //   trashedLocalAssetRepository: ref.watch(trashedLocalAssetRepository),
   (ref) => LocalSyncService(
     assetMediaRepository: ref.watch(assetMediaRepositoryProvider),
     permissionRepository: ref.watch(permissionRepositoryProvider),
@@ -47,9 +35,5 @@ final localSyncServiceProvider = Provider(
 );
 
 final hashServiceProvider = Provider(
-  // TODO(unified-model): restored in Task 6/7 — the local album/asset repositories are gone.
-  //   localAlbumRepository: ref.watch(localAlbumRepository),
-  //   localAssetRepository: ref.watch(localAssetRepository),
-  //   trashedLocalAssetRepository: ref.watch(trashedLocalAssetRepository),
   (ref) => HashService(nativeSyncApi: ref.watch(nativeSyncApiProvider)),
 );

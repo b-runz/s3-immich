@@ -17,8 +17,6 @@ import 'package:immich_mobile/infrastructure/repositories/logger_db.repository.d
 import 'package:immich_mobile/infrastructure/repositories/settings.repository.dart';
 import 'package:immich_mobile/platform/background_worker_api.g.dart';
 import 'package:immich_mobile/platform/background_worker_lock_api.g.dart';
-// TODO(unified-model): restored in Task 6/7 - localAlbumRepository lived here.
-// import 'package:immich_mobile/providers/infrastructure/album.provider.dart';
 import 'package:immich_mobile/providers/infrastructure/asset_label.provider.dart';
 import 'package:immich_mobile/providers/background_sync.provider.dart';
 import 'package:immich_mobile/providers/backup/drift_backup.provider.dart';
@@ -28,6 +26,7 @@ import 'package:immich_mobile/providers/infrastructure/platform.provider.dart' s
 import 'package:immich_mobile/providers/user.provider.dart';
 import 'package:immich_mobile/services/auth.service.dart';
 import 'package:immich_mobile/services/foreground_upload.service.dart';
+import 'package:immich_mobile/services/gallery_sync.service.dart';
 import 'package:immich_mobile/services/s3/s3_service.dart';
 import 'package:immich_mobile/services/s3/s3_service_provider.dart';
 import 'package:immich_mobile/services/localization.service.dart';
@@ -35,8 +34,8 @@ import 'package:immich_mobile/utils/bootstrap.dart';
 import 'package:immich_mobile/utils/debug_print.dart';
 import 'package:immich_mobile/wm_executor.dart';
 import 'package:logging/logging.dart';
-// TODO(unified-model): restored in Tasks 8-10 - only DbSyncService.register() used getApplicationDocumentsDirectory().
-// import 'package:path_provider/path_provider.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
 
 class BackgroundWorkerFgService {
   final BackgroundWorkerFgHostApi _foregroundHostApi;
@@ -139,12 +138,6 @@ class BackgroundWorkerBgService extends BackgroundWorkerFlutterApi {
     try {
       final mlWorker = _ref?.read(mlWorkerServiceProvider);
       final labelRepo = _ref?.read(driftAssetLabelRepositoryProvider);
-      // TODO(unified-model): restored in Task 6/7 — DriftLocalAlbumRepository went with the old schema.
-      // final albumRepo = _ref?.read(localAlbumRepository);
-      // if (mlWorker == null || labelRepo == null || albumRepo == null) {
-      //   return;
-      // }
-      // await sweepUnscannedMlAssets(mlWorker, labelRepo, albumRepo);
       if (mlWorker == null || labelRepo == null) {
         return;
       }
@@ -220,6 +213,8 @@ class BackgroundWorkerBgService extends BackgroundWorkerFlutterApi {
       } finally {
         cancelTimer?.cancel();
       }
+
+      await _flushGallerySync();
 
       await _awaitMlDrain(backupTimeout: backupTimeout, cycleElapsed: sw.elapsed);
     } catch (error, stack) {
@@ -348,6 +343,24 @@ class BackgroundWorkerBgService extends BackgroundWorkerFlutterApi {
     await hashFuture;
     return isSuccess;
   }
+
+  /// The bundled upload point: "one upload after a backup batch drains" (see
+  /// the unified-asset-model spec's "Upload cadence — bundled" section).
+  /// [GallerySyncService.flush] only uploads if [GallerySyncService.markDirty]
+  /// was called during this cycle's backup — see
+  /// `foreground_upload.service.dart`'s upload-success call site — so a
+  /// cycle with nothing new to back up costs a pull, not a wasted upload of
+  /// the ~19 MB gzipped database.
+  Future<void> _flushGallerySync() async {
+    if (_isCleanedUp) {
+      return;
+    }
+    try {
+      await GallerySyncService.instance?.flush();
+    } catch (error, stack) {
+      _logger.warning('Bundled gallery sync flush failed', error, stack);
+    }
+  }
 }
 
 class BackgroundWorkerLockService {
@@ -384,15 +397,6 @@ class BackgroundWorkerLockService {
 /// constructor; [visibleForTesting] here is about that extraction, not
 /// about this being a test-only helper.
 @visibleForTesting
-// TODO(unified-model): restored in Task 6/7 — DriftLocalAlbumRepository went with the old schema, so the watcher can no longer be
-// scoped to the backup-selected albums.
-// Future<void> sweepUnscannedMlAssets(
-//   MlWorkerService mlWorker,
-//   AssetLabelRepository labelRepo,
-//   DriftLocalAlbumRepository albumRepo,
-// ) {
-//   return LocalPhotoWatcherService(mlWorker, labelRepo, albumRepo).sweepUnscannedAssets();
-// }
 Future<void> sweepUnscannedMlAssets(MlWorkerService mlWorker, AssetLabelRepository labelRepo) {
   return LocalPhotoWatcherService(mlWorker, labelRepo).sweepUnscannedAssets();
 }
@@ -407,16 +411,17 @@ Future<void> backgroundSyncNativeEntrypoint() async {
   final (drift, logDB) = await Bootstrap.initDomain(shouldBufferLogs: false, listenStoreUpdates: false);
   final s3Service = S3Service();
   await s3Service.loadFromStorage();
-  // TODO(unified-model): restored in Tasks 8-10 — DbSyncService was deleted with the old schema; the isolate must register the
-  // gallery sync service instead once it exists.
   // This isolate runs in its own FlutterEngine and never executes main(), so it
-  // has to register its own DbSyncService — otherwise every background backup
-  // uploads the photo and silently skips the db.gz push. See
-  // DbSyncService.register.
-  // DbSyncService.register(
-  //   drift: drift,
-  //   s3Service: s3Service,
-  //   documentsPath: (await getApplicationDocumentsDirectory()).path,
-  // );
+  // has to construct and register its own GallerySyncService — Dart statics
+  // are per-isolate (see GallerySyncService.instance's own doc comment).
+  // Without this, every background backup uploads the photo and silently
+  // skips the db.gz push. Mirrors main.dart's construction exactly (same
+  // documents-directory-relative localDbPath).
+  final documentsDir = await getApplicationDocumentsDirectory();
+  GallerySyncService.instance = GallerySyncService(
+    drift,
+    s3Service,
+    localDbPath: p.join(documentsDir.path, 'immich.sqlite'),
+  );
   await BackgroundWorkerBgService(drift: drift, driftLogger: logDB, s3Service: s3Service).init();
 }

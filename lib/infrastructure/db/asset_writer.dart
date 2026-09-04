@@ -201,6 +201,45 @@ class AssetWriter {
     await _upsertOwnedColumns(columns);
   }
 
+  /// Records a successful S3 upload: the identity columns the upload just
+  /// confirmed (`local_id`, `name`/`name_normalized`, `type`, `width`,
+  /// `height`, `duration_ms`, `is_favorite`, location), the object key
+  /// (`remote_key`), and backup bookkeeping (`backup_state`,
+  /// `backed_up_at_utc_ms`) — nothing else. Mirrors the pre-rewrite
+  /// `DriftBackupRepository.markAsBackedUp`, which only ever wrote a
+  /// `remote_asset_entity`/`remote_exif_entity` row with this same narrow
+  /// column set (see `git show 442babfa:lib/infrastructure/repositories/backup.repository.dart`).
+  ///
+  /// Deliberately narrower than [upsertAsset]: a full [upsertAsset] call
+  /// would overwrite `ocr_text`/`camera_text`/`album_tokens`/scan bookkeeping
+  /// with [GalleryAssetDraft]'s defaults, silently erasing anything a
+  /// scan or local-discovery write already recorded for this checksum. Only
+  /// the columns actually passed on [draft] that this method lists are
+  /// touched — same `_upsertOwnedColumns` helper [upsertAsset] uses, just
+  /// with a smaller column set.
+  Future<void> recordBackup(GalleryAssetDraft draft) async {
+    final columns = <String, Object?>{
+      'checksum': draft.checksum,
+      'local_id': draft.localId,
+      'name': draft.name,
+      'name_normalized': foldForSearch(draft.name),
+      'type': draft.type.index,
+      'remote_key': draft.remoteKey,
+      'width': draft.width,
+      'height': draft.height,
+      'duration_ms': draft.durationMs,
+      'is_favorite': draft.isFavorite,
+      'visibility': draft.visibility.index,
+      'latitude': draft.latitude,
+      'longitude': draft.longitude,
+      'has_location': draft.hasLocation,
+      'backup_state': draft.backupState,
+      'backed_up_at_utc_ms': draft.backedUpAtUtcMs,
+    };
+
+    await _upsertOwnedColumns(columns);
+  }
+
   /// `ON CONFLICT(checksum) DO UPDATE SET local_id = excluded.local_id` and
   /// nothing else — an insert-only statement would leave a restored row
   /// carrying the previous device's `local_id`, pointing at nothing.

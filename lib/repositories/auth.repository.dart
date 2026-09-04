@@ -10,16 +10,39 @@ final authRepositoryProvider = Provider<AuthRepository>(
 );
 
 class AuthRepository {
-  // ignore: unused_field
   final Drift _drift;
   final SettingsRepository _settings;
 
   const AuthRepository(this._drift, this._settings);
 
+  /// Mirrors the pre-rewrite `SyncStreamRepository.reset()` (`git show
+  /// 442babfa:lib/infrastructure/repositories/sync_stream.repository.dart`),
+  /// which wiped everything derived from the previous Immich-server
+  /// identity — remote assets/exif, faces, people, remote albums, partner
+  /// shares, and the auth/user rows themselves — while leaving the
+  /// on-device photo catalog alone (the phone rediscovers it by checksum on
+  /// the next local sync regardless of which account is logged in).
+  ///
+  /// Under the unified schema there is one row per photo rather than
+  /// separate local/remote tables, so "remote-derived" and "local-known"
+  /// no longer separate at the row level: `gallery_asset` (and its
+  /// `gallery_label`/`gallery_face` children, which cascade) is cleared in
+  /// full, matching the old `remote_asset_entity`/`remote_exif_entity`
+  /// wipe. `person` and `album` are this schema's equivalents of
+  /// `person_entity` and `remote_album_entity`/`remote_album_asset_entity`.
+  /// Tables with no equivalent left (`memory`, `stack`, `asset_edit`,
+  /// `remote_asset_cloud_id`) were already deleted with the old schema and
+  /// are not reintroduced here.
   Future<void> clearLocalData() async {
-    // TODO(unified-model): restored in Tasks 8-10 - SyncStreamRepository.reset() truncated the asset tables that no longer exist.
-    // await SyncStreamRepository(_drift).reset();
-    throw UnimplementedError('TODO(unified-model): restored in Tasks 8-10');
+    await _drift.transaction(() async {
+      await _drift.delete(_drift.galleryAssetEntity).go();
+      await _drift.delete(_drift.personEntity).go();
+      await _drift.delete(_drift.albumEntity).go();
+      await _drift.delete(_drift.partnerEntity).go();
+      await _drift.delete(_drift.authUserEntity).go();
+      await _drift.delete(_drift.userEntity).go();
+      await _drift.delete(_drift.userMetadataEntity).go();
+    });
   }
 
   bool getEndpointSwitchingFeature() {

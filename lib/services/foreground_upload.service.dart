@@ -8,13 +8,19 @@ import 'package:immich_mobile/domain/utils/event_stream.dart';
 import 'package:immich_mobile/extensions/network_capability_extensions.dart';
 import 'package:immich_mobile/extensions/platform_extensions.dart';
 import 'package:immich_mobile/extensions/translate_extensions.dart';
+import 'package:immich_mobile/infrastructure/db/asset_mapper.dart';
+import 'package:immich_mobile/infrastructure/db/asset_queries.dart';
+import 'package:immich_mobile/infrastructure/db/asset_writer.dart';
+import 'package:immich_mobile/infrastructure/repositories/db.repository.dart';
 import 'package:immich_mobile/infrastructure/repositories/settings.repository.dart';
 import 'package:immich_mobile/infrastructure/repositories/storage.repository.dart';
 import 'package:immich_mobile/platform/connectivity_api.g.dart';
+import 'package:immich_mobile/providers/infrastructure/db.provider.dart';
 import 'package:immich_mobile/providers/infrastructure/platform.provider.dart';
 import 'package:immich_mobile/providers/infrastructure/storage.provider.dart';
 import 'package:immich_mobile/repositories/asset_media.repository.dart';
 import 'package:immich_mobile/repositories/upload.repository.dart' show UploadResult;
+import 'package:immich_mobile/services/gallery_sync.service.dart';
 import 'package:immich_mobile/services/s3/s3_service.dart';
 import 'package:immich_mobile/services/s3/s3_service_provider.dart';
 import 'package:immich_mobile/infrastructure/ml/ml_worker.service.dart';
@@ -34,10 +40,9 @@ class UploadCallbacks {
 }
 
 final foregroundUploadServiceProvider = Provider((ref) {
-  // TODO(unified-model): restored in Task 6/7 - DriftBackupRepository went with the old schema.
-  //   ref.watch(backupRepositoryProvider),
   return ForegroundUploadService(
     ref.watch(storageRepositoryProvider),
+    ref.watch(driftProvider),
     ref.watch(connectivityApiProvider),
     ref.watch(assetMediaRepositoryProvider),
     ref.watch(s3ServiceProvider),
@@ -53,7 +58,7 @@ final foregroundUploadServiceProvider = Provider((ref) {
 class ForegroundUploadService {
   ForegroundUploadService(
     this._storageRepository,
-    // this._backupRepository,
+    this._drift,
     this._connectivityApi,
     this._assetMediaRepository,
     this._s3Service,
@@ -61,8 +66,15 @@ class ForegroundUploadService {
   );
 
   final StorageRepository _storageRepository;
-  // TODO(unified-model): restored in Task 6/7
-  // final DriftBackupRepository _backupRepository;
+
+  /// See `AssetQueries`/`AssetWriter`'s own house style: constructed lazily
+  /// from the same `Drift` connection this service already holds, rather
+  /// than threading two more constructor parameters through every call
+  /// site. Replaces the deleted `DriftBackupRepository`.
+  final Drift _drift;
+  late final AssetQueries _queries = AssetQueries(_drift);
+  late final AssetWriter _writer = AssetWriter(_drift);
+
   final ConnectivityApi _connectivityApi;
   final AssetMediaRepository _assetMediaRepository;
   final S3Service _s3Service;
@@ -71,16 +83,34 @@ class ForegroundUploadService {
 
   bool shouldAbortUpload = false;
 
-  Future<({int total, int remainder, int processing})> getBackupCounts(String userId) {
-    // TODO(unified-model): restored in Task 6/7
-    // return _backupRepository.getAllCounts(userId);
-    throw UnimplementedError('TODO(unified-model): restored in Task 6/7');
+  /// `total`/`remainder` come from `gallery_asset` rows this device has
+  /// discovered locally (`local_id != ''`). `processing` — assets whose hash
+  /// is still pending — has no equivalent under the new schema: a row
+  /// cannot exist without a checksum (the primary key), so an unhashed
+  /// local photo simply has no `gallery_asset` row yet and is invisible to
+  /// this count. Always `0`, unlike the pre-rewrite
+  /// `DriftBackupRepository.getAllCounts`, which could see it via
+  /// `local_asset_entity`'s nullable checksum.
+  Future<({int total, int remainder, int processing})> getBackupCounts(String userId) async {
+    final row = await _drift
+        .customSelect(
+          "SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE backup_state = 0) AS remainder "
+          "FROM gallery_asset WHERE local_id != ''",
+        )
+        .getSingle();
+
+    return (total: row.read<int>('total'), remainder: row.read<int>('remainder'), processing: 0);
   }
 
-  Future<List<LocalAsset>> getBackupCandidates(String userId, {bool onlyHashed = true}) {
-    // TODO(unified-model): restored in Task 6/7
-    // return _backupRepository.getCandidates(userId, onlyHashed: onlyHashed);
-    throw UnimplementedError('TODO(unified-model): restored in Task 6/7');
+  /// `AssetQueries.backupQueue` (`backup_state = 0`) replaces the old
+  /// per-album `backupSelection`-filtered query — the new schema has no
+  /// join table for that filter, and the unified-asset-model spec's backup
+  /// queue is flat by design (see `asset_queries.dart`'s doc comment and the
+  /// spec's "Backup queue" section). [onlyHashed] is unused: every
+  /// `gallery_asset` row already has a non-empty checksum by construction.
+  Future<List<LocalAsset>> getBackupCandidates(String userId, {bool onlyHashed = true}) async {
+    final rows = await _queries.backupQueue(limit: 1000);
+    return rows.map(toDomain).whereType<LocalAsset>().toList();
   }
 
   /// Bulk upload of backup candidates from selected albums
@@ -90,8 +120,6 @@ class ForegroundUploadService {
     UploadCallbacks callbacks = const UploadCallbacks(),
     bool useSequentialUpload = false,
   }) async {
-    // TODO(unified-model): restored in Task 6/7 - DriftBackupRepository held the backup queue.
-    // final candidates = await _backupRepository.getCandidates(userId);
     final List<LocalAsset> candidates = await getBackupCandidates(userId);
     if (candidates.isEmpty) {
       return;
@@ -371,11 +399,33 @@ class ForegroundUploadService {
         }
       }
 
-      // TODO(unified-model): restored in Task 6/7 - markAsBackedUp lived on the deleted DriftBackupRepository.
-      // await _backupRepository.markAsBackedUp(uploadedAsset, s3Key, ownerId);
-      // TODO(unified-model): restored in Tasks 8-10 - DbSyncService was deleted; the bundled push lands in
-      // gallery_sync.service.dart.
-      // unawaited(DbSyncService.pushFromInstance());
+      final checksum = uploadedAsset.checksum;
+      if (checksum == null) {
+        _logger.warning('Skipping backup record for ${uploadedAsset.localId} - missing checksum');
+      } else {
+        await _writer.recordBackup(
+          GalleryAssetDraft(
+            checksum: checksum,
+            type: uploadedAsset.type,
+            name: uploadedAsset.name,
+            localId: uploadedAsset.id,
+            remoteKey: s3Key,
+            width: uploadedAsset.width ?? 0,
+            height: uploadedAsset.height ?? 0,
+            durationMs: uploadedAsset.durationMs ?? 0,
+            isFavorite: uploadedAsset.isFavorite,
+            latitude: uploadedAsset.latitude ?? 0.0,
+            longitude: uploadedAsset.longitude ?? 0.0,
+            hasLocation: uploadedAsset.latitude != null && uploadedAsset.longitude != null,
+            backupState: 1,
+            backedUpAtUtcMs: DateTime.now().toUtc().millisecondsSinceEpoch,
+          ),
+        );
+        // Bundled, not per-photo: GallerySyncService's own periodic flush
+        // (see `background_worker.service.dart`'s `_backgroundLoop`) is what
+        // actually uploads the database, once the whole backup batch drains.
+        GallerySyncService.instance?.markDirty();
+      }
       if (uploadedAsset.latitude != null && uploadedAsset.longitude != null) {
         EventStream.shared.emit(const MapMarkerReloadEvent());
       }

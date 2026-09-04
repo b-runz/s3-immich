@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:immich_mobile/domain/utils/migrate_cloud_ids.dart' as m;
 import 'package:immich_mobile/domain/utils/sync_linked_album.dart';
 import 'package:immich_mobile/providers/infrastructure/sync.provider.dart';
+import 'package:immich_mobile/services/gallery_sync.service.dart';
 import 'package:immich_mobile/utils/isolate.dart';
 import 'package:worker_manager/worker_manager.dart';
 
@@ -159,19 +160,22 @@ class BackgroundSyncManager {
         });
   }
 
+  /// Pull only — matches this method's pre-rewrite shape exactly (`git show
+  /// 442babfa:lib/domain/utils/background_sync.dart` called only
+  /// `DbSyncService.instance?.pull()` here). The bundled push happens
+  /// elsewhere, after a backup batch drains — see
+  /// `background_worker.service.dart`'s `_flushGallerySync`.
   Future<bool> syncRemote() async {
-    // TODO(unified-model): restored in Tasks 8-10 — DbSyncService was deleted with the old
-    // schema; the add-only union pull lands in gallery_sync.service.dart.
-    // onRemoteSyncStart?.call();
-    // try {
-    //   await DbSyncService.instance?.pull();
-    //   onRemoteSyncComplete?.call(true);
-    //   return true;
-    // } catch (e) {
-    //   onRemoteSyncError?.call(e.toString());
-    //   return false;
-    // }
-    throw UnimplementedError('TODO(unified-model): restored in Tasks 8-10');
+    onRemoteSyncStart?.call();
+    try {
+      final outcome = await GallerySyncService.instance?.pull();
+      final success = outcome == PullOutcome.unioned || outcome == PullOutcome.noRemote;
+      onRemoteSyncComplete?.call(success);
+      return success;
+    } catch (e) {
+      onRemoteSyncError?.call(e.toString());
+      return false;
+    }
   }
 
   Future<void> syncWebsocketBatchV1(List<dynamic> batchData) => Future.value();

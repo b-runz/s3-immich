@@ -7,14 +7,8 @@ import 'package:immich_mobile/infrastructure/repositories/sync_migration.reposit
 import 'package:immich_mobile/repositories/asset_media.repository.dart';
 import 'package:immich_mobile/repositories/permission.repository.dart';
 import 'package:immich_mobile/services/api.service.dart';
+import 'package:immich_mobile/services/gallery_sync.service.dart';
 import 'package:logging/logging.dart';
-
-// TODO(unified-model): restored in Tasks 8-10 — this service wrote the Immich sync stream into
-// remote_asset/local_asset/trashed_local_asset via SyncStreamRepository,
-// DriftLocalAssetRepository and DriftTrashedLocalAssetRepository, all deleted with the old
-// schema. Its replacement is the add-only union pull/push in gallery_sync.service.dart. The
-// original implementation is at `git show 442babfa:lib/domain/services/sync_stream.service.dart`.
-const _unimplemented = 'TODO(unified-model): restored in Tasks 8-10';
 
 enum SyncMigrationTask {
   v20260128_ResetExifV1, // EXIF table has incorrect width and height information.
@@ -23,15 +17,28 @@ enum SyncMigrationTask {
   v20260597_ResetAssetV1AssetV2, // Assets didn't include the uploadedAt column.
 }
 
+/// Replaces the pre-rewrite Immich websocket sync-stream protocol (server
+/// version check, `SyncApiRepository.streamChanges`, per-entity-type WS
+/// batch handlers writing into `remote_asset`/`local_asset`/
+/// `trashed_local_asset` via `SyncStreamRepository`,
+/// `DriftLocalAssetRepository` and `DriftTrashedLocalAssetRepository`) with
+/// the add-only union pull against S3 — see
+/// `gallery_sync.service.dart`'s `GallerySyncService.pull`. This fork has no
+/// Immich server to stream changes from, so [sync] simply delegates to it.
+/// Original implementation: `git show
+/// 442babfa:lib/domain/services/sync_stream.service.dart`.
+///
+/// The `handleWsAsset*` methods below are unreachable in this fork —
+/// nothing produces `SyncEntityType` websocket events without a real
+/// server — and are already no-ops at the `BackgroundSyncManager` level
+/// (`syncWebsocketBatchV1` and friends in `background_sync.dart`). They stay
+/// here, also as no-ops, only because [SyncStreamService] is still
+/// constructed and [sync] is still called from `migrate_cloud_ids.dart`.
 class SyncStreamService {
-  // ignore: unused_field
   final Logger _logger = Logger('SyncStreamService');
 
   // ignore: unused_field
   final SyncApiRepository _syncApiRepository;
-  // final SyncStreamRepository _syncStreamRepository;
-  // final DriftLocalAssetRepository _localAssetRepository;
-  // final DriftTrashedLocalAssetRepository _trashedLocalAssetRepository;
   // ignore: unused_field
   final AssetMediaRepository _assetMediaRepository;
   // ignore: unused_field
@@ -44,9 +51,6 @@ class SyncStreamService {
 
   SyncStreamService({
     required this._syncApiRepository,
-    // required this._syncStreamRepository,
-    // required this._localAssetRepository,
-    // required this._trashedLocalAssetRepository,
     required this._assetMediaRepository,
     required this._permissionRepository,
     required this._syncMigrationRepository,
@@ -57,22 +61,19 @@ class SyncStreamService {
   bool get isCancelled => _cancelChecker?.call() ?? false;
 
   Future<bool> sync() async {
-    throw UnimplementedError(_unimplemented);
+    final outcome = await GallerySyncService.instance?.pull();
+    final success = outcome == PullOutcome.unioned || outcome == PullOutcome.noRemote;
+    if (!success) {
+      _logger.warning('sync() pull did not complete successfully: $outcome');
+    }
+    return success;
   }
 
-  Future<void> handleWsAssetUploadReadyV1Batch(List<dynamic> batchData) async {
-    throw UnimplementedError(_unimplemented);
-  }
+  Future<void> handleWsAssetUploadReadyV1Batch(List<dynamic> batchData) async {}
 
-  Future<void> handleWsAssetUploadReadyV2Batch(List<dynamic> batchData) async {
-    throw UnimplementedError(_unimplemented);
-  }
+  Future<void> handleWsAssetUploadReadyV2Batch(List<dynamic> batchData) async {}
 
-  Future<void> handleWsAssetEditReadyV1(dynamic data) async {
-    throw UnimplementedError(_unimplemented);
-  }
+  Future<void> handleWsAssetEditReadyV1(dynamic data) async {}
 
-  Future<void> handleWsAssetEditReadyV2(dynamic data) async {
-    throw UnimplementedError(_unimplemented);
-  }
+  Future<void> handleWsAssetEditReadyV2(dynamic data) async {}
 }
