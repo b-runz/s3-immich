@@ -1,0 +1,105 @@
+import 'dart:typed_data';
+
+import 'package:drift/drift.dart';
+
+/// The attached face/person embedding store — `vectors.face_vectors` and
+/// `vectors.cluster_centroids`, in a separate ATTACHed database rather than
+/// columns on `gallery_face`.
+///
+/// Why separate: mobilefacenet emits 192 float32 = 768 B/face; a fully
+/// scanned ~7k-asset library is roughly 10k faces ≈ 7.7 MB of incompressible
+/// data that would otherwise ride in every upload of `gallery_asset`.
+/// Keeping it out costs one `ATTACH` and changes no query — cluster search
+/// stays a plain cross-database join against `gallery_face`. See
+/// `docs/superpowers/specs/2026-09-03-unified-asset-model-design.md`, the
+/// "Faces: `.faces/*.json.gz` in the bucket, a queryable table on the phone"
+/// section.
+///
+/// Normalizing embeddings to unit length is NOT this class's job — that
+/// happens wherever they are produced. This store keeps and returns exactly
+/// what it is given.
+class VectorStore {
+  final DatabaseConnectionUser _db;
+
+  VectorStore(this._db);
+
+  /// Idempotent: ATTACHes `vectors` (an in-memory database when [path] is
+  /// null — what tests use; a real file path is later, production, wiring)
+  /// and creates its tables if missing. Safe to call more than once on the
+  /// same connection: re-running `ATTACH` on an already-attached schema name
+  /// throws, so this checks `PRAGMA database_list` first.
+  Future<void> attachVectors({String? path}) async {
+    final databases = await _db.customSelect('PRAGMA database_list').get();
+    final alreadyAttached = databases.any((row) => row.read<String>('name') == 'vectors');
+
+    if (!alreadyAttached) {
+      await _db.customStatement('ATTACH DATABASE ? AS vectors', [path ?? ':memory:']);
+    }
+
+    await _db.customStatement('''
+      CREATE TABLE IF NOT EXISTS vectors.face_vectors (
+        face_id TEXT PRIMARY KEY,
+        embedding BLOB NOT NULL
+      );
+    ''');
+    await _db.customStatement('''
+      CREATE TABLE IF NOT EXISTS vectors.cluster_centroids (
+        person_id TEXT PRIMARY KEY,
+        embedding BLOB NOT NULL
+      );
+    ''');
+  }
+
+  Future<Float32List> faceEmbedding(String faceId) => _embedding('vectors.face_vectors', 'face_id', faceId);
+
+  Future<void> putFaceEmbedding(String faceId, Float32List embedding) =>
+      _putEmbedding('vectors.face_vectors', 'face_id', faceId, embedding);
+
+  Future<Float32List> clusterCentroid(String personId) =>
+      _embedding('vectors.cluster_centroids', 'person_id', personId);
+
+  Future<void> putClusterCentroid(String personId, Float32List embedding) =>
+      _putEmbedding('vectors.cluster_centroids', 'person_id', personId, embedding);
+
+  /// Faces flagged `has_embedding = 1` in `gallery_face` with no matching row
+  /// in `vectors.face_vectors` — a genuine cross-database query, which is
+  /// exactly what `ATTACH` is for.
+  Future<List<String>> missingFaceIds(int limit) async {
+    final rows = await _db.customSelect(
+      '''
+      SELECT f.face_id AS face_id FROM gallery_face f
+       WHERE f.has_embedding = 1
+         AND NOT EXISTS (SELECT 1 FROM vectors.face_vectors v WHERE v.face_id = f.face_id)
+       LIMIT ?
+      ''',
+      variables: [Variable.withInt(limit)],
+    ).get();
+    return rows.map((r) => r.read<String>('face_id')).toList();
+  }
+
+  Future<Float32List> _embedding(String table, String idColumn, String id) async {
+    final rows = await _db.customSelect(
+      'SELECT embedding FROM $table WHERE $idColumn = ?',
+      variables: [Variable.withString(id)],
+    ).get();
+    if (rows.isEmpty) {
+      return Float32List(0);
+    }
+
+    // A BLOB column's bytes are not guaranteed to be word-aligned, so a
+    // zero-copy Float32List.view over them can throw. Copy into a fresh,
+    // aligned buffer first.
+    final bytes = rows.first.read<Uint8List>('embedding');
+    final aligned = Uint8List.fromList(bytes);
+    return aligned.buffer.asFloat32List();
+  }
+
+  Future<void> _putEmbedding(String table, String idColumn, String id, Float32List embedding) async {
+    final bytes = Uint8List.view(embedding.buffer, embedding.offsetInBytes, embedding.lengthInBytes);
+    await _db.customStatement(
+      'INSERT INTO $table ($idColumn, embedding) VALUES (?, ?) '
+      'ON CONFLICT($idColumn) DO UPDATE SET embedding = excluded.embedding',
+      [id, bytes],
+    );
+  }
+}
