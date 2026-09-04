@@ -314,6 +314,33 @@ class AssetWriter {
     return keys;
   }
 
+  /// Removes [albumId] from [checksum]'s `album_tokens` — album membership
+  /// has no join table under this schema (see the design spec), just a
+  /// space-joined list of ids on the asset's own row, so "remove from
+  /// album" is a narrow read-recompute-write against that one row rather
+  /// than a join-table delete. Mirrors `setLabels`' shape. An unknown
+  /// checksum, or an [albumId] the row doesn't carry, is a no-op.
+  Future<void> removeAlbumId(String checksum, String albumId) async {
+    final rows = await _db
+        .customSelect(
+          'SELECT album_tokens FROM gallery_asset WHERE checksum = ?',
+          variables: [Variable.withString(checksum)],
+        )
+        .get();
+
+    if (rows.isEmpty) {
+      return;
+    }
+
+    final tokens = rows.first
+        .read<String>('album_tokens')
+        .split(' ')
+        .where((token) => token.isNotEmpty && token != albumId)
+        .join(' ');
+
+    await _db.customStatement('UPDATE gallery_asset SET album_tokens = ? WHERE checksum = ?', [tokens, checksum]);
+  }
+
   /// `gallery_asset` has no involvement — this is the diagnostic
   /// `import_failure` table only. A second failure for the same [localId]
   /// increments `attempts` and refreshes the reason/timestamp rather than

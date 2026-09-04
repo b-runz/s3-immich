@@ -6,62 +6,74 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:immich_mobile/constants/enums.dart';
 import 'package:immich_mobile/domain/models/asset/base_asset.model.dart';
 import 'package:immich_mobile/domain/models/asset_edit.model.dart';
-import 'package:immich_mobile/domain/models/store.model.dart';
 import 'package:immich_mobile/domain/services/tag.service.dart';
-import 'package:immich_mobile/entities/store.entity.dart';
-import 'package:immich_mobile/extensions/platform_extensions.dart';
-// TODO(unified-model): restored in Task 6/7 - remoteAlbumRepository lived here.
-// import 'package:immich_mobile/providers/infrastructure/album.provider.dart';
+import 'package:immich_mobile/infrastructure/db/asset_mapper.dart';
+import 'package:immich_mobile/infrastructure/db/asset_queries.dart';
+import 'package:immich_mobile/infrastructure/db/asset_writer.dart';
+import 'package:immich_mobile/infrastructure/repositories/db.repository.dart';
+import 'package:immich_mobile/providers/infrastructure/db.provider.dart';
 import 'package:immich_mobile/repositories/asset_api.repository.dart';
 import 'package:immich_mobile/repositories/asset_media.repository.dart';
 import 'package:immich_mobile/repositories/download.repository.dart';
 import 'package:immich_mobile/repositories/drift_album_api_repository.dart';
 import 'package:immich_mobile/routing/router.dart';
-// TODO(unified-model): restored in Task 6/7 - only the commented-out EXIF date prefill used applyTimezoneOffset.
-// import 'package:immich_mobile/utils/timezone.dart';
+import 'package:immich_mobile/utils/timezone.dart';
 import 'package:immich_mobile/widgets/common/date_time_picker.dart';
 import 'package:immich_mobile/widgets/common/location_picker.dart';
 import 'package:immich_mobile/widgets/common/tag_picker.dart';
 import 'package:maplibre_gl/maplibre_gl.dart' as maplibre;
 
 final actionServiceProvider = Provider<ActionService>(
-  // TODO(unified-model): restored in Task 6/7 - the four asset/album repositories below went with the old schema, so each
-  // action now performs only its server-side half.
-  //   ref.watch(remoteAssetRepositoryProvider),
-  //   ref.watch(localAssetRepository),
-  //   ref.watch(remoteAlbumRepository),
-  //   ref.watch(trashedLocalAssetRepository),
   (ref) => ActionService(
     ref.watch(assetApiRepositoryProvider),
     ref.watch(driftAlbumApiRepositoryProvider),
     ref.watch(assetMediaRepositoryProvider),
     ref.watch(downloadRepositoryProvider),
     ref.watch(tagServiceProvider),
+    ref.watch(driftProvider),
   ),
 );
 
+/// The deleted `RemoteAssetRepository`/`DriftLocalAssetRepository`/
+/// `DriftRemoteAlbumRepository`/`DriftTrashedLocalAssetRepository` all went
+/// with the old schema and have no direct replacement here: every action
+/// below that used to pair an `_assetApiRepository`/`_albumApiRepository`
+/// call with a second, local write now performs *only* the API half. That
+/// still reaches `gallery_asset` — this fork's "API" is
+/// `LocalApiClient.invokeAPI`, which dispatches in-process straight to the
+/// local server's own handlers (`asset_handler.dart`, `album_handler.dart`;
+/// see `lib/infrastructure/local_server/`), themselves built on
+/// `AssetWriter`. Adding a second write here would just race the same row.
+///
+/// The handful of *reads* this file needs purely for local UI prefill
+/// (never round-tripped through the fake API) go through `AssetQueries`/
+/// `asset_mapper.dart` directly, same as `removeFromAlbum`'s membership
+/// write, which touches only `gallery_asset.album_tokens` (no join table
+/// exists for album membership under this schema) and is therefore in
+/// scope here — unlike `setAlbumCover`, which needs the separate `Album`
+/// entity's own fields and is deferred to Task 12.4.
 class ActionService {
   final AssetApiRepository _assetApiRepository;
-  // TODO(unified-model): restored in Task 6/7
-  // final RemoteAssetRepository _remoteAssetRepository;
-  // final DriftLocalAssetRepository _localAssetRepository;
   final DriftAlbumApiRepository _albumApiRepository;
-  // final DriftRemoteAlbumRepository _remoteAlbumRepository;
-  // final DriftTrashedLocalAssetRepository _trashedLocalAssetRepository;
   final AssetMediaRepository _assetMediaRepository;
   final DownloadRepository _downloadRepository;
   final TagService _tagService;
 
-  const ActionService(
+  /// See `AssetQueries`/`AssetWriter`'s own house style (and
+  /// `ForegroundUploadService`'s precedent): built lazily from the same
+  /// `Drift` connection this service holds, rather than threading two more
+  /// constructor parameters through every call site.
+  final Drift _drift;
+  late final AssetQueries _queries = AssetQueries(_drift);
+  late final AssetWriter _writer = AssetWriter(_drift);
+
+  ActionService(
     this._assetApiRepository,
-    // this._remoteAssetRepository,
-    // this._localAssetRepository,
     this._albumApiRepository,
-    // this._remoteAlbumRepository,
-    // this._trashedLocalAssetRepository,
     this._assetMediaRepository,
     this._downloadRepository,
     this._tagService,
+    this._drift,
   );
 
   Future<void> shareLink(List<String> remoteIds, BuildContext context) async {
@@ -70,32 +82,22 @@ class ActionService {
 
   Future<void> favorite(List<String> remoteIds) async {
     await _assetApiRepository.updateFavorite(remoteIds, true);
-    // TODO(unified-model): restored in Task 6/7
-    // await _remoteAssetRepository.updateFavorite(remoteIds, true);
   }
 
   Future<void> unFavorite(List<String> remoteIds) async {
     await _assetApiRepository.updateFavorite(remoteIds, false);
-    // TODO(unified-model): restored in Task 6/7
-    // await _remoteAssetRepository.updateFavorite(remoteIds, false);
   }
 
   Future<void> archive(List<String> remoteIds) async {
     await _assetApiRepository.updateVisibility(remoteIds, AssetVisibilityEnum.archive);
-    // TODO(unified-model): restored in Task 6/7
-    // await _remoteAssetRepository.updateVisibility(remoteIds, AssetVisibility.archive);
   }
 
   Future<void> unArchive(List<String> remoteIds) async {
     await _assetApiRepository.updateVisibility(remoteIds, AssetVisibilityEnum.timeline);
-    // TODO(unified-model): restored in Task 6/7
-    // await _remoteAssetRepository.updateVisibility(remoteIds, AssetVisibility.timeline);
   }
 
   Future<void> moveToLockFolder(List<String> remoteIds, List<String> localIds) async {
     await _assetApiRepository.updateVisibility(remoteIds, AssetVisibilityEnum.locked);
-    // TODO(unified-model): restored in Task 6/7
-    // await _remoteAssetRepository.updateVisibility(remoteIds, AssetVisibility.locked);
 
     // Ask user if they want to delete local copies
     if (localIds.isNotEmpty) {
@@ -105,50 +107,47 @@ class ActionService {
 
   Future<void> removeFromLockFolder(List<String> remoteIds) async {
     await _assetApiRepository.updateVisibility(remoteIds, AssetVisibilityEnum.timeline);
-    // TODO(unified-model): restored in Task 6/7
-    // await _remoteAssetRepository.updateVisibility(remoteIds, AssetVisibility.timeline);
   }
 
+  /// This fork has no trashcan (design's Non-Goals: soft delete, trash and
+  /// restore do not exist). Pre-rewrite, `trash()` was a genuine soft
+  /// delete — `_assetApiRepository.delete(remoteIds, false)` plus
+  /// `_remoteAssetRepository.trash(remoteIds)` stamping `deletedAt` locally
+  /// (see `git show 442babfa:lib/services/action.service.dart`); it did not
+  /// call `deleteRemoteAndLocal`. Under the unified model "trash" and
+  /// "delete" are the same hard delete, so this just delegates to
+  /// `deleteRemoteAndLocal` with `force: true` rather than duplicating it —
+  /// the method stays, under its old name, only because trash-labeled
+  /// buttons/bottom sheets in the UI still call it by that name.
   Future<void> trash(List<String> remoteIds) async {
-    await _assetApiRepository.delete(remoteIds, false);
-    // TODO(unified-model): restored in Task 6/7
-    // await _remoteAssetRepository.trash(remoteIds);
+    await deleteRemoteAndLocal(remoteIds, const []);
   }
 
+  /// No-op beyond the call itself: there is nothing to restore from without
+  /// a trashcan. Still forwarded so the shape matches every other action
+  /// here — the local server's trash handler is itself a no-op per the
+  /// design's Non-Goals.
   Future<void> restoreTrash(List<String> ids) async {
     await _assetApiRepository.restoreTrash(ids);
-    // TODO(unified-model): restored in Task 6/7
-    // await _remoteAssetRepository.restoreTrash(ids);
   }
 
   Future<int> emptyTrash(String userId) async {
-    final count = await _assetApiRepository.emptyTrash();
-    // TODO(unified-model): restored in Task 6/7
-    // await _remoteAssetRepository.emptyTrash(userId);
-    return count;
+    return _assetApiRepository.emptyTrash();
   }
 
   Future<int> restoreAllTrash(String userId) async {
-    final count = await _assetApiRepository.restoreAllTrash();
-    // TODO(unified-model): restored in Task 6/7
-    // await _remoteAssetRepository.restoreAllTrash(userId);
-    return count;
+    return _assetApiRepository.restoreAllTrash();
   }
 
+  /// Same hard delete as `trash`/`deleteRemoteAndLocal` (`force: true`) —
+  /// this name exists only because callers ask for "trash the remote copy
+  /// and also delete the local one" as a single action.
   Future<void> trashRemoteAndDeleteLocal(List<String> remoteIds, List<String> localIds) async {
-    await _assetApiRepository.delete(remoteIds, false);
-    // TODO(unified-model): restored in Task 6/7
-    // await _remoteAssetRepository.trash(remoteIds);
-
-    if (localIds.isNotEmpty) {
-      await _deleteLocalAssets(localIds);
-    }
+    await deleteRemoteAndLocal(remoteIds, localIds);
   }
 
   Future<void> deleteRemoteAndLocal(List<String> remoteIds, List<String> localIds) async {
     await _assetApiRepository.delete(remoteIds, true);
-    // TODO(unified-model): restored in Task 6/7
-    // await _remoteAssetRepository.delete(remoteIds);
 
     if (localIds.isNotEmpty) {
       await _deleteLocalAssets(localIds);
@@ -161,14 +160,14 @@ class ActionService {
 
   Future<bool> editLocation(List<String> remoteIds, BuildContext context) async {
     maplibre.LatLng? initialLatLng;
-    // TODO(unified-model): restored in Task 6/7 - the EXIF prefill reads the deleted remote asset repository.
-    // if (remoteIds.length == 1) {
-    //   final exif = await _remoteAssetRepository.getExif(remoteIds[0]);
-    //
-    //   if (exif?.latitude != null && exif?.longitude != null) {
-    //     initialLatLng = maplibre.LatLng(exif!.latitude!, exif.longitude!);
-    //   }
-    // }
+    if (remoteIds.length == 1) {
+      final row = await _queries.byRemoteKey(remoteIds[0]);
+      final exif = row == null ? null : toDomainWithExif(row).exifInfo;
+
+      if (exif?.latitude != null && exif?.longitude != null) {
+        initialLatLng = maplibre.LatLng(exif!.latitude!, exif.longitude!);
+      }
+    }
 
     final location = await showLocationPicker(context: context, initialLatLng: initialLatLng);
 
@@ -177,8 +176,6 @@ class ActionService {
     }
 
     await _assetApiRepository.updateLocation(remoteIds, location);
-    // TODO(unified-model): restored in Task 6/7
-    // await _remoteAssetRepository.updateLocation(remoteIds, location);
 
     return true;
   }
@@ -188,27 +185,27 @@ class ActionService {
     String? timeZone;
     Duration? offset;
 
-    // TODO(unified-model): restored in Task 6/7 - the date/timezone prefill reads the deleted remote asset repository.
-    // if (remoteIds.length == 1) {
-    //   final assetId = remoteIds.first;
-    //   final asset = await _remoteAssetRepository.get(assetId);
-    //   if (asset == null) {
-    //     return false;
-    //   }
-    //
-    //   final exifData = await _remoteAssetRepository.getExif(assetId);
-    //
-    //   // Use EXIF timezone information if available (matching web app and display behavior)
-    //   DateTime dt = asset.createdAt.toLocal();
-    //   offset = dt.timeZoneOffset;
-    //
-    //   if (exifData?.dateTimeOriginal != null) {
-    //     timeZone = exifData!.timeZone;
-    //     (dt, offset) = applyTimezoneOffset(dateTime: exifData.dateTimeOriginal!, timeZone: exifData.timeZone);
-    //   }
-    //
-    //   initialDate = dt;
-    // }
+    if (remoteIds.length == 1) {
+      final assetId = remoteIds.first;
+      final row = await _queries.byRemoteKey(assetId);
+      if (row == null) {
+        return false;
+      }
+
+      final asset = toDomain(row);
+      final exifData = toDomainWithExif(row).exifInfo;
+
+      // Use EXIF timezone information if available (matching web app and display behavior)
+      DateTime dt = asset.createdAt.toLocal();
+      offset = dt.timeZoneOffset;
+
+      if (exifData.dateTimeOriginal != null) {
+        timeZone = exifData.timeZone;
+        (dt, offset) = applyTimezoneOffset(dateTime: exifData.dateTimeOriginal!, timeZone: exifData.timeZone);
+      }
+
+      initialDate = dt;
+    }
 
     final dateTime = await showDateTimePicker(
       context: context,
@@ -225,35 +222,35 @@ class ActionService {
     final parsedDateTime = DateTime.parse(dateTime);
 
     await _assetApiRepository.updateDateTime(remoteIds, parsedDateTime);
-    // TODO(unified-model): restored in Task 6/7
-    // await _remoteAssetRepository.updateDateTime(remoteIds, parsedDateTime);
 
     return true;
   }
 
+  /// Album membership has no join table under this schema — it is the
+  /// `album_tokens` column on the asset's own row (see the design spec).
+  /// Removing an asset from an album is therefore a narrow write against
+  /// that one row, not the bigger `Album`-entity read/write `setAlbumCover`
+  /// needs, so it is resolved here via `AssetWriter.removeAlbumId` rather
+  /// than deferred.
   Future<int> removeFromAlbum(List<String> remoteIds, String albumId) async {
     final result = await _albumApiRepository.removeAssets(albumId, remoteIds);
-    if (result.removed.isNotEmpty) {
-      // TODO(unified-model): restored in Task 6/7
-      // await _remoteAlbumRepository.removeAssets(albumId, result.removed);
+    for (final remoteId in result.removed) {
+      final row = await _queries.byRemoteKey(remoteId);
+      if (row != null) {
+        await _writer.removeAlbumId(row.checksum, albumId);
+      }
     }
     return result.removed.length;
   }
 
   Future<bool> updateDescription(String assetId, String description) async {
-    // update remote first, then local to ensure consistency
     await _assetApiRepository.updateDescription(assetId, description);
-    // TODO(unified-model): restored in Task 6/7
-    // await _remoteAssetRepository.updateDescription(assetId, description);
 
     return true;
   }
 
   Future<bool> updateRating(String assetId, int rating) async {
-    // update remote first, then local to ensure consistency
     await _assetApiRepository.updateRating(assetId, rating);
-    // TODO(unified-model): restored in Task 6/7
-    // await _remoteAssetRepository.updateRating(assetId, rating);
 
     return true;
   }
@@ -279,16 +276,10 @@ class ActionService {
   }
 
   Future<void> stack(String userId, List<String> remoteIds) async {
-    // TODO(unified-model): restored in Task 6/7 - only RemoteAssetRepository.stack consumed the API result.
-    // final stack = await _assetApiRepository.stack(remoteIds);
     await _assetApiRepository.stack(remoteIds);
-    // TODO(unified-model): restored in Task 6/7
-    // await _remoteAssetRepository.stack(userId, stack);
   }
 
   Future<void> unStack(List<String> stackIds) async {
-    // TODO(unified-model): restored in Task 6/7
-    // await _remoteAssetRepository.unStack(stackIds);
     await _assetApiRepository.unStack(stackIds);
   }
 
@@ -310,13 +301,15 @@ class ActionService {
     return _downloadRepository.downloadAllAssets(assets);
   }
 
+  // TODO(unified-model): restored in Task 12.4 - setAlbumCover needs the Album entity's own owner/thumbnail
+  // fields (there is no join table to touch here, unlike removeFromAlbum's album_tokens write), which is
+  // Task 12.4's album CRUD surface, not this sub-task's asset-actions scope. Pre-rewrite shape:
+  //   final owner = await _remoteAlbumRepository.getOwner(albumId);
+  //   final updatedAlbum = await _albumApiRepository.updateAlbum(albumId, owner, thumbnailAssetId: assetId);
+  //   await _remoteAlbumRepository.update(updatedAlbum);
+  //   return true;
   Future<bool> setAlbumCover(String albumId, String assetId) async {
-    // TODO(unified-model): restored in Task 6/7 - the album owner is read from the deleted remote album repository.
-    // final owner = await _remoteAlbumRepository.getOwner(albumId);
-    // final updatedAlbum = await _albumApiRepository.updateAlbum(albumId, owner, thumbnailAssetId: assetId);
-    // await _remoteAlbumRepository.update(updatedAlbum);
-    // return true;
-    throw UnimplementedError('TODO(unified-model): restored in Task 6/7');
+    throw UnimplementedError('TODO(unified-model): restored in Task 12.4');
   }
 
   Future<void> applyEdits(String remoteId, List<AssetEdit> edits) async {
@@ -327,18 +320,34 @@ class ActionService {
     }
   }
 
+  /// No trashcan and no separate local-asset table under the unified
+  /// schema, so whether "manage local media on Android" is enabled no
+  /// longer changes what happens here — it used to pick between
+  /// `DriftTrashedLocalAssetRepository.applyTrashedAssets` (kept in case the
+  /// user wanted to restore) and `DriftLocalAssetRepository.delete`
+  /// (immediate), and there is nothing to restore from either way now. A
+  /// local id that was never backed up (`remote_key` empty) has no reason
+  /// to keep its row; one that was backed up just loses its `local_id` —
+  /// the same "leave every other column alone" guarantee `upsertLocal`
+  /// already gives a restore from a fresh install.
   Future<int> _deleteLocalAssets(List<String> localIds) async {
     final deletedIds = await _assetMediaRepository.deleteAll(localIds);
     if (deletedIds.isEmpty) {
       return 0;
     }
-    if (CurrentPlatform.isAndroid && Store.get(StoreKey.manageLocalMediaAndroid, false)) {
-      // TODO(unified-model): restored in Task 6/7
-      // await _trashedLocalAssetRepository.applyTrashedAssets(deletedIds);
-    } else {
-      // TODO(unified-model): restored in Task 6/7
-      // await _localAssetRepository.delete(deletedIds);
+
+    for (final localId in deletedIds) {
+      final row = await _queries.byLocalId(localId);
+      if (row == null) {
+        continue;
+      }
+      if (row.remoteKey.isEmpty) {
+        await _writer.deleteAsset(row.checksum);
+      } else {
+        await _writer.upsertLocal(row.checksum, '');
+      }
     }
+
     return deletedIds.length;
   }
 }

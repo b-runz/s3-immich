@@ -182,6 +182,31 @@ void main() {
     });
   });
 
+  group('removeAlbumId', () {
+    test('drops only the matching token and leaves the others', () async {
+      await writer.upsertAsset(const GalleryAssetDraft(checksum: 'c8', albumIds: ['album-a', 'album-b']));
+
+      await writer.removeAlbumId('c8', 'album-a');
+
+      final row = await rowFor('c8');
+      expect(row.albumTokens, 'album-b');
+    });
+
+    test('is a no-op for an unknown checksum', () async {
+      await writer.removeAlbumId('does-not-exist', 'album-a');
+      // No exception is the assertion; there is no row to inspect.
+    });
+
+    test('is a no-op when the asset does not carry that album id', () async {
+      await writer.upsertAsset(const GalleryAssetDraft(checksum: 'c9', albumIds: ['album-a']));
+
+      await writer.removeAlbumId('c9', 'album-z');
+
+      final row = await rowFor('c9');
+      expect(row.albumTokens, 'album-a');
+    });
+  });
+
   group('recordImportFailure', () {
     test('a second call for the same local_id increments attempts rather than duplicating the row', () async {
       await writer.recordImportFailure('local-x', 'permission denied');
