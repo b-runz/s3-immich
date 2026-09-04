@@ -89,6 +89,15 @@ class RemoteImageRequest extends ImageRequest {
     try {
       bytes = await s3.getObject(uri);
     } catch (_) {
+      // TODO(unified-model): wire GallerySyncService.handleFetchFailure(uri,
+      // statusCode) here once a GallerySyncService instance is reachable
+      // from this loader (it is not constructed anywhere in the running app
+      // yet — Task 12 wires driftProvider and startup sync). Doing it
+      // correctly also means narrowing this catch to MinioS3Error to read
+      // e.response?.statusCode, the same way S3Service._isNotFound does,
+      // rather than treating every exception here as a candidate status.
+      // Deliberately not forced in Task 10: this is a separate, smaller
+      // change from the handleFetchFailure method itself.
       return null;
     }
     if (_isCancelled) return null;
@@ -104,6 +113,10 @@ class RemoteImageRequest extends ImageRequest {
     try {
       bytes = await s3.getObject(uri);
     } catch (_) {
+      // TODO(unified-model): same deferred wiring as `_loadFromS3` above —
+      // call GallerySyncService.handleFetchFailure(uri, statusCode) once a
+      // service instance is reachable here and the catch is narrowed to
+      // MinioS3Error to read a real status code.
       return null;
     }
     if (_isCancelled) return null;

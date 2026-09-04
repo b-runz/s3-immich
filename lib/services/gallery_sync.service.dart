@@ -4,6 +4,8 @@ import 'package:drift/drift.dart';
 import 'package:minio_new/minio.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
+import 'package:immich_mobile/infrastructure/db/asset_queries.dart';
+import 'package:immich_mobile/infrastructure/db/asset_writer.dart';
 import 'package:immich_mobile/services/s3/s3_service.dart';
 
 /// Outcome of [GallerySyncService.pull].
@@ -55,6 +57,13 @@ class GallerySyncService {
   final S3Service _s3;
   final String _localDbPath;
   final String? _tempDbPath;
+
+  /// Constructed from the same [_db] this service already holds — following
+  /// `AssetQueries`'s and `AssetWriter`'s own house style of taking a bare
+  /// `DatabaseConnectionUser` rather than threading a second constructor
+  /// parameter through every existing call site of [GallerySyncService].
+  late final AssetQueries _queries = AssetQueries(_db);
+  late final AssetWriter _writer = AssetWriter(_db);
 
   /// The outcome of the most recent [pull] call on this instance, or `null`
   /// if [pull] has never run. [push] refuses to upload unless this is
@@ -187,6 +196,45 @@ class GallerySyncService {
     if (_dirty) {
       await push();
     }
+  }
+
+  /// Removes the asset identified by [remoteKey], but only when [statusCode]
+  /// is itself proof S3 no longer has the object — see the spec's "Removal
+  /// is always justified by S3" section. This is the only path (besides an
+  /// in-app delete, which already knows it removed the objects) allowed to
+  /// remove a `gallery_asset` row: it is what picks up deletions made
+  /// out-of-band in `s3-web-view`.
+  ///
+  /// **Contract:** only `404` and `403` count as a proven absence. Every
+  /// other value — a 5xx, or any other int — is a no-op that returns
+  /// `false` immediately, no lookup performed. A genuine timeout or
+  /// connection error has no HTTP status code at all and must never be
+  /// translated into one just to call this method; a caller with no real
+  /// status code simply must not call [handleFetchFailure]. That is the
+  /// caller's responsibility, not something this method can detect, since a
+  /// timeout and an int this method has never seen before are
+  /// indistinguishable from in here.
+  ///
+  /// Looks the asset up by [remoteKey] via [AssetQueries.byRemoteKey]; an
+  /// unknown key is also a no-op (`false`) — nothing to remove. Otherwise
+  /// removes the row through [AssetWriter.deleteAsset], which cascades
+  /// `gallery_label`/`gallery_face` and the `gallery_fts` entry, and returns
+  /// `true`. [AssetWriter.deleteAsset]'s return value (the S3 keys that
+  /// would need deleting) is discarded here on purpose: the object is
+  /// already gone from the bucket — that is what the 404/403 proves — so
+  /// there is nothing left to delete from S3.
+  Future<bool> handleFetchFailure(String remoteKey, int statusCode) async {
+    if (statusCode != 404 && statusCode != 403) {
+      return false;
+    }
+
+    final row = await _queries.byRemoteKey(remoteKey);
+    if (row == null) {
+      return false;
+    }
+
+    await _writer.deleteAsset(row.checksum);
+    return true;
   }
 
   /// Best-effort: a recently committed row can still sit only in the `-wal`
