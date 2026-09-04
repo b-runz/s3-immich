@@ -5,7 +5,6 @@ import 'package:immich_mobile/constants/enums.dart';
 import 'package:immich_mobile/domain/models/album/album.model.dart';
 import 'package:immich_mobile/domain/models/asset/base_asset.model.dart';
 import 'package:immich_mobile/domain/models/user.model.dart';
-import 'package:immich_mobile/infrastructure/repositories/remote_album.repository.dart';
 import 'package:immich_mobile/models/albums/album_search.model.dart';
 import 'package:immich_mobile/providers/album/album_sort_by_options.provider.dart';
 import 'package:immich_mobile/repositories/drift_album_api_repository.dart';
@@ -25,11 +24,15 @@ class AlbumAssetCandidates {
 class RemoteAlbumService {
   static final _logger = Logger('RemoteAlbumService');
 
-  final DriftRemoteAlbumRepository _repository;
+  // TODO(unified-model): restored in Task 6/7 — DriftRemoteAlbumRepository went with the old schema. Every local read/write
+  // below is commented out until the new repository restores it; the API-side calls are
+  // untouched. Original bodies: `git show 442babfa:lib/domain/services/remote_album.service.dart`.
+  // final DriftRemoteAlbumRepository _repository;
   final DriftAlbumApiRepository _albumApiRepository;
   final ForegroundUploadService _uploadService;
 
-  const RemoteAlbumService(this._repository, this._albumApiRepository, this._uploadService);
+  // const RemoteAlbumService(this._repository, this._albumApiRepository, this._uploadService);
+  const RemoteAlbumService(this._albumApiRepository, this._uploadService);
 
   /// Categorizes a heterogeneous asset selection into already-on-server IDs
   /// and local assets that still need to be uploaded.
@@ -52,15 +55,21 @@ class RemoteAlbumService {
   }
 
   Stream<RemoteAlbum?> watchAlbum(String albumId) {
-    return _repository.watchAlbum(albumId);
+    // TODO(unified-model): restored in Task 6/7
+    // return _repository.watchAlbum(albumId);
+    throw UnimplementedError('TODO(unified-model): restored in Task 6/7');
   }
 
   Future<List<RemoteAlbum>> getAll() {
-    return _repository.getAll();
+    // TODO(unified-model): restored in Task 6/7
+    // return _repository.getAll();
+    throw UnimplementedError('TODO(unified-model): restored in Task 6/7');
   }
 
   Future<RemoteAlbum?> get(String albumId) {
-    return _repository.get(albumId);
+    // TODO(unified-model): restored in Task 6/7
+    // return _repository.get(albumId);
+    throw UnimplementedError('TODO(unified-model): restored in Task 6/7');
   }
 
   Future<List<RemoteAlbum>> sortAlbums(
@@ -129,7 +138,8 @@ class RemoteAlbumService {
       description: description,
       assetIds: assetIds,
     );
-    await _repository.create(album, assetIds);
+    // TODO(unified-model): restored in Task 6/7
+    // await _repository.create(album, assetIds);
 
     return album;
   }
@@ -142,43 +152,55 @@ class RemoteAlbumService {
     bool? isActivityEnabled,
     AlbumAssetOrder? order,
   }) async {
-    final owner = await _repository.getOwner(albumId);
-    final updatedAlbum = await _albumApiRepository.updateAlbum(
-      albumId,
-      owner,
-      name: name,
-      description: description,
-      thumbnailAssetId: thumbnailAssetId,
-      isActivityEnabled: isActivityEnabled,
-      order: order,
-    );
-
-    // Update the local database
-    await _repository.update(updatedAlbum);
-
-    return updatedAlbum;
+    // TODO(unified-model): restored in Task 6/7 — the album owner is read from the deleted repository, so the
+    // API call below has no owner to send.
+    // final owner = await _repository.getOwner(albumId);
+    // final updatedAlbum = await _albumApiRepository.updateAlbum(
+    //   albumId,
+    //   owner,
+    //   name: name,
+    //   description: description,
+    //   thumbnailAssetId: thumbnailAssetId,
+    //   isActivityEnabled: isActivityEnabled,
+    //   order: order,
+    // );
+    //
+    // // Update the local database
+    // await _repository.update(updatedAlbum);
+    //
+    // return updatedAlbum;
+    throw UnimplementedError('TODO(unified-model): restored in Task 6/7');
   }
 
   FutureOr<(DateTime, DateTime)> getDateRange(String albumId) {
-    return _repository.getDateRange(albumId);
+    // TODO(unified-model): restored in Task 6/7
+    // return _repository.getDateRange(albumId);
+    throw UnimplementedError('TODO(unified-model): restored in Task 6/7');
   }
 
   Future<List<UserDto>> getSharedUsers(String albumId) {
-    return _repository.getSharedUsers(albumId);
+    // TODO(unified-model): restored in Task 6/7
+    // return _repository.getSharedUsers(albumId);
+    throw UnimplementedError('TODO(unified-model): restored in Task 6/7');
   }
 
   Future<AlbumUserRole?> getUserRole(String albumId, String userId) {
-    return _repository.getUserRole(albumId, userId);
+    // TODO(unified-model): restored in Task 6/7
+    // return _repository.getUserRole(albumId, userId);
+    throw UnimplementedError('TODO(unified-model): restored in Task 6/7');
   }
 
   Future<List<RemoteAsset>> getAssets(String albumId) {
-    return _repository.getAssets(albumId);
+    // TODO(unified-model): restored in Task 6/7
+    // return _repository.getAssets(albumId);
+    throw UnimplementedError('TODO(unified-model): restored in Task 6/7');
   }
 
   Future<int> addAssets({required String albumId, required List<String> assetIds}) async {
     final album = await _albumApiRepository.addAssets(albumId, assetIds);
 
-    await _repository.addAssets(albumId, album.added);
+    // TODO(unified-model): restored in Task 6/7
+    // await _repository.addAssets(albumId, album.added);
 
     return album.added.length;
   }
@@ -281,64 +303,75 @@ class RemoteAlbumService {
       return 0;
     }
 
-    await _repository.upsertRemoteAssetStub(remoteId: remoteId, ownerId: uploader.id, source: source);
-    await _repository.addAssets(albumId, result.added);
+    // TODO(unified-model): restored in Task 6/7
+    // await _repository.upsertRemoteAssetStub(remoteId: remoteId, ownerId: uploader.id, source: source);
+    // await _repository.addAssets(albumId, result.added);
     return result.added.length;
   }
 
   Future<void> deleteAlbum(String albumId) async {
     await _albumApiRepository.deleteAlbum(albumId);
 
-    await _repository.deleteAlbum(albumId);
+    // TODO(unified-model): restored in Task 6/7
+    // await _repository.deleteAlbum(albumId);
   }
 
   Future<void> addUsers({required String albumId, required List<String> userIds}) async {
     await _albumApiRepository.addUsers(albumId, userIds);
 
-    return _repository.addUsers(albumId, userIds);
+    // TODO(unified-model): restored in Task 6/7
+    // return _repository.addUsers(albumId, userIds);
   }
 
   Future<void> removeUser(String albumId, {required String userId}) async {
     await _albumApiRepository.removeUser(albumId, userId: userId);
 
-    return _repository.removeUser(albumId, userId: userId);
+    // TODO(unified-model): restored in Task 6/7
+    // return _repository.removeUser(albumId, userId: userId);
   }
 
   Future<void> setActivityStatus(String albumId, bool enabled) async {
     await _albumApiRepository.setActivityStatus(albumId, enabled);
 
-    return _repository.setActivityStatus(albumId, enabled);
+    // TODO(unified-model): restored in Task 6/7
+    // return _repository.setActivityStatus(albumId, enabled);
   }
 
   Future<int> getCount() {
-    return _repository.getCount();
+    // TODO(unified-model): restored in Task 6/7
+    // return _repository.getCount();
+    throw UnimplementedError('TODO(unified-model): restored in Task 6/7');
   }
 
   Future<List<RemoteAlbum>> getAlbumsContainingAsset(String assetId) {
-    return _repository.getAlbumsContainingAsset(assetId);
+    // TODO(unified-model): restored in Task 6/7
+    // return _repository.getAlbumsContainingAsset(assetId);
+    throw UnimplementedError('TODO(unified-model): restored in Task 6/7');
   }
 
   Future<List<RemoteAlbum>> _sortByAssetDate(
     List<RemoteAlbum> albums, {
     required AssetDateAggregation aggregation,
   }) async {
-    if (albums.isEmpty) {
-      return [];
-    }
-
-    final albumIds = albums.map((e) => e.id).toList();
-    final sortedIds = await _repository.getSortedAlbumIds(albumIds, aggregation: aggregation);
-
-    final albumMap = Map<String, RemoteAlbum>.fromEntries(albums.map((a) => MapEntry(a.id, a)));
-
-    final sortedAlbums = sortedIds.map((id) => albumMap[id]).whereType<RemoteAlbum>().toList();
-
-    if (sortedAlbums.length < albums.length) {
-      final returnedIdSet = sortedIds.toSet();
-      final emptyAlbums = albums.where((a) => !returnedIdSet.contains(a.id));
-      sortedAlbums.addAll(emptyAlbums);
-    }
-
-    return sortedAlbums;
+    // TODO(unified-model): restored in Task 6/7 — getSortedAlbumIds lived on the deleted repository.
+    // if (albums.isEmpty) {
+    //   return [];
+    // }
+    //
+    // final albumIds = albums.map((e) => e.id).toList();
+    // final sortedIds = await _repository.getSortedAlbumIds(albumIds, aggregation: aggregation);
+    //
+    // final albumMap = Map<String, RemoteAlbum>.fromEntries(albums.map((a) => MapEntry(a.id, a)));
+    //
+    // final sortedAlbums = sortedIds.map((id) => albumMap[id]).whereType<RemoteAlbum>().toList();
+    //
+    // if (sortedAlbums.length < albums.length) {
+    //   final returnedIdSet = sortedIds.toSet();
+    //   final emptyAlbums = albums.where((a) => !returnedIdSet.contains(a.id));
+    //   sortedAlbums.addAll(emptyAlbums);
+    // }
+    //
+    // return sortedAlbums;
+    throw UnimplementedError('TODO(unified-model): restored in Task 6/7');
   }
 }

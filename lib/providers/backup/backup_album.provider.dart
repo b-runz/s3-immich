@@ -2,7 +2,6 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:immich_mobile/domain/models/album/local_album.model.dart';
 import 'package:immich_mobile/domain/services/local_album.service.dart';
 import 'package:immich_mobile/domain/services/local_sync.service.dart';
-import 'package:immich_mobile/infrastructure/repositories/local_album.repository.dart';
 import 'package:immich_mobile/providers/infrastructure/album.provider.dart';
 import 'package:immich_mobile/providers/infrastructure/sync.provider.dart';
 
@@ -19,7 +18,10 @@ class BackupAlbumNotifier extends StateNotifier<List<LocalAlbum>> {
   final LocalSyncService _localSyncService;
 
   Future<void> getAll() async {
-    state = await _localAlbumService.getAll(sortBy: {SortLocalAlbumsBy.assetCount});
+    // TODO(unified-model): restored in Task 6/7 — SortLocalAlbumsBy was declared by the deleted
+    // local album repository, so getAll has lost its sortBy argument until it comes back.
+    // state = await _localAlbumService.getAll(sortBy: {SortLocalAlbumsBy.assetCount});
+    state = await _localAlbumService.getAll();
   }
 
   Future<void> selectAlbum(LocalAlbum album) async {

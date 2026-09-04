@@ -1,14 +1,13 @@
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:immich_mobile/domain/services/timeline.service.dart';
-import 'package:immich_mobile/infrastructure/repositories/timeline.repository.dart';
 import 'package:immich_mobile/presentation/widgets/timeline/timeline.state.dart';
-import 'package:immich_mobile/providers/infrastructure/db.provider.dart';
 import 'package:immich_mobile/providers/infrastructure/settings.provider.dart';
 import 'package:immich_mobile/providers/user.provider.dart';
 
-final timelineRepositoryProvider = Provider<DriftTimelineRepository>(
-  (ref) => DriftTimelineRepository(ref.watch(driftProvider)),
-);
+// TODO(unified-model): restored in Task 6/7 — DriftTimelineRepository went with the old schema.
+// final timelineRepositoryProvider = Provider<DriftTimelineRepository>(
+//   (ref) => DriftTimelineRepository(ref.watch(driftProvider)),
+// );
 
 final timelineArgsProvider = Provider.autoDispose<TimelineArgs>(
   (ref) => throw UnimplementedError('Will be overridden through a ProviderScope.'),
@@ -27,10 +26,12 @@ final timelineServiceProvider = Provider<TimelineService>(
 );
 
 final timelineFactoryProvider = Provider<TimelineFactory>(
-  (ref) => TimelineFactory(
-    timelineRepository: ref.watch(timelineRepositoryProvider),
-    settingsRepository: ref.watch(settingsProvider),
-  ),
+  // TODO(unified-model): restored in Task 6/7 — TimelineFactory no longer holds a repository.
+  // (ref) => TimelineFactory(
+  //   timelineRepository: ref.watch(timelineRepositoryProvider),
+  //   settingsRepository: ref.watch(settingsProvider),
+  // ),
+  (ref) => TimelineFactory(settingsRepository: ref.watch(settingsProvider)),
 );
 
 final timelineUsersProvider = StreamProvider<List<String>>((ref) {
@@ -39,5 +40,8 @@ final timelineUsersProvider = StreamProvider<List<String>>((ref) {
     return Stream.value([]);
   }
 
-  return ref.watch(timelineRepositoryProvider).watchTimelineUserIds(currentUserId);
+  // TODO(unified-model): restored in Task 6/7 — watchTimelineUserIds lived on the deleted
+  // DriftTimelineRepository.
+  // return ref.watch(timelineRepositoryProvider).watchTimelineUserIds(currentUserId);
+  throw UnimplementedError('TODO(unified-model): restored in Task 6/7');
 });

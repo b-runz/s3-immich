@@ -9,11 +9,8 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:immich_mobile/constants/constants.dart';
 import 'package:immich_mobile/domain/models/asset/base_asset.model.dart';
 import 'package:immich_mobile/extensions/platform_extensions.dart';
-import 'package:immich_mobile/infrastructure/repositories/backup.repository.dart';
-import 'package:immich_mobile/infrastructure/repositories/local_asset.repository.dart';
 import 'package:immich_mobile/infrastructure/repositories/settings.repository.dart';
 import 'package:immich_mobile/infrastructure/repositories/storage.repository.dart';
-import 'package:immich_mobile/providers/infrastructure/asset.provider.dart';
 import 'package:immich_mobile/providers/infrastructure/storage.provider.dart';
 import 'package:immich_mobile/repositories/asset_media.repository.dart';
 import 'package:immich_mobile/repositories/upload.repository.dart';
@@ -24,11 +21,12 @@ import 'package:logging/logging.dart';
 import 'package:path/path.dart' as p;
 
 final backgroundUploadServiceProvider = Provider((ref) {
+  // TODO(unified-model): restored in Task 6/7 - DriftLocalAssetRepository and DriftBackupRepository went with the old schema.
+  //   ref.watch(localAssetRepository),
+  //   ref.watch(backupRepositoryProvider),
   final service = BackgroundUploadService(
     ref.watch(uploadRepositoryProvider),
     ref.watch(storageRepositoryProvider),
-    ref.watch(localAssetRepository),
-    ref.watch(backupRepositoryProvider),
     ref.watch(assetMediaRepositoryProvider),
     ref.watch(s3ServiceProvider),
   );
@@ -101,8 +99,8 @@ class BackgroundUploadService {
   BackgroundUploadService(
     this._uploadRepository,
     this._storageRepository,
-    this._localAssetRepository,
-    this._backupRepository,
+    // this._localAssetRepository,
+    // this._backupRepository,
     this._assetMediaRepository,
     this._s3Service,
   ) {
@@ -112,8 +110,9 @@ class BackgroundUploadService {
 
   final UploadRepository _uploadRepository;
   final StorageRepository _storageRepository;
-  final DriftLocalAssetRepository _localAssetRepository;
-  final DriftBackupRepository _backupRepository;
+  // TODO(unified-model): restored in Task 6/7
+  // final DriftLocalAssetRepository _localAssetRepository;
+  // final DriftBackupRepository _backupRepository;
   final AssetMediaRepository _assetMediaRepository;
   final S3Service _s3Service;
   final Logger _logger = Logger('BackgroundUploadService');
@@ -159,32 +158,34 @@ class BackgroundUploadService {
   /// Finds backup candidates, builds upload tasks, and enqueues them
   /// for background processing.
   Future<void> uploadBackupCandidates(String userId) async {
-    await _storageRepository.clearCache();
-    shouldAbortQueuingTasks = false;
-
-    final candidates = await _backupRepository.getCandidates(userId);
-    if (candidates.isEmpty) {
-      _logger.info("No new backup candidates found, finishing background upload");
-      return;
-    }
-
-    _logger.info("Found ${candidates.length} backup candidates for background tasks");
-
-    const batchSize = 100;
-    final batch = candidates.take(batchSize).toList();
-    List<UploadTask> tasks = [];
-
-    for (final asset in batch) {
-      final task = await getUploadTask(asset);
-      if (task != null) {
-        tasks.add(task);
-      }
-    }
-
-    if (tasks.isNotEmpty && !shouldAbortQueuingTasks) {
-      _logger.info("Enqueuing ${tasks.length} background upload tasks");
-      await enqueueTasks(tasks);
-    }
+    // TODO(unified-model): restored in Task 6/7 - DriftBackupRepository held the backup queue that drives this method.
+    // await _storageRepository.clearCache();
+    // shouldAbortQueuingTasks = false;
+    //
+    // final candidates = await _backupRepository.getCandidates(userId);
+    // if (candidates.isEmpty) {
+    //   _logger.info("No new backup candidates found, finishing background upload");
+    //   return;
+    // }
+    //
+    // _logger.info("Found ${candidates.length} backup candidates for background tasks");
+    //
+    // const batchSize = 100;
+    // final batch = candidates.take(batchSize).toList();
+    // List<UploadTask> tasks = [];
+    //
+    // for (final asset in batch) {
+    //   final task = await getUploadTask(asset);
+    //   if (task != null) {
+    //     tasks.add(task);
+    //   }
+    // }
+    //
+    // if (tasks.isNotEmpty && !shouldAbortQueuingTasks) {
+    //   _logger.info("Enqueuing ${tasks.length} background upload tasks");
+    //   await enqueueTasks(tasks);
+    // }
+    throw UnimplementedError('TODO(unified-model): restored in Task 6/7');
   }
 
   /// Cancel all ongoing background uploads and reset the upload queue
@@ -211,10 +212,12 @@ class BackgroundUploadService {
       case TaskStatus.complete:
         unawaited(_handleLivePhoto(update));
 
-        final localAsset = await _localAssetRepository.getById(update.task.taskId);
-        if (localAsset != null) {
-          unawaited(_uploadThumbnail(localAsset));
-        }
+        // TODO(unified-model): restored in Task 6/7 - the thumbnail upload needs the LocalAsset row that went with the
+        // deleted local asset repository.
+        // final localAsset = await _localAssetRepository.getById(update.task.taskId);
+        // if (localAsset != null) {
+        //   unawaited(_uploadThumbnail(localAsset));
+        // }
 
         if (CurrentPlatform.isIOS) {
           try {
@@ -232,6 +235,7 @@ class BackgroundUploadService {
     }
   }
 
+  // ignore: unused_element
   Future<void> _uploadThumbnail(LocalAsset asset) async {
     try {
       final entity = await _storageRepository.getAssetEntityForAsset(asset);
@@ -265,20 +269,23 @@ class BackgroundUploadService {
       if (update.responseBody == null || update.responseBody!.isEmpty) {
         return;
       }
-      final response = jsonDecode(update.responseBody!);
-
-      final localAsset = await _localAssetRepository.getById(metadata.localAssetId);
-      if (localAsset == null) {
-        return;
-      }
-
-      final uploadTask = await getLivePhotoUploadTask(localAsset, response['id'] as String);
-
-      if (uploadTask == null) {
-        return;
-      }
-
-      await enqueueTasks([uploadTask]);
+      // TODO(unified-model): restored in Task 6/7 - the live-photo pairing needs the LocalAsset row that went with the deleted
+      // local asset repository.
+      // final response = jsonDecode(update.responseBody!);
+      //
+      // final localAsset = await _localAssetRepository.getById(metadata.localAssetId);
+      // if (localAsset == null) {
+      //   return;
+      // }
+      //
+      // final uploadTask = await getLivePhotoUploadTask(localAsset, response['id'] as String);
+      //
+      // if (uploadTask == null) {
+      //   return;
+      // }
+      //
+      // await enqueueTasks([uploadTask]);
+      throw UnimplementedError('TODO(unified-model): restored in Task 6/7');
     } catch (error, stackTrace) {
       dPrint(() => "Error handling live photo upload task: $error $stackTrace");
     }

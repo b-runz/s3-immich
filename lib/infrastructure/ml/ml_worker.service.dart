@@ -11,10 +11,8 @@ import 'package:logging/logging.dart';
 import 'package:immich_mobile/infrastructure/ml/document_classifier.dart';
 import 'package:immich_mobile/infrastructure/ml/face_detector.dart';
 import 'package:immich_mobile/infrastructure/ml/face_embedder.dart';
-import 'package:immich_mobile/infrastructure/ml/face_ml_schema.dart';
 import 'package:immich_mobile/infrastructure/ml/gcv_image_labeler.dart';
 import 'package:immich_mobile/infrastructure/ml/label_embedder.dart';
-import 'package:immich_mobile/infrastructure/ml/ocr_ml_schema.dart';
 import 'package:immich_mobile/infrastructure/ml/text_recognizer.dart';
 import 'package:immich_mobile/infrastructure/repositories/asset_face_ml.repository.dart';
 import 'package:immich_mobile/infrastructure/repositories/asset_label.repository.dart';
@@ -153,11 +151,12 @@ class MlWorkerService {
         // same as the normal per-kind path).
         if (!await imageFile.exists()) {
           _log.warning('Local file for $assetId no longer exists; marking ML processed with no results');
-          if (remoteId != null) {
-            await FaceMlSchema.markScanned(_db, remoteId, 'face');
-            await FaceMlSchema.markScanned(_db, remoteId, 'ocr');
-            await FaceMlSchema.markScanned(_db, remoteId, 'label');
-          }
+          // TODO(unified-model): restored in Task 12 (tables land in Tasks 1/3/4)
+          // if (remoteId != null) {
+          //   await FaceMlSchema.markScanned(_db, remoteId, 'face');
+          //   await FaceMlSchema.markScanned(_db, remoteId, 'ocr');
+          //   await FaceMlSchema.markScanned(_db, remoteId, 'label');
+          // }
           _progressController.add(MlProgress(assetId: assetId, facesFound: 0, labelsFound: 0, ocrChars: 0));
           _log.info('ML drain: finished $assetId (file missing, no results)');
           await Future.delayed(yieldInterval);
@@ -243,7 +242,8 @@ class MlWorkerService {
         try {
           await _runIfUnscanned('ocr', remoteId, (rid) async {
             freshOcrText = await _textRecognizer.recognize(imageFile);
-            await OcrMlSchema.writeOcrText(_db, assetId, freshOcrText!, remoteAssetId: rid);
+            // TODO(unified-model): restored in Task 12 (tables land in Tasks 1/3/4)
+            // await OcrMlSchema.writeOcrText(_db, assetId, freshOcrText!, remoteAssetId: rid);
             ocrChars = freshOcrText!.length;
           });
         } catch (e, st) {
@@ -314,10 +314,12 @@ class MlWorkerService {
     if (remoteId == null) {
       return;
     }
-    if (await FaceMlSchema.isScanned(_db, remoteId, kind)) {
-      return;
-    }
-    await action(remoteId);
+    // TODO(unified-model): restored in Task 12 (tables land in Tasks 1/3/4)
+    // if (await FaceMlSchema.isScanned(_db, remoteId, kind)) {
+    //   return;
+    // }
+    // await action(remoteId);
+    throw UnimplementedError('TODO(unified-model): restored in Task 12');
   }
 
   Future<String?> _readOcrText(String assetId) async {

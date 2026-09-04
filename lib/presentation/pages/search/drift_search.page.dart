@@ -15,13 +15,13 @@ import 'package:immich_mobile/domain/services/timeline.service.dart';
 import 'package:immich_mobile/extensions/build_context_extensions.dart';
 import 'package:immich_mobile/extensions/translate_extensions.dart';
 import 'package:immich_mobile/generated/translations.g.dart';
-import 'package:immich_mobile/infrastructure/local_server/handlers/search_handler.dart';
 import 'package:immich_mobile/models/search/search_filter.model.dart';
 import 'package:immich_mobile/presentation/pages/search/paginated_search.provider.dart';
 import 'package:immich_mobile/presentation/widgets/bottom_sheet/general_bottom_sheet.widget.dart';
 import 'package:immich_mobile/presentation/widgets/search/quick_date_picker.dart';
 import 'package:immich_mobile/presentation/widgets/timeline/timeline.widget.dart';
-import 'package:immich_mobile/providers/infrastructure/db.provider.dart';
+// TODO(unified-model): restored in Task 12 - only the commented-out SearchHandler suggestion path used driftProvider.
+// import 'package:immich_mobile/providers/infrastructure/db.provider.dart';
 import 'package:immich_mobile/providers/infrastructure/timeline.provider.dart';
 import 'package:immich_mobile/providers/infrastructure/user_metadata.provider.dart';
 import 'package:immich_mobile/providers/search/search_input_focus.provider.dart';
@@ -820,21 +820,23 @@ class _SearchResultGrid extends ConsumerWidget {
 // suggestion, which re-searches via the deterministic path.
 final _noResultsSuggestionsProvider =
     FutureProvider.autoDispose.family<List<(String display, String query)>, String>((ref, query) async {
-  if (query.trim().isEmpty) return [];
-  final db = ref.watch(driftProvider);
-  final handler = SearchHandler(db);
-  final results = await Future.wait([
-    handler.placeSuggestions(query),
-    handler.semanticSuggestions(query).then((labels) => labels.map((l) => (l, l)).toList()),
-  ]);
-  final seen = <String>{};
-  final merged = <(String, String)>[];
-  for (final list in results) {
-    for (final pair in list) {
-      if (seen.add(pair.$2.toLowerCase())) merged.add(pair);
-    }
-  }
-  return merged;
+  // TODO(unified-model): restored in Task 12 - SearchHandler is rewritten against AssetQueries.
+  // if (query.trim().isEmpty) return [];
+  // final db = ref.watch(driftProvider);
+  // final handler = SearchHandler(db);
+  // final results = await Future.wait([
+  //   handler.placeSuggestions(query),
+  //   handler.semanticSuggestions(query).then((labels) => labels.map((l) => (l, l)).toList()),
+  // ]);
+  // final seen = <String>{};
+  // final merged = <(String, String)>[];
+  // for (final list in results) {
+  //   for (final pair in list) {
+  //     if (seen.add(pair.$2.toLowerCase())) merged.add(pair);
+  //   }
+  // }
+  // return merged;
+  throw UnimplementedError('TODO(unified-model): restored in Task 12');
 });
 
 class _SearchNoResults extends ConsumerWidget {

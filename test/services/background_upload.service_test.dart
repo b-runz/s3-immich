@@ -35,8 +35,6 @@ void main() {
   late BackgroundUploadService sut;
   late MockUploadRepository mockUploadRepository;
   late MockStorageRepository mockStorageRepository;
-  late MockDriftLocalAssetRepository mockLocalAssetRepository;
-  late MockDriftBackupRepository mockBackupRepository;
   late MockAssetMediaRepository mockAssetMediaRepository;
   late MockS3Service mockS3Service;
   late Drift db;
@@ -57,8 +55,6 @@ void main() {
   setUp(() {
     mockUploadRepository = MockUploadRepository();
     mockStorageRepository = MockStorageRepository();
-    mockLocalAssetRepository = MockDriftLocalAssetRepository();
-    mockBackupRepository = MockDriftBackupRepository();
     mockAssetMediaRepository = MockAssetMediaRepository();
     mockS3Service = MockS3Service();
 
@@ -68,8 +64,6 @@ void main() {
     sut = BackgroundUploadService(
       mockUploadRepository,
       mockStorageRepository,
-      mockLocalAssetRepository,
-      mockBackupRepository,
       mockAssetMediaRepository,
       mockS3Service,
     );

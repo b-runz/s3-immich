@@ -8,7 +8,6 @@ import 'package:immich_mobile/domain/utils/event_stream.dart';
 import 'package:immich_mobile/extensions/network_capability_extensions.dart';
 import 'package:immich_mobile/extensions/platform_extensions.dart';
 import 'package:immich_mobile/extensions/translate_extensions.dart';
-import 'package:immich_mobile/infrastructure/repositories/backup.repository.dart';
 import 'package:immich_mobile/infrastructure/repositories/settings.repository.dart';
 import 'package:immich_mobile/infrastructure/repositories/storage.repository.dart';
 import 'package:immich_mobile/platform/connectivity_api.g.dart';
@@ -16,7 +15,6 @@ import 'package:immich_mobile/providers/infrastructure/platform.provider.dart';
 import 'package:immich_mobile/providers/infrastructure/storage.provider.dart';
 import 'package:immich_mobile/repositories/asset_media.repository.dart';
 import 'package:immich_mobile/repositories/upload.repository.dart' show UploadResult;
-import 'package:immich_mobile/services/db_sync.service.dart';
 import 'package:immich_mobile/services/s3/s3_service.dart';
 import 'package:immich_mobile/services/s3/s3_service_provider.dart';
 import 'package:immich_mobile/infrastructure/ml/ml_worker.service.dart';
@@ -36,9 +34,10 @@ class UploadCallbacks {
 }
 
 final foregroundUploadServiceProvider = Provider((ref) {
+  // TODO(unified-model): restored in Task 6/7 - DriftBackupRepository went with the old schema.
+  //   ref.watch(backupRepositoryProvider),
   return ForegroundUploadService(
     ref.watch(storageRepositoryProvider),
-    ref.watch(backupRepositoryProvider),
     ref.watch(connectivityApiProvider),
     ref.watch(assetMediaRepositoryProvider),
     ref.watch(s3ServiceProvider),
@@ -54,7 +53,7 @@ final foregroundUploadServiceProvider = Provider((ref) {
 class ForegroundUploadService {
   ForegroundUploadService(
     this._storageRepository,
-    this._backupRepository,
+    // this._backupRepository,
     this._connectivityApi,
     this._assetMediaRepository,
     this._s3Service,
@@ -62,7 +61,8 @@ class ForegroundUploadService {
   );
 
   final StorageRepository _storageRepository;
-  final DriftBackupRepository _backupRepository;
+  // TODO(unified-model): restored in Task 6/7
+  // final DriftBackupRepository _backupRepository;
   final ConnectivityApi _connectivityApi;
   final AssetMediaRepository _assetMediaRepository;
   final S3Service _s3Service;
@@ -72,11 +72,15 @@ class ForegroundUploadService {
   bool shouldAbortUpload = false;
 
   Future<({int total, int remainder, int processing})> getBackupCounts(String userId) {
-    return _backupRepository.getAllCounts(userId);
+    // TODO(unified-model): restored in Task 6/7
+    // return _backupRepository.getAllCounts(userId);
+    throw UnimplementedError('TODO(unified-model): restored in Task 6/7');
   }
 
   Future<List<LocalAsset>> getBackupCandidates(String userId, {bool onlyHashed = true}) {
-    return _backupRepository.getCandidates(userId, onlyHashed: onlyHashed);
+    // TODO(unified-model): restored in Task 6/7
+    // return _backupRepository.getCandidates(userId, onlyHashed: onlyHashed);
+    throw UnimplementedError('TODO(unified-model): restored in Task 6/7');
   }
 
   /// Bulk upload of backup candidates from selected albums
@@ -86,7 +90,9 @@ class ForegroundUploadService {
     UploadCallbacks callbacks = const UploadCallbacks(),
     bool useSequentialUpload = false,
   }) async {
-    final candidates = await _backupRepository.getCandidates(userId);
+    // TODO(unified-model): restored in Task 6/7 - DriftBackupRepository held the backup queue.
+    // final candidates = await _backupRepository.getCandidates(userId);
+    final List<LocalAsset> candidates = await getBackupCandidates(userId);
     if (candidates.isEmpty) {
       return;
     }
@@ -365,8 +371,11 @@ class ForegroundUploadService {
         }
       }
 
-      await _backupRepository.markAsBackedUp(uploadedAsset, s3Key, ownerId);
-      unawaited(DbSyncService.pushFromInstance());
+      // TODO(unified-model): restored in Task 6/7 - markAsBackedUp lived on the deleted DriftBackupRepository.
+      // await _backupRepository.markAsBackedUp(uploadedAsset, s3Key, ownerId);
+      // TODO(unified-model): restored in Tasks 8-10 - DbSyncService was deleted; the bundled push lands in
+      // gallery_sync.service.dart.
+      // unawaited(DbSyncService.pushFromInstance());
       if (uploadedAsset.latitude != null && uploadedAsset.longitude != null) {
         EventStream.shared.emit(const MapMarkerReloadEvent());
       }

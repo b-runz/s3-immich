@@ -8,7 +8,6 @@ import 'package:immich_mobile/domain/models/events.model.dart';
 import 'package:immich_mobile/domain/models/timeline.model.dart';
 import 'package:immich_mobile/domain/utils/event_stream.dart';
 import 'package:immich_mobile/infrastructure/repositories/settings.repository.dart';
-import 'package:immich_mobile/infrastructure/repositories/timeline.repository.dart';
 import 'package:immich_mobile/utils/async_mutex.dart';
 
 typedef TimelineAssetSource = Future<List<BaseAsset>> Function(int index, int count);
@@ -37,11 +36,18 @@ enum TimelineOrigin {
   recentlyAdded,
 }
 
+// TODO(unified-model): restored in Task 6/7 — DriftTimelineRepository (and the
+// TimelineMapOptions it declared) went with the old schema. TimelineFactory keeps its shape so
+// the 20 call sites that resolve it still compile; every query comes back with the new
+// repository. `map()` additionally loses its TimelineMapOptions argument until then.
+const _unimplemented = 'TODO(unified-model): restored in Task 6/7';
+
 class TimelineFactory {
-  final DriftTimelineRepository _timelineRepository;
+  // final DriftTimelineRepository _timelineRepository;
   final SettingsRepository _settingsRepository;
 
-  const TimelineFactory({required this._timelineRepository, required this._settingsRepository});
+  // const TimelineFactory({required this._timelineRepository, required this._settingsRepository});
+  const TimelineFactory({required this._settingsRepository});
 
   GroupAssetsBy get groupBy {
     final group = _settingsRepository.appConfig.timeline.groupAssetsBy;
@@ -49,44 +55,62 @@ class TimelineFactory {
     return group == GroupAssetsBy.auto ? GroupAssetsBy.day : group;
   }
 
-  TimelineService main(List<String> timelineUsers) => TimelineService(_timelineRepository.main(timelineUsers, groupBy));
+  // TimelineService main(List<String> timelineUsers) => TimelineService(_timelineRepository.main(timelineUsers, groupBy));
+  TimelineService main(List<String> timelineUsers) => throw UnimplementedError(_unimplemented);
 
-  TimelineService localAlbum({required String albumId}) =>
-      TimelineService(_timelineRepository.localAlbum(albumId, groupBy));
+  // TimelineService localAlbum({required String albumId}) =>
+  //     TimelineService(_timelineRepository.localAlbum(albumId, groupBy));
+  TimelineService localAlbum({required String albumId}) => throw UnimplementedError(_unimplemented);
 
-  TimelineService remoteAlbum({required String albumId}) =>
-      TimelineService(_timelineRepository.remoteAlbum(albumId, groupBy));
+  // TimelineService remoteAlbum({required String albumId}) =>
+  //     TimelineService(_timelineRepository.remoteAlbum(albumId, groupBy));
+  TimelineService remoteAlbum({required String albumId}) => throw UnimplementedError(_unimplemented);
 
-  TimelineService remoteAssets(String userId) => TimelineService(_timelineRepository.remote(userId, groupBy));
+  // TimelineService remoteAssets(String userId) => TimelineService(_timelineRepository.remote(userId, groupBy));
+  TimelineService remoteAssets(String userId) => throw UnimplementedError(_unimplemented);
 
-  TimelineService recentlyAdded(String userId) => TimelineService(_timelineRepository.recentlyAdded(userId, groupBy));
+  // TimelineService recentlyAdded(String userId) => TimelineService(_timelineRepository.recentlyAdded(userId, groupBy));
+  TimelineService recentlyAdded(String userId) => throw UnimplementedError(_unimplemented);
 
-  TimelineService favorite(String userId) => TimelineService(_timelineRepository.favorite(userId, groupBy));
+  // TimelineService favorite(String userId) => TimelineService(_timelineRepository.favorite(userId, groupBy));
+  TimelineService favorite(String userId) => throw UnimplementedError(_unimplemented);
 
-  TimelineService trash(String userId) => TimelineService(_timelineRepository.trash(userId, groupBy));
+  // TimelineService trash(String userId) => TimelineService(_timelineRepository.trash(userId, groupBy));
+  TimelineService trash(String userId) => throw UnimplementedError(_unimplemented);
 
-  TimelineService archive(String userId) => TimelineService(_timelineRepository.archived(userId, groupBy));
+  // TimelineService archive(String userId) => TimelineService(_timelineRepository.archived(userId, groupBy));
+  TimelineService archive(String userId) => throw UnimplementedError(_unimplemented);
 
-  TimelineService lockedFolder(String userId) => TimelineService(_timelineRepository.locked(userId, groupBy));
+  // TimelineService lockedFolder(String userId) => TimelineService(_timelineRepository.locked(userId, groupBy));
+  TimelineService lockedFolder(String userId) => throw UnimplementedError(_unimplemented);
 
-  TimelineService video(String userId) => TimelineService(_timelineRepository.video(userId, groupBy));
+  // TimelineService video(String userId) => TimelineService(_timelineRepository.video(userId, groupBy));
+  TimelineService video(String userId) => throw UnimplementedError(_unimplemented);
 
-  TimelineService place(String place) => TimelineService(_timelineRepository.place(place, groupBy));
+  // TimelineService place(String place) => TimelineService(_timelineRepository.place(place, groupBy));
+  TimelineService place(String place) => throw UnimplementedError(_unimplemented);
 
-  TimelineService person(String userId, String personId) =>
-      TimelineService(_timelineRepository.person(userId, personId, groupBy));
+  // TimelineService person(String userId, String personId) =>
+  //     TimelineService(_timelineRepository.person(userId, personId, groupBy));
+  TimelineService person(String userId, String personId) => throw UnimplementedError(_unimplemented);
 
-  TimelineService fromAssets(List<BaseAsset> assets, TimelineOrigin type) =>
-      TimelineService(_timelineRepository.fromAssets(assets, type));
+  // TimelineService fromAssets(List<BaseAsset> assets, TimelineOrigin type) =>
+  //     TimelineService(_timelineRepository.fromAssets(assets, type));
+  TimelineService fromAssets(List<BaseAsset> assets, TimelineOrigin type) => throw UnimplementedError(_unimplemented);
 
+  // TimelineService fromAssetStream(List<BaseAsset> Function() getAssets, Stream<int> assetCount, TimelineOrigin type) =>
+  //     TimelineService(_timelineRepository.fromAssetStream(getAssets, assetCount, type));
   TimelineService fromAssetStream(List<BaseAsset> Function() getAssets, Stream<int> assetCount, TimelineOrigin type) =>
-      TimelineService(_timelineRepository.fromAssetStream(getAssets, assetCount, type));
+      throw UnimplementedError(_unimplemented);
 
+  // TimelineService fromAssetsWithBuckets(List<BaseAsset> assets, TimelineOrigin type) =>
+  //     TimelineService(_timelineRepository.fromAssetsWithBuckets(assets, type));
   TimelineService fromAssetsWithBuckets(List<BaseAsset> assets, TimelineOrigin type) =>
-      TimelineService(_timelineRepository.fromAssetsWithBuckets(assets, type));
+      throw UnimplementedError(_unimplemented);
 
-  TimelineService map(List<String> userIds, TimelineMapOptions options) =>
-      TimelineService(_timelineRepository.map(userIds, options, groupBy));
+  // TimelineService map(List<String> userIds, TimelineMapOptions options) =>
+  //     TimelineService(_timelineRepository.map(userIds, options, groupBy));
+  TimelineService map(List<String> userIds) => throw UnimplementedError(_unimplemented);
 }
 
 class TimelineService {

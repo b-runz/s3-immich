@@ -43,7 +43,6 @@ import 'package:immich_mobile/domain/utils/background_sync.dart';
 import 'package:immich_mobile/services/s3/s3_service_provider.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
-import 'package:immich_mobile/services/db_sync.service.dart';
 import 'package:immich_mobile/services/local_user.dart';
 import 'package:immich_mobile/services/deep_link.service.dart';
 import 'package:immich_mobile/services/s3/s3_service.dart';
@@ -100,17 +99,19 @@ void main() async {
       s3: s3Service,
     );
 
-    final dbSyncService = DbSyncService.register(
-      drift: drift,
-      s3Service: s3Service,
-      documentsPath: documentsDir.path,
-    );
+    // TODO(unified-model): restored in Tasks 8-10 - DbSyncService was deleted with the old schema. Task 12 points startup at the
+    // new schema instead: open the DB, ensureFts, attachVectors, then pull().
+    // final dbSyncService = DbSyncService.register(
+    //   drift: drift,
+    //   s3Service: s3Service,
+    //   documentsPath: documentsDir.path,
+    // );
     print('[main] S3 configured=${s3Service.isConfigured}, documentsPath=${documentsDir.path}');
-    if (s3Service.isConfigured) {
-      unawaited(_startupPull(dbSyncService));
-    } else {
-      print('[main] S3 not configured — skipping pull');
-    }
+    // if (s3Service.isConfigured) {
+    //   unawaited(_startupPull(dbSyncService));
+    // } else {
+    //   print('[main] S3 not configured - skipping pull');
+    // }
 
     runApp(ProviderScope(
       overrides: [
@@ -124,25 +125,26 @@ void main() async {
   }
 }
 
-/// Runs the startup DB sync without blocking `runApp()`, logging rather than
-/// propagating a failure: launching offline or with S3 unreachable is routine,
-/// and the app is fully usable from the local DB until the next pull succeeds.
-///
-/// A `try`/`await` rather than `pull().catchError(...)`: `pull()` returns a
-/// [PullResult], so a `catchError` handler would have to produce one — and the
-/// only PullResult it could invent is a lie about what the pull established,
-/// which is exactly the confusion [PullResult] exists to remove. Before this
-/// was a plain function the handler returned nothing at all, which the analyzer
-/// flagged (body_might_complete_normally_catch_error) and which threw
-/// "The error handler of Future.catchError must return a value of the future's
-/// type" into the zone on every failed startup pull.
-Future<void> _startupPull(DbSyncService dbSyncService) async {
-  try {
-    await dbSyncService.pull();
-  } catch (e, st) {
-    print('[main] pull() top-level error: $e\n$st');
-  }
-}
+// TODO(unified-model): restored in Tasks 8-10 - _startupPull drove DbSyncService.pull().
+// /// Runs the startup DB sync without blocking `runApp()`, logging rather than
+// /// propagating a failure: launching offline or with S3 unreachable is routine,
+// /// and the app is fully usable from the local DB until the next pull succeeds.
+// ///
+// /// A `try`/`await` rather than `pull().catchError(...)`: `pull()` returns a
+// /// [PullResult], so a `catchError` handler would have to produce one — and the
+// /// only PullResult it could invent is a lie about what the pull established,
+// /// which is exactly the confusion [PullResult] exists to remove. Before this
+// /// was a plain function the handler returned nothing at all, which the analyzer
+// /// flagged (body_might_complete_normally_catch_error) and which threw
+// /// "The error handler of Future.catchError must return a value of the future's
+// /// type" into the zone on every failed startup pull.
+// Future<void> _startupPull(DbSyncService dbSyncService) async {
+//   try {
+//     await dbSyncService.pull();
+//   } catch (e, st) {
+//     print('[main] pull() top-level error: $e\n$st');
+//   }
+// }
 
 Future<void> initApp() async {
   await initializeDateFormatting();

@@ -1,7 +1,6 @@
 import 'dart:async';
 
 import 'package:immich_mobile/domain/utils/migrate_cloud_ids.dart' as m;
-import 'package:immich_mobile/services/db_sync.service.dart';
 import 'package:immich_mobile/domain/utils/sync_linked_album.dart';
 import 'package:immich_mobile/providers/infrastructure/sync.provider.dart';
 import 'package:immich_mobile/utils/isolate.dart';
@@ -161,15 +160,18 @@ class BackgroundSyncManager {
   }
 
   Future<bool> syncRemote() async {
-    onRemoteSyncStart?.call();
-    try {
-      await DbSyncService.instance?.pull();
-      onRemoteSyncComplete?.call(true);
-      return true;
-    } catch (e) {
-      onRemoteSyncError?.call(e.toString());
-      return false;
-    }
+    // TODO(unified-model): restored in Tasks 8-10 — DbSyncService was deleted with the old
+    // schema; the add-only union pull lands in gallery_sync.service.dart.
+    // onRemoteSyncStart?.call();
+    // try {
+    //   await DbSyncService.instance?.pull();
+    //   onRemoteSyncComplete?.call(true);
+    //   return true;
+    // } catch (e) {
+    //   onRemoteSyncError?.call(e.toString());
+    //   return false;
+    // }
+    throw UnimplementedError('TODO(unified-model): restored in Tasks 8-10');
   }
 
   Future<void> syncWebsocketBatchV1(List<dynamic> batchData) => Future.value();

@@ -154,15 +154,18 @@ class CleanupNotifier extends StateNotifier<CleanupState> {
 
     state = state.copyWith(isScanning: true);
     try {
-      final result = await _cleanupService.getRemovalCandidates(
-        _userId,
-        state.selectedDate!,
-        keepMediaType: state.keepMediaType,
-        keepFavorites: state.keepFavorites,
-        keepAlbumIds: state.keepAlbumIds,
-      );
-
-      state = state.copyWith(assetsToDelete: result.assets, totalBytes: result.totalBytes, isScanning: false);
+      // TODO(unified-model): restored in Task 6/7 - CleanupService.getRemovalCandidates returned RemovalCandidatesResult, which
+      // was declared by the deleted DriftLocalAssetRepository.
+      // final result = await _cleanupService.getRemovalCandidates(
+      //   _userId,
+      //   state.selectedDate!,
+      //   keepMediaType: state.keepMediaType,
+      //   keepFavorites: state.keepFavorites,
+      //   keepAlbumIds: state.keepAlbumIds,
+      // );
+      //
+      // state = state.copyWith(assetsToDelete: result.assets, totalBytes: result.totalBytes, isScanning: false);
+      throw UnimplementedError('TODO(unified-model): restored in Task 6/7');
     } catch (e) {
       state = state.copyWith(isScanning: false);
       rethrow;

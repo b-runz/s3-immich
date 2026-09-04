@@ -46,9 +46,12 @@ class _ScopedMapTimeline extends StatelessWidget {
               ? ref.watch(timelineUsersProvider).valueOrNull ?? [user.id]
               : [user.id];
 
-          final timelineService = ref
-              .watch(timelineFactoryProvider)
-              .map(users, ref.watch(mapStateProvider).toOptions());
+          // TODO(unified-model): restored in Task 6/7 — MapState.toOptions() returned
+          // TimelineMapOptions, which was declared by the deleted timeline repository.
+          // final timelineService = ref
+          //     .watch(timelineFactoryProvider)
+          //     .map(users, ref.watch(mapStateProvider).toOptions());
+          final timelineService = ref.watch(timelineFactoryProvider).map(users);
           ref.onDispose(timelineService.dispose);
           return timelineService;
         }),

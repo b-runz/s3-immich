@@ -8,7 +8,8 @@ import 'package:immich_mobile/constants/constants.dart';
 import 'package:immich_mobile/domain/models/album/local_album.model.dart';
 import 'package:immich_mobile/domain/models/asset/base_asset.model.dart';
 import 'package:immich_mobile/utils/upload_speed_calculator.dart';
-import 'package:immich_mobile/providers/infrastructure/asset.provider.dart';
+// TODO(unified-model): restored in Task 6/7 - localAssetRepository lived here.
+// import 'package:immich_mobile/providers/infrastructure/asset.provider.dart';
 import 'package:immich_mobile/providers/user.provider.dart';
 import 'package:immich_mobile/services/foreground_upload.service.dart';
 import 'package:immich_mobile/services/background_upload.service.dart';
@@ -410,5 +411,7 @@ final driftCandidateBackupAlbumInfoProvider = FutureProvider.autoDispose.family<
   ref,
   assetId,
 ) {
-  return ref.read(localAssetRepository).getSourceAlbums(assetId, backupSelection: BackupSelection.selected);
+  // TODO(unified-model): restored in Task 6/7 - DriftLocalAssetRepository went with the old schema.
+  // return ref.read(localAssetRepository).getSourceAlbums(assetId, backupSelection: BackupSelection.selected);
+  throw UnimplementedError('TODO(unified-model): restored in Task 6/7');
 });

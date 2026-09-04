@@ -1,11 +1,15 @@
 import 'dart:convert';
-import 'package:drift/drift.dart' hide Column;
 import 'package:http/http.dart' as http;
-import 'package:immich_mobile/domain/models/album/album.model.dart';
-import 'package:immich_mobile/infrastructure/entities/remote_album.entity.drift.dart';
 import 'package:immich_mobile/infrastructure/repositories/db.repository.dart';
 
+// TODO(unified-model): restored in Task 12 — every read here goes straight at
+// remote_album_entity / remote_album_asset_entity, both deleted with the old schema. Only
+// POST /albums, which never touched the database, still works. Original:
+// `git show 442babfa:lib/infrastructure/local_server/handlers/album_handler.dart`.
+const _unimplemented = 'TODO(unified-model): restored in Task 12';
+
 class AlbumHandler {
+  // ignore: unused_field
   final Drift _db;
   AlbumHandler(this._db);
 
@@ -43,35 +47,37 @@ class AlbumHandler {
   }
 
   Future<http.Response> _listAlbums() async {
-    final albums = await (_db.remoteAlbumEntity.select()).get();
-    final json = albums.map(_rowToJson).toList();
-    return http.Response(
-      jsonEncode(json),
-      200,
-      headers: {'content-type': 'application/json'},
-    );
+    // final albums = await (_db.remoteAlbumEntity.select()).get();
+    // final json = albums.map(_rowToJson).toList();
+    // return http.Response(
+    //   jsonEncode(json),
+    //   200,
+    //   headers: {'content-type': 'application/json'},
+    // );
+    throw UnimplementedError(_unimplemented);
   }
 
   Future<http.Response> _getAlbum(String id) async {
-    final row = await (_db.remoteAlbumEntity.select()
-          ..where((t) => t.id.equals(id)))
-        .getSingleOrNull();
-    if (row == null) {
-      return http.Response('{}', 404);
-    }
-
-    // Count assets for this album
-    final assetRows = await (_db.remoteAlbumAssetEntity.select()
-          ..where((t) => t.albumId.equals(id)))
-        .get();
-
-    final albumJson = _rowToJson(row);
-    albumJson['assetCount'] = assetRows.length;
-    return http.Response(
-      jsonEncode(albumJson),
-      200,
-      headers: {'content-type': 'application/json'},
-    );
+    // final row = await (_db.remoteAlbumEntity.select()
+    //       ..where((t) => t.id.equals(id)))
+    //     .getSingleOrNull();
+    // if (row == null) {
+    //   return http.Response('{}', 404);
+    // }
+    //
+    // // Count assets for this album
+    // final assetRows = await (_db.remoteAlbumAssetEntity.select()
+    //       ..where((t) => t.albumId.equals(id)))
+    //     .get();
+    //
+    // final albumJson = _rowToJson(row);
+    // albumJson['assetCount'] = assetRows.length;
+    // return http.Response(
+    //   jsonEncode(albumJson),
+    //   200,
+    //   headers: {'content-type': 'application/json'},
+    // );
+    throw UnimplementedError(_unimplemented);
   }
 
   Future<http.Response> _createAlbum(Object? body) async {
@@ -102,31 +108,32 @@ class AlbumHandler {
   }
 
   Future<http.Response> _deleteAlbum(String id) async {
-    await (_db.remoteAlbumEntity.delete()
-          ..where((t) => t.id.equals(id)))
-        .go();
-    return http.Response('{}', 200);
+    // await (_db.remoteAlbumEntity.delete()
+    //       ..where((t) => t.id.equals(id)))
+    //     .go();
+    // return http.Response('{}', 200);
+    throw UnimplementedError(_unimplemented);
   }
 
-  Map<String, dynamic> _rowToJson(RemoteAlbumEntityData row) {
-    return {
-      'albumName': row.name,
-      'albumThumbnailAssetId': row.thumbnailAssetId,
-      'albumUsers': [],
-      'assetCount': 0,
-      'contributorCounts': [],
-      'createdAt': row.createdAt.toUtc().toIso8601String(),
-      'description': row.description,
-      'hasSharedLink': false,
-      'id': row.id,
-      'isActivityEnabled': row.isActivityEnabled,
-      'order': _orderString(row.order),
-      'shared': false,
-      'updatedAt': row.updatedAt.toUtc().toIso8601String(),
-    };
-  }
-
-  String _orderString(AlbumAssetOrder order) {
-    return order == AlbumAssetOrder.desc ? 'desc' : 'asc';
-  }
+  // Map<String, dynamic> _rowToJson(RemoteAlbumEntityData row) {
+  //   return {
+  //     'albumName': row.name,
+  //     'albumThumbnailAssetId': row.thumbnailAssetId,
+  //     'albumUsers': [],
+  //     'assetCount': 0,
+  //     'contributorCounts': [],
+  //     'createdAt': row.createdAt.toUtc().toIso8601String(),
+  //     'description': row.description,
+  //     'hasSharedLink': false,
+  //     'id': row.id,
+  //     'isActivityEnabled': row.isActivityEnabled,
+  //     'order': _orderString(row.order),
+  //     'shared': false,
+  //     'updatedAt': row.updatedAt.toUtc().toIso8601String(),
+  //   };
+  // }
+  //
+  // String _orderString(AlbumAssetOrder order) {
+  //   return order == AlbumAssetOrder.desc ? 'desc' : 'asc';
+  // }
 }

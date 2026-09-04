@@ -10,31 +10,30 @@ import 'package:immich_mobile/domain/models/store.model.dart';
 import 'package:immich_mobile/domain/services/tag.service.dart';
 import 'package:immich_mobile/entities/store.entity.dart';
 import 'package:immich_mobile/extensions/platform_extensions.dart';
-import 'package:immich_mobile/infrastructure/repositories/local_asset.repository.dart';
-import 'package:immich_mobile/infrastructure/repositories/remote_album.repository.dart';
-import 'package:immich_mobile/infrastructure/repositories/remote_asset.repository.dart';
-import 'package:immich_mobile/infrastructure/repositories/trashed_local_asset.repository.dart';
-import 'package:immich_mobile/providers/infrastructure/album.provider.dart';
-import 'package:immich_mobile/providers/infrastructure/asset.provider.dart';
+// TODO(unified-model): restored in Task 6/7 - remoteAlbumRepository lived here.
+// import 'package:immich_mobile/providers/infrastructure/album.provider.dart';
 import 'package:immich_mobile/repositories/asset_api.repository.dart';
 import 'package:immich_mobile/repositories/asset_media.repository.dart';
 import 'package:immich_mobile/repositories/download.repository.dart';
 import 'package:immich_mobile/repositories/drift_album_api_repository.dart';
 import 'package:immich_mobile/routing/router.dart';
-import 'package:immich_mobile/utils/timezone.dart';
+// TODO(unified-model): restored in Task 6/7 - only the commented-out EXIF date prefill used applyTimezoneOffset.
+// import 'package:immich_mobile/utils/timezone.dart';
 import 'package:immich_mobile/widgets/common/date_time_picker.dart';
 import 'package:immich_mobile/widgets/common/location_picker.dart';
 import 'package:immich_mobile/widgets/common/tag_picker.dart';
 import 'package:maplibre_gl/maplibre_gl.dart' as maplibre;
 
 final actionServiceProvider = Provider<ActionService>(
+  // TODO(unified-model): restored in Task 6/7 - the four asset/album repositories below went with the old schema, so each
+  // action now performs only its server-side half.
+  //   ref.watch(remoteAssetRepositoryProvider),
+  //   ref.watch(localAssetRepository),
+  //   ref.watch(remoteAlbumRepository),
+  //   ref.watch(trashedLocalAssetRepository),
   (ref) => ActionService(
     ref.watch(assetApiRepositoryProvider),
-    ref.watch(remoteAssetRepositoryProvider),
-    ref.watch(localAssetRepository),
     ref.watch(driftAlbumApiRepositoryProvider),
-    ref.watch(remoteAlbumRepository),
-    ref.watch(trashedLocalAssetRepository),
     ref.watch(assetMediaRepositoryProvider),
     ref.watch(downloadRepositoryProvider),
     ref.watch(tagServiceProvider),
@@ -43,22 +42,23 @@ final actionServiceProvider = Provider<ActionService>(
 
 class ActionService {
   final AssetApiRepository _assetApiRepository;
-  final RemoteAssetRepository _remoteAssetRepository;
-  final DriftLocalAssetRepository _localAssetRepository;
+  // TODO(unified-model): restored in Task 6/7
+  // final RemoteAssetRepository _remoteAssetRepository;
+  // final DriftLocalAssetRepository _localAssetRepository;
   final DriftAlbumApiRepository _albumApiRepository;
-  final DriftRemoteAlbumRepository _remoteAlbumRepository;
-  final DriftTrashedLocalAssetRepository _trashedLocalAssetRepository;
+  // final DriftRemoteAlbumRepository _remoteAlbumRepository;
+  // final DriftTrashedLocalAssetRepository _trashedLocalAssetRepository;
   final AssetMediaRepository _assetMediaRepository;
   final DownloadRepository _downloadRepository;
   final TagService _tagService;
 
   const ActionService(
     this._assetApiRepository,
-    this._remoteAssetRepository,
-    this._localAssetRepository,
+    // this._remoteAssetRepository,
+    // this._localAssetRepository,
     this._albumApiRepository,
-    this._remoteAlbumRepository,
-    this._trashedLocalAssetRepository,
+    // this._remoteAlbumRepository,
+    // this._trashedLocalAssetRepository,
     this._assetMediaRepository,
     this._downloadRepository,
     this._tagService,
@@ -70,27 +70,32 @@ class ActionService {
 
   Future<void> favorite(List<String> remoteIds) async {
     await _assetApiRepository.updateFavorite(remoteIds, true);
-    await _remoteAssetRepository.updateFavorite(remoteIds, true);
+    // TODO(unified-model): restored in Task 6/7
+    // await _remoteAssetRepository.updateFavorite(remoteIds, true);
   }
 
   Future<void> unFavorite(List<String> remoteIds) async {
     await _assetApiRepository.updateFavorite(remoteIds, false);
-    await _remoteAssetRepository.updateFavorite(remoteIds, false);
+    // TODO(unified-model): restored in Task 6/7
+    // await _remoteAssetRepository.updateFavorite(remoteIds, false);
   }
 
   Future<void> archive(List<String> remoteIds) async {
     await _assetApiRepository.updateVisibility(remoteIds, AssetVisibilityEnum.archive);
-    await _remoteAssetRepository.updateVisibility(remoteIds, AssetVisibility.archive);
+    // TODO(unified-model): restored in Task 6/7
+    // await _remoteAssetRepository.updateVisibility(remoteIds, AssetVisibility.archive);
   }
 
   Future<void> unArchive(List<String> remoteIds) async {
     await _assetApiRepository.updateVisibility(remoteIds, AssetVisibilityEnum.timeline);
-    await _remoteAssetRepository.updateVisibility(remoteIds, AssetVisibility.timeline);
+    // TODO(unified-model): restored in Task 6/7
+    // await _remoteAssetRepository.updateVisibility(remoteIds, AssetVisibility.timeline);
   }
 
   Future<void> moveToLockFolder(List<String> remoteIds, List<String> localIds) async {
     await _assetApiRepository.updateVisibility(remoteIds, AssetVisibilityEnum.locked);
-    await _remoteAssetRepository.updateVisibility(remoteIds, AssetVisibility.locked);
+    // TODO(unified-model): restored in Task 6/7
+    // await _remoteAssetRepository.updateVisibility(remoteIds, AssetVisibility.locked);
 
     // Ask user if they want to delete local copies
     if (localIds.isNotEmpty) {
@@ -100,34 +105,40 @@ class ActionService {
 
   Future<void> removeFromLockFolder(List<String> remoteIds) async {
     await _assetApiRepository.updateVisibility(remoteIds, AssetVisibilityEnum.timeline);
-    await _remoteAssetRepository.updateVisibility(remoteIds, AssetVisibility.timeline);
+    // TODO(unified-model): restored in Task 6/7
+    // await _remoteAssetRepository.updateVisibility(remoteIds, AssetVisibility.timeline);
   }
 
   Future<void> trash(List<String> remoteIds) async {
     await _assetApiRepository.delete(remoteIds, false);
-    await _remoteAssetRepository.trash(remoteIds);
+    // TODO(unified-model): restored in Task 6/7
+    // await _remoteAssetRepository.trash(remoteIds);
   }
 
   Future<void> restoreTrash(List<String> ids) async {
     await _assetApiRepository.restoreTrash(ids);
-    await _remoteAssetRepository.restoreTrash(ids);
+    // TODO(unified-model): restored in Task 6/7
+    // await _remoteAssetRepository.restoreTrash(ids);
   }
 
   Future<int> emptyTrash(String userId) async {
     final count = await _assetApiRepository.emptyTrash();
-    await _remoteAssetRepository.emptyTrash(userId);
+    // TODO(unified-model): restored in Task 6/7
+    // await _remoteAssetRepository.emptyTrash(userId);
     return count;
   }
 
   Future<int> restoreAllTrash(String userId) async {
     final count = await _assetApiRepository.restoreAllTrash();
-    await _remoteAssetRepository.restoreAllTrash(userId);
+    // TODO(unified-model): restored in Task 6/7
+    // await _remoteAssetRepository.restoreAllTrash(userId);
     return count;
   }
 
   Future<void> trashRemoteAndDeleteLocal(List<String> remoteIds, List<String> localIds) async {
     await _assetApiRepository.delete(remoteIds, false);
-    await _remoteAssetRepository.trash(remoteIds);
+    // TODO(unified-model): restored in Task 6/7
+    // await _remoteAssetRepository.trash(remoteIds);
 
     if (localIds.isNotEmpty) {
       await _deleteLocalAssets(localIds);
@@ -136,7 +147,8 @@ class ActionService {
 
   Future<void> deleteRemoteAndLocal(List<String> remoteIds, List<String> localIds) async {
     await _assetApiRepository.delete(remoteIds, true);
-    await _remoteAssetRepository.delete(remoteIds);
+    // TODO(unified-model): restored in Task 6/7
+    // await _remoteAssetRepository.delete(remoteIds);
 
     if (localIds.isNotEmpty) {
       await _deleteLocalAssets(localIds);
@@ -149,13 +161,14 @@ class ActionService {
 
   Future<bool> editLocation(List<String> remoteIds, BuildContext context) async {
     maplibre.LatLng? initialLatLng;
-    if (remoteIds.length == 1) {
-      final exif = await _remoteAssetRepository.getExif(remoteIds[0]);
-
-      if (exif?.latitude != null && exif?.longitude != null) {
-        initialLatLng = maplibre.LatLng(exif!.latitude!, exif.longitude!);
-      }
-    }
+    // TODO(unified-model): restored in Task 6/7 - the EXIF prefill reads the deleted remote asset repository.
+    // if (remoteIds.length == 1) {
+    //   final exif = await _remoteAssetRepository.getExif(remoteIds[0]);
+    //
+    //   if (exif?.latitude != null && exif?.longitude != null) {
+    //     initialLatLng = maplibre.LatLng(exif!.latitude!, exif.longitude!);
+    //   }
+    // }
 
     final location = await showLocationPicker(context: context, initialLatLng: initialLatLng);
 
@@ -164,7 +177,8 @@ class ActionService {
     }
 
     await _assetApiRepository.updateLocation(remoteIds, location);
-    await _remoteAssetRepository.updateLocation(remoteIds, location);
+    // TODO(unified-model): restored in Task 6/7
+    // await _remoteAssetRepository.updateLocation(remoteIds, location);
 
     return true;
   }
@@ -174,26 +188,27 @@ class ActionService {
     String? timeZone;
     Duration? offset;
 
-    if (remoteIds.length == 1) {
-      final assetId = remoteIds.first;
-      final asset = await _remoteAssetRepository.get(assetId);
-      if (asset == null) {
-        return false;
-      }
-
-      final exifData = await _remoteAssetRepository.getExif(assetId);
-
-      // Use EXIF timezone information if available (matching web app and display behavior)
-      DateTime dt = asset.createdAt.toLocal();
-      offset = dt.timeZoneOffset;
-
-      if (exifData?.dateTimeOriginal != null) {
-        timeZone = exifData!.timeZone;
-        (dt, offset) = applyTimezoneOffset(dateTime: exifData.dateTimeOriginal!, timeZone: exifData.timeZone);
-      }
-
-      initialDate = dt;
-    }
+    // TODO(unified-model): restored in Task 6/7 - the date/timezone prefill reads the deleted remote asset repository.
+    // if (remoteIds.length == 1) {
+    //   final assetId = remoteIds.first;
+    //   final asset = await _remoteAssetRepository.get(assetId);
+    //   if (asset == null) {
+    //     return false;
+    //   }
+    //
+    //   final exifData = await _remoteAssetRepository.getExif(assetId);
+    //
+    //   // Use EXIF timezone information if available (matching web app and display behavior)
+    //   DateTime dt = asset.createdAt.toLocal();
+    //   offset = dt.timeZoneOffset;
+    //
+    //   if (exifData?.dateTimeOriginal != null) {
+    //     timeZone = exifData!.timeZone;
+    //     (dt, offset) = applyTimezoneOffset(dateTime: exifData.dateTimeOriginal!, timeZone: exifData.timeZone);
+    //   }
+    //
+    //   initialDate = dt;
+    // }
 
     final dateTime = await showDateTimePicker(
       context: context,
@@ -210,7 +225,8 @@ class ActionService {
     final parsedDateTime = DateTime.parse(dateTime);
 
     await _assetApiRepository.updateDateTime(remoteIds, parsedDateTime);
-    await _remoteAssetRepository.updateDateTime(remoteIds, parsedDateTime);
+    // TODO(unified-model): restored in Task 6/7
+    // await _remoteAssetRepository.updateDateTime(remoteIds, parsedDateTime);
 
     return true;
   }
@@ -218,7 +234,8 @@ class ActionService {
   Future<int> removeFromAlbum(List<String> remoteIds, String albumId) async {
     final result = await _albumApiRepository.removeAssets(albumId, remoteIds);
     if (result.removed.isNotEmpty) {
-      await _remoteAlbumRepository.removeAssets(albumId, result.removed);
+      // TODO(unified-model): restored in Task 6/7
+      // await _remoteAlbumRepository.removeAssets(albumId, result.removed);
     }
     return result.removed.length;
   }
@@ -226,7 +243,8 @@ class ActionService {
   Future<bool> updateDescription(String assetId, String description) async {
     // update remote first, then local to ensure consistency
     await _assetApiRepository.updateDescription(assetId, description);
-    await _remoteAssetRepository.updateDescription(assetId, description);
+    // TODO(unified-model): restored in Task 6/7
+    // await _remoteAssetRepository.updateDescription(assetId, description);
 
     return true;
   }
@@ -234,7 +252,8 @@ class ActionService {
   Future<bool> updateRating(String assetId, int rating) async {
     // update remote first, then local to ensure consistency
     await _assetApiRepository.updateRating(assetId, rating);
-    await _remoteAssetRepository.updateRating(assetId, rating);
+    // TODO(unified-model): restored in Task 6/7
+    // await _remoteAssetRepository.updateRating(assetId, rating);
 
     return true;
   }
@@ -260,12 +279,16 @@ class ActionService {
   }
 
   Future<void> stack(String userId, List<String> remoteIds) async {
-    final stack = await _assetApiRepository.stack(remoteIds);
-    await _remoteAssetRepository.stack(userId, stack);
+    // TODO(unified-model): restored in Task 6/7 - only RemoteAssetRepository.stack consumed the API result.
+    // final stack = await _assetApiRepository.stack(remoteIds);
+    await _assetApiRepository.stack(remoteIds);
+    // TODO(unified-model): restored in Task 6/7
+    // await _remoteAssetRepository.stack(userId, stack);
   }
 
   Future<void> unStack(List<String> stackIds) async {
-    await _remoteAssetRepository.unStack(stackIds);
+    // TODO(unified-model): restored in Task 6/7
+    // await _remoteAssetRepository.unStack(stackIds);
     await _assetApiRepository.unStack(stackIds);
   }
 
@@ -288,10 +311,12 @@ class ActionService {
   }
 
   Future<bool> setAlbumCover(String albumId, String assetId) async {
-    final owner = await _remoteAlbumRepository.getOwner(albumId);
-    final updatedAlbum = await _albumApiRepository.updateAlbum(albumId, owner, thumbnailAssetId: assetId);
-    await _remoteAlbumRepository.update(updatedAlbum);
-    return true;
+    // TODO(unified-model): restored in Task 6/7 - the album owner is read from the deleted remote album repository.
+    // final owner = await _remoteAlbumRepository.getOwner(albumId);
+    // final updatedAlbum = await _albumApiRepository.updateAlbum(albumId, owner, thumbnailAssetId: assetId);
+    // await _remoteAlbumRepository.update(updatedAlbum);
+    // return true;
+    throw UnimplementedError('TODO(unified-model): restored in Task 6/7');
   }
 
   Future<void> applyEdits(String remoteId, List<AssetEdit> edits) async {
@@ -308,9 +333,11 @@ class ActionService {
       return 0;
     }
     if (CurrentPlatform.isAndroid && Store.get(StoreKey.manageLocalMediaAndroid, false)) {
-      await _trashedLocalAssetRepository.applyTrashedAssets(deletedIds);
+      // TODO(unified-model): restored in Task 6/7
+      // await _trashedLocalAssetRepository.applyTrashedAssets(deletedIds);
     } else {
-      await _localAssetRepository.delete(deletedIds);
+      // TODO(unified-model): restored in Task 6/7
+      // await _localAssetRepository.delete(deletedIds);
     }
     return deletedIds.length;
   }

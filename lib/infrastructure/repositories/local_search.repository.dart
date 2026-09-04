@@ -1,6 +1,4 @@
 import 'package:drift/drift.dart';
-import 'package:immich_mobile/infrastructure/ml/label_ml_schema.dart';
-import 'package:immich_mobile/infrastructure/ml/ocr_ml_schema.dart';
 import 'package:immich_mobile/infrastructure/repositories/db.repository.dart';
 
 class SearchQuery {
@@ -16,10 +14,12 @@ class LocalSearchRepository {
   final Drift _db;
 
   LocalSearchRepository(this._db) {
-    // ignore: discarded_futures
-    OcrMlSchema.ensureSchema(_db);
-    // ignore: discarded_futures
-    LabelMlSchema.ensureSchema(_db);
+    // TODO(unified-model): restored in Task 12 (tables land in Tasks 1/3/4) - OcrMlSchema/LabelMlSchema were deleted with the old schema; the FTS index is
+    // created by ensureFts in the new model.
+    // // ignore: discarded_futures
+    // OcrMlSchema.ensureSchema(_db);
+    // // ignore: discarded_futures
+    // LabelMlSchema.ensureSchema(_db);
   }
 
   Future<List<String>> searchByText(String query) async {

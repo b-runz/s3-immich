@@ -1,7 +1,6 @@
 import 'package:drift/drift.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
-import 'package:immich_mobile/infrastructure/ml/face_ml_schema.dart';
 import 'package:immich_mobile/infrastructure/repositories/db.repository.dart';
 import 'package:uuid/uuid.dart';
 
@@ -37,8 +36,10 @@ class AssetFaceMlRepository {
   final Drift _db;
 
   AssetFaceMlRepository(this._db, {String? vectorsDbPath}) {
-    // ignore: discarded_futures
-    FaceMlSchema.ensureColumns(_db, vectorsDbPath: vectorsDbPath);
+    // TODO(unified-model): restored in Task 12 (tables land in Tasks 1/3/4) - FaceMlSchema was deleted with the old schema; the face columns and the attached
+    // vector store are created by ensureFts/attachVectors in the new model.
+    // // ignore: discarded_futures
+    // FaceMlSchema.ensureColumns(_db, vectorsDbPath: vectorsDbPath);
   }
 
   /// Resolves a local photo_manager ID to the S3 key in remote_asset_entity.
@@ -110,7 +111,8 @@ class AssetFaceMlRepository {
     if (remoteAssetId == null) {
       return;
     }
-    await FaceMlSchema.markScanned(_db, remoteAssetId, 'face');
+    // TODO(unified-model): restored in Task 12 (tables land in Tasks 1/3/4)
+    // await FaceMlSchema.markScanned(_db, remoteAssetId, 'face');
   }
 
   /// Whether a face-detection scan has already been attempted for
@@ -120,7 +122,9 @@ class AssetFaceMlRepository {
     if (remoteAssetId == null) {
       return false;
     }
-    return FaceMlSchema.isScanned(_db, remoteAssetId, 'face');
+    // TODO(unified-model): restored in Task 12 (tables land in Tasks 1/3/4)
+    // return FaceMlSchema.isScanned(_db, remoteAssetId, 'face');
+    throw UnimplementedError('TODO(unified-model): restored in Task 12');
   }
 
   /// Returns `(personId, created)` where `created` is false if merged into an

@@ -3,9 +3,9 @@ import 'dart:math';
 import 'package:immich_mobile/domain/models/album/local_album.model.dart';
 import 'package:immich_mobile/domain/models/asset/base_asset.model.dart';
 import 'package:immich_mobile/infrastructure/repositories/db.repository.dart';
-import 'package:immich_mobile/infrastructure/repositories/local_album.repository.dart';
 
 class MediumFactory {
+  // ignore: unused_field
   final Drift _db;
 
   const MediumFactory(Drift db) : _db = db;
@@ -71,11 +71,13 @@ class MediumFactory {
   }
 
   T getRepository<T>() {
-    switch (T) {
-      case const (DriftLocalAlbumRepository):
-        return DriftLocalAlbumRepository(_db) as T;
-      default:
-        throw Exception('Unknown repository: $T');
-    }
+    // TODO(unified-model): restored in Task 6/7 - DriftLocalAlbumRepository went with the old schema.
+    // switch (T) {
+    //   case const (DriftLocalAlbumRepository):
+    //     return DriftLocalAlbumRepository(_db) as T;
+    //   default:
+    //     throw Exception('Unknown repository: $T');
+    // }
+    throw UnimplementedError('TODO(unified-model): restored in Task 6/7');
   }
 }

@@ -2,9 +2,7 @@ import 'package:drift/drift.dart';
 import 'package:flutter/painting.dart' show Rect;
 import 'package:immich_mobile/domain/models/album/local_album.model.dart';
 import 'package:immich_mobile/domain/models/asset/base_asset.model.dart';
-import 'package:immich_mobile/infrastructure/ml/face_ml_schema.dart';
 import 'package:immich_mobile/infrastructure/ml/image_labeler.dart';
-import 'package:immich_mobile/infrastructure/ml/label_ml_schema.dart';
 import 'package:immich_mobile/infrastructure/repositories/db.repository.dart';
 
 class LabelSummary {
@@ -18,8 +16,9 @@ class AssetLabelRepository {
   final Drift _db;
 
   AssetLabelRepository(this._db) {
-    // ignore: discarded_futures
-    LabelMlSchema.ensureSchema(_db);
+    // TODO(unified-model): restored in Task 12 (tables land in Tasks 1/3/4) - LabelMlSchema was deleted with the old schema.
+    // // ignore: discarded_futures
+    // LabelMlSchema.ensureSchema(_db);
   }
 
   Future<List<AssetLabel>> getForAsset(String assetId) async {
@@ -67,9 +66,11 @@ class AssetLabelRepository {
         [remoteAssetId, l.label, l.source.name, l.confidence, l.boundingBox?.left, l.boundingBox?.top, l.boundingBox?.width, l.boundingBox?.height],
       );
     }
-    final labelText = labels.map((l) => l.label).join(' ');
-    await LabelMlSchema.writeLabels(_db, remoteAssetId, labelText);
-    await FaceMlSchema.markScanned(_db, remoteAssetId, 'label');
+    // TODO(unified-model): restored in Task 12 (tables land in Tasks 1/3/4)
+    // final labelText = labels.map((l) => l.label).join(' ');
+    // TODO(unified-model): restored in Task 12 (tables land in Tasks 1/3/4)
+    // await LabelMlSchema.writeLabels(_db, remoteAssetId, labelText);
+    // await FaceMlSchema.markScanned(_db, remoteAssetId, 'label');
   }
 
   /// Local assets that still need a [kind] ('face' | 'ocr' | 'label') scan:
@@ -116,7 +117,9 @@ class AssetLabelRepository {
     if (remoteAssetId == null) {
       return false;
     }
-    return FaceMlSchema.isScanned(_db, remoteAssetId, 'label');
+    // TODO(unified-model): restored in Task 12 (tables land in Tasks 1/3/4)
+    // return FaceMlSchema.isScanned(_db, remoteAssetId, 'label');
+    throw UnimplementedError('TODO(unified-model): restored in Task 12');
   }
 
   AssetLabel _rowToLabel(QueryRow r) {

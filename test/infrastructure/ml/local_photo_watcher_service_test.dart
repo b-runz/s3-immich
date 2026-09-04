@@ -7,13 +7,10 @@ import 'package:mocktail/mocktail.dart';
 import 'package:immich_mobile/infrastructure/ml/local_photo_watcher.service.dart';
 import 'package:immich_mobile/infrastructure/ml/ml_worker.service.dart';
 import 'package:immich_mobile/infrastructure/repositories/asset_label.repository.dart';
-import 'package:immich_mobile/infrastructure/repositories/local_album.repository.dart';
 
 class MockMlWorkerService extends Mock implements MlWorkerService {}
 
 class MockAssetLabelRepository extends Mock implements AssetLabelRepository {}
-
-class MockDriftLocalAlbumRepository extends Mock implements DriftLocalAlbumRepository {}
 
 void main() {
   setUpAll(() {
@@ -22,7 +19,6 @@ void main() {
 
   late MockMlWorkerService mlWorker;
   late MockAssetLabelRepository labelRepo;
-  late MockDriftLocalAlbumRepository albumRepo;
   late LocalPhotoWatcherService sut;
   late List<LogRecord> records;
   StreamSubscription<LogRecord>? sub;
@@ -30,8 +26,7 @@ void main() {
   setUp(() {
     mlWorker = MockMlWorkerService();
     labelRepo = MockAssetLabelRepository();
-    albumRepo = MockDriftLocalAlbumRepository();
-    sut = LocalPhotoWatcherService(mlWorker, labelRepo, albumRepo);
+    sut = LocalPhotoWatcherService(mlWorker, labelRepo);
 
     records = [];
     sub = Logger('LocalPhotoWatcherService').onRecord.listen(records.add);

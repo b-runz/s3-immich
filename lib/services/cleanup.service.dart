@@ -1,37 +1,43 @@
 import 'package:hooks_riverpod/hooks_riverpod.dart';
-import 'package:immich_mobile/constants/enums.dart';
+// TODO(unified-model): restored in Task 6/7 - AssetKeepType is only named by the commented-out getRemovalCandidates.
+// import 'package:immich_mobile/constants/enums.dart';
 import 'package:immich_mobile/extensions/platform_extensions.dart';
-import 'package:immich_mobile/infrastructure/repositories/local_asset.repository.dart';
-import 'package:immich_mobile/providers/infrastructure/asset.provider.dart';
 import 'package:immich_mobile/repositories/asset_media.repository.dart';
 
 final cleanupServiceProvider = Provider<CleanupService>((ref) {
-  return CleanupService(ref.watch(localAssetRepository), ref.watch(assetMediaRepositoryProvider));
+  // TODO(unified-model): restored in Task 6/7 - DriftLocalAssetRepository (and the RemovalCandidatesResult it declared) went with
+  // the old schema.
+  // return CleanupService(ref.watch(localAssetRepository), ref.watch(assetMediaRepositoryProvider));
+  return CleanupService(ref.watch(assetMediaRepositoryProvider));
 });
 
 class CleanupService {
   static final int _deleteBatchSize = CurrentPlatform.isAndroid ? 2000 : 10000;
 
-  final DriftLocalAssetRepository _localAssetRepository;
+  // TODO(unified-model): restored in Task 6/7
+  // final DriftLocalAssetRepository _localAssetRepository;
   final AssetMediaRepository _assetMediaRepository;
 
-  const CleanupService(this._localAssetRepository, this._assetMediaRepository);
+  // const CleanupService(this._localAssetRepository, this._assetMediaRepository);
+  const CleanupService(this._assetMediaRepository);
 
-  Future<RemovalCandidatesResult> getRemovalCandidates(
-    String userId,
-    DateTime cutoffDate, {
-    AssetKeepType keepMediaType = AssetKeepType.none,
-    bool keepFavorites = true,
-    Set<String> keepAlbumIds = const {},
-  }) {
-    return _localAssetRepository.getRemovalCandidates(
-      userId,
-      cutoffDate,
-      keepMediaType: keepMediaType,
-      keepFavorites: keepFavorites,
-      keepAlbumIds: keepAlbumIds,
-    );
-  }
+  // TODO(unified-model): restored in Task 6/7 - RemovalCandidatesResult was declared by the deleted local asset repository, so this
+  // method cannot even name its return type until Task 6/7 restores it.
+  // Future<RemovalCandidatesResult> getRemovalCandidates(
+  //   String userId,
+  //   DateTime cutoffDate, {
+  //   AssetKeepType keepMediaType = AssetKeepType.none,
+  //   bool keepFavorites = true,
+  //   Set<String> keepAlbumIds = const {},
+  // }) {
+  //   return _localAssetRepository.getRemovalCandidates(
+  //     userId,
+  //     cutoffDate,
+  //     keepMediaType: keepMediaType,
+  //     keepFavorites: keepFavorites,
+  //     keepAlbumIds: keepAlbumIds,
+  //   );
+  // }
 
   Future<int> deleteLocalAssets(List<String> localIds) async {
     if (localIds.isEmpty) {
@@ -46,7 +52,8 @@ class CleanupService {
 
       final deletedIds = await _assetMediaRepository.deleteAll(batch);
       if (deletedIds.isNotEmpty) {
-        await _localAssetRepository.delete(deletedIds);
+        // TODO(unified-model): restored in Task 6/7
+        // await _localAssetRepository.delete(deletedIds);
         deletedCount += deletedIds.length;
       }
     }
