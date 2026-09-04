@@ -132,28 +132,35 @@ void main() {
     verifyNever(() => s3.uploadFileGzipped(any(), any()));
   });
 
-  test('an upload failure leaves the dirty flag set so a later push retries', () async {
+  test('an upload failure leaves the dirty flag set so a later flush retries', () async {
     await mockPullUnioned();
     await service.pull();
 
     service.markDirty();
     when(() => s3.uploadFileGzipped(any(), any())).thenThrow(Exception('S3 unavailable'));
 
-    // First push attempt: expected to fail/refuse-to-clear-dirty.
+    // First push attempt: expected to fail. push() itself doesn't consult
+    // _dirty (only flush() does), so this call alone can't prove anything
+    // about the flag — it's here only to make the upload throw and confirm
+    // _dirty is still true afterwards, which the second half then verifies.
     try {
       await service.push();
     } catch (_) {
       // Propagation is acceptable — the dirty flag must still be set either way.
     }
 
-    // Swap in a succeeding mock and push again. If the dirty flag had been
-    // cleared by the failed attempt, this would be a silent no-op — so we
-    // assert the upload actually happens this time. Clear the recorded
-    // interactions from the failed attempt first so this verification
-    // counts only the second call.
+    // Swap in a succeeding mock and call flush() — not push() — for the
+    // second half. flush() is the method that actually branches on _dirty
+    // (`if (_dirty) await push();`): if the failed attempt above had wrongly
+    // cleared the flag, flush() would skip push() entirely and no upload
+    // would happen here. So this assertion is only meaningful because it
+    // goes through flush(); the same assertion after a direct push() call
+    // would pass unconditionally, since push() uploads regardless of _dirty.
+    // Clear the recorded interactions from the failed attempt first so this
+    // verification counts only the second call.
     clearInteractions(s3);
     when(() => s3.uploadFileGzipped(any(), any())).thenAnswer((_) async {});
-    await service.push();
+    await service.flush();
 
     verify(() => s3.uploadFileGzipped(_remoteDbKey, localDbPath)).called(1);
   });
