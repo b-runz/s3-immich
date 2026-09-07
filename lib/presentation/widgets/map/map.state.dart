@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:immich_mobile/domain/models/events.model.dart';
+import 'package:immich_mobile/domain/services/timeline.service.dart' show TimelineMapOptions;
 import 'package:immich_mobile/domain/utils/event_stream.dart';
 import 'package:immich_mobile/providers/infrastructure/map.provider.dart';
 import 'package:immich_mobile/providers/infrastructure/settings.provider.dart';
@@ -50,15 +51,13 @@ class MapState {
     );
   }
 
-  // TODO(unified-model): restored in Task 6/7 — TimelineMapOptions was declared by the
-  // deleted timeline repository.
-  // TimelineMapOptions toOptions() => TimelineMapOptions(
-  //   bounds: bounds,
-  //   onlyFavorites: onlyFavorites,
-  //   includeArchived: includeArchived,
-  //   withPartners: withPartners,
-  //   relativeDays: relativeDays,
-  // );
+  TimelineMapOptions toOptions() => TimelineMapOptions(
+    bounds: bounds,
+    onlyFavorites: onlyFavorites,
+    includeArchived: includeArchived,
+    withPartners: withPartners,
+    relativeDays: relativeDays,
+  );
 }
 
 class MapStateNotifier extends Notifier<MapState> {

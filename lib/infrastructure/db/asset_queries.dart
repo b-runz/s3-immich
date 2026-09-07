@@ -2,6 +2,7 @@ import 'package:drift/drift.dart';
 import 'package:immich_mobile/domain/models/asset/base_asset.model.dart';
 import 'package:immich_mobile/infrastructure/db/gallery_schema.drift.dart';
 import 'package:immich_mobile/infrastructure/db/text_folding.dart';
+import 'package:maplibre_gl/maplibre_gl.dart';
 
 /// Every read against `gallery_asset` goes through here — the read-path
 /// counterpart to `AssetWriter`. Eight methods, each one fixed SQL shape from
@@ -106,6 +107,97 @@ class AssetQueries {
           ..where((t) => t.labelScannedAtMs.equals(0) & t.labelFailures.isSmallerThanValue(3))
           ..limit(limit))
         .get();
+  }
+
+  /// The pins drawn on the visual map (`MapService.getMarkers`) — not the
+  /// scrollable map bottom-sheet timeline, which already filters bounds in
+  /// Dart via `TimelineFactory._mapRows` over every located row. This one is
+  /// re-run on every pan/zoom, so the bounding box is a real SQL predicate:
+  /// `WHERE has_location = 1 AND remote_key != '' AND visibility IN (...)
+  /// [AND is_favorite = 1] [AND sort_time_utc_ms >= ?] [AND latitude BETWEEN
+  /// ? AND ? AND longitude BETWEEN ? AND ?]`. Only assets with a `remote_key`
+  /// are eligible: a marker's id is presigned as an S3 key (see
+  /// `asset_mapper.dart`'s identity rule), so a marker for a not-yet-backed-up
+  /// asset would be meaningless. A `null` [bounds] means unrestricted — see
+  /// `TimelineMapOptions.bounds`'s doc comment — and longitude wraparound
+  /// (a box crossing the antimeridian, where `southwest.longitude >
+  /// northeast.longitude`) is handled the same way the old
+  /// `DriftMapRepository.inBounds` extension did.
+  Future<List<GalleryAssetEntityData>> mapMarkers({
+    LatLngBounds? bounds,
+    bool onlyFavorites = false,
+    bool includeArchived = false,
+    int relativeDays = 0,
+    int limit = 10000,
+  }) {
+    return (_db.select(_assets)
+          ..where((t) {
+            Expression<bool> condition =
+                t.hasLocation.equals(true) &
+                t.remoteKey.equals('').not() &
+                (includeArchived
+                    ? (t.visibility.equalsValue(AssetVisibility.timeline) |
+                          t.visibility.equalsValue(AssetVisibility.archive))
+                    : t.visibility.equalsValue(AssetVisibility.timeline));
+
+            if (onlyFavorites) {
+              condition = condition & t.isFavorite.equals(true);
+            }
+
+            if (relativeDays != 0) {
+              final cutoffMs = DateTime.now().toUtc().subtract(Duration(days: relativeDays)).millisecondsSinceEpoch;
+              condition = condition & t.sortTimeUtcMs.isBiggerOrEqualValue(cutoffMs);
+            }
+
+            if (bounds != null) {
+              final southwest = bounds.southwest;
+              final northeast = bounds.northeast;
+              condition = condition & t.latitude.isBetweenValues(southwest.latitude, northeast.latitude);
+              condition =
+                  condition &
+                  (southwest.longitude <= northeast.longitude
+                      ? t.longitude.isBetweenValues(southwest.longitude, northeast.longitude)
+                      : (t.longitude.isBiggerOrEqualValue(southwest.longitude) |
+                            t.longitude.isSmallerOrEqualValue(northeast.longitude)));
+            }
+
+            return condition;
+          })
+          ..limit(limit))
+        .get();
+  }
+
+  /// Immich's "on this day" feature: every asset whose `sort_time_utc_ms`
+  /// falls on today's local month/day in a year other than the current one.
+  /// Task 0 deleted `memory_entity`/`memory_asset_entity` with nothing
+  /// recreating them, so this is a live query rather than a read against a
+  /// persisted memory table — the same compute-from-source-of-truth pattern
+  /// Task 12.4a used for local album membership.
+  /// `WHERE remote_key != '' AND visibility = 0 AND
+  /// strftime('%m-%d', sort_time_utc_ms / 1000, 'unixepoch', 'localtime') =
+  /// ?monthDay AND strftime('%Y', sort_time_utc_ms / 1000, 'unixepoch',
+  /// 'localtime') != ?year ORDER BY sort_time_utc_ms DESC`. `'localtime'`
+  /// matches [today] (which defaults to the device's local `DateTime.now()`)
+  /// so "today" means the same calendar day for both sides of the
+  /// comparison. [today] is a parameter — not always `DateTime.now()`
+  /// internally — so a test can pin "today" without depending on the
+  /// calendar date it happens to run on. Only assets with a `remote_key` are
+  /// eligible, mirroring the old repository's `INNER JOIN remoteAssetEntity`
+  /// (memories only ever showed backed-up photos).
+  Future<List<GalleryAssetEntityData>> onThisDay({DateTime? today}) {
+    final now = today ?? DateTime.now();
+    final monthDay = '${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
+    return _rawQuery(
+      "SELECT a.* FROM gallery_asset a WHERE a.remote_key != '' AND a.visibility = ? "
+      "AND strftime('%m-%d', a.sort_time_utc_ms / 1000, 'unixepoch', 'localtime') = ? "
+      "AND strftime('%Y', a.sort_time_utc_ms / 1000, 'unixepoch', 'localtime') != ? "
+      'ORDER BY a.sort_time_utc_ms DESC',
+      [
+        Variable.withInt(AssetVisibility.timeline.index),
+        Variable.withString(monthDay),
+        Variable.withString(now.year.toString()),
+      ],
+    );
   }
 
   Future<GalleryAssetEntityData?> byRemoteKey(String remoteKey) =>

@@ -7,6 +7,7 @@ import 'package:immich_mobile/infrastructure/db/asset_writer.dart';
 import 'package:immich_mobile/infrastructure/db/gallery_fts.dart';
 import 'package:immich_mobile/infrastructure/db/gallery_schema.drift.dart';
 import 'package:immich_mobile/infrastructure/repositories/db.repository.dart';
+import 'package:maplibre_gl/maplibre_gl.dart';
 
 void main() {
   late Drift db;
@@ -226,6 +227,135 @@ void main() {
       final rows = await queries.scanQueue(limit: 200);
 
       expect(checksums(rows), isNot(contains('already-scanned')));
+    });
+  });
+
+  group('mapMarkers', () {
+    test('excludes an asset outside the bounding box and includes one inside', () async {
+      await writer.upsertAsset(
+        const GalleryAssetDraft(
+          checksum: 'inside',
+          remoteKey: 'remote-inside',
+          hasLocation: true,
+          latitude: 5,
+          longitude: 5,
+        ),
+      );
+      await writer.upsertAsset(
+        const GalleryAssetDraft(
+          checksum: 'outside',
+          remoteKey: 'remote-outside',
+          hasLocation: true,
+          latitude: 50,
+          longitude: 50,
+        ),
+      );
+
+      final rows = await queries.mapMarkers(
+        bounds: LatLngBounds(southwest: const LatLng(0, 0), northeast: const LatLng(10, 10)),
+      );
+
+      expect(checksums(rows), ['inside']);
+    });
+
+    test('a null bounds returns every located, backed-up asset unrestricted', () async {
+      await writer.upsertAsset(
+        const GalleryAssetDraft(checksum: 'far', remoteKey: 'remote-far', hasLocation: true, latitude: -80, longitude: 170),
+      );
+
+      final rows = await queries.mapMarkers();
+
+      expect(checksums(rows), contains('far'));
+    });
+
+    test('excludes an asset with no location even inside the bounding box', () async {
+      await writer.upsertAsset(const GalleryAssetDraft(checksum: 'no-location', remoteKey: 'remote-no-location'));
+
+      final rows = await queries.mapMarkers(
+        bounds: LatLngBounds(southwest: const LatLng(-90, -180), northeast: const LatLng(90, 180)),
+      );
+
+      expect(checksums(rows), isNot(contains('no-location')));
+    });
+
+    test('excludes a located asset with no remote_key — a marker id must presign as an S3 key', () async {
+      await writer.upsertAsset(
+        const GalleryAssetDraft(checksum: 'not-backed-up', hasLocation: true, latitude: 5, longitude: 5),
+      );
+
+      final rows = await queries.mapMarkers(
+        bounds: LatLngBounds(southwest: const LatLng(0, 0), northeast: const LatLng(10, 10)),
+      );
+
+      expect(checksums(rows), isNot(contains('not-backed-up')));
+    });
+
+    test('onlyFavorites excludes a non-favorite located asset', () async {
+      await writer.upsertAsset(
+        const GalleryAssetDraft(
+          checksum: 'fav',
+          remoteKey: 'remote-fav',
+          hasLocation: true,
+          latitude: 5,
+          longitude: 5,
+          isFavorite: true,
+        ),
+      );
+      await writer.upsertAsset(
+        const GalleryAssetDraft(
+          checksum: 'not-fav',
+          remoteKey: 'remote-not-fav',
+          hasLocation: true,
+          latitude: 5,
+          longitude: 5,
+        ),
+      );
+
+      final rows = await queries.mapMarkers(onlyFavorites: true);
+
+      expect(checksums(rows), ['fav']);
+    });
+  });
+
+  group('onThisDay', () {
+    int localMs(int year, int month, int day) => DateTime(year, month, day, 12).toUtc().millisecondsSinceEpoch;
+
+    test('includes an asset from today\'s month/day in a prior year', () async {
+      await writer.upsertAsset(
+        GalleryAssetDraft(checksum: 'two-years-ago', remoteKey: 'r1', sortTimeUtcMs: localMs(2024, 9, 7)),
+      );
+
+      final rows = await queries.onThisDay(today: DateTime(2026, 9, 7));
+
+      expect(checksums(rows), contains('two-years-ago'));
+    });
+
+    test('excludes an asset from a different month/day', () async {
+      await writer.upsertAsset(
+        GalleryAssetDraft(checksum: 'different-day', remoteKey: 'r2', sortTimeUtcMs: localMs(2020, 6, 1)),
+      );
+
+      final rows = await queries.onThisDay(today: DateTime(2026, 9, 7));
+
+      expect(checksums(rows), isNot(contains('different-day')));
+    });
+
+    test('excludes an asset from the current year even if the month/day matches', () async {
+      await writer.upsertAsset(
+        GalleryAssetDraft(checksum: 'this-year', remoteKey: 'r3', sortTimeUtcMs: localMs(2026, 9, 7)),
+      );
+
+      final rows = await queries.onThisDay(today: DateTime(2026, 9, 7));
+
+      expect(checksums(rows), isNot(contains('this-year')));
+    });
+
+    test('excludes a matching asset with no remote_key — memories only ever show backed-up photos', () async {
+      await writer.upsertAsset(GalleryAssetDraft(checksum: 'not-backed-up', sortTimeUtcMs: localMs(2024, 9, 7)));
+
+      final rows = await queries.onThisDay(today: DateTime(2026, 9, 7));
+
+      expect(checksums(rows), isNot(contains('not-backed-up')));
     });
   });
 
