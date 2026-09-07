@@ -6,8 +6,7 @@ import 'package:immich_mobile/infrastructure/local_server/handlers/server_handle
 import 'package:immich_mobile/infrastructure/local_server/handlers/asset_handler.dart';
 import 'package:immich_mobile/infrastructure/local_server/handlers/album_handler.dart';
 import 'package:immich_mobile/infrastructure/local_server/handlers/sync_handler.dart';
-// TODO(unified-model): restored in Task 12
-// import 'package:immich_mobile/infrastructure/local_server/handlers/search_handler.dart';
+import 'package:immich_mobile/infrastructure/local_server/handlers/search_handler.dart';
 import 'package:immich_mobile/infrastructure/local_server/handlers/partner_handler.dart';
 import 'package:immich_mobile/infrastructure/local_server/handlers/person_handler.dart';
 import 'package:immich_mobile/infrastructure/local_server/handlers/memory_handler.dart';
@@ -15,8 +14,7 @@ import 'package:immich_mobile/infrastructure/local_server/handlers/trash_handler
 import 'package:immich_mobile/infrastructure/local_server/handlers/activity_handler.dart';
 import 'package:immich_mobile/infrastructure/local_server/handlers/tag_handler.dart';
 import 'package:immich_mobile/infrastructure/local_server/handlers/shared_link_handler.dart';
-// TODO(unified-model): restored in Task 12
-// import 'package:immich_mobile/infrastructure/local_server/handlers/map_handler.dart';
+import 'package:immich_mobile/infrastructure/local_server/handlers/map_handler.dart';
 import 'package:immich_mobile/services/s3/s3_service.dart';
 
 class LocalApiClient extends ApiClient {
@@ -48,9 +46,7 @@ class LocalApiClient extends ApiClient {
       return SyncHandler().handle(route, method, body);
     }
     if (route.startsWith('/search')) {
-      // TODO(unified-model): restored in Task 12 - this handler is rewritten against AssetQueries/AssetWriter.
-      // return await SearchHandler(_db).handle(route, method, body);
-      throw UnimplementedError('TODO(unified-model): restored in Task 12');
+      return await SearchHandler(_db).handle(route, method, body);
     }
     if (route.startsWith('/assets')) {
       return await AssetHandler(_db, _s3).handle(route, method, body);
@@ -80,9 +76,7 @@ class LocalApiClient extends ApiClient {
       return SharedLinkHandler().handle(route, method, body);
     }
     if (route.startsWith('/map')) {
-      // TODO(unified-model): restored in Task 12 - this handler is rewritten against AssetQueries/AssetWriter.
-      // return await MapHandler(_db).handle(route, method, queryParams);
-      throw UnimplementedError('TODO(unified-model): restored in Task 12');
+      return await MapHandler(_db).handle(route, method, queryParams);
     }
 
     return http.Response('{}', 200);

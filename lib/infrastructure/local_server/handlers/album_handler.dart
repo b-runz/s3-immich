@@ -1,25 +1,43 @@
 import 'dart:convert';
+
+import 'package:drift/drift.dart' hide Column;
 import 'package:http/http.dart' as http;
+import 'package:immich_mobile/infrastructure/db/asset_queries.dart';
+import 'package:immich_mobile/infrastructure/db/gallery_schema.drift.dart';
 import 'package:immich_mobile/infrastructure/repositories/db.repository.dart';
 
-// TODO(unified-model): restored in Task 12 — every read here goes straight at
-// remote_album_entity / remote_album_asset_entity, both deleted with the old schema. Only
-// POST /albums, which never touched the database, still works. Original:
-// `git show 442babfa:lib/infrastructure/local_server/handlers/album_handler.dart`.
-const _unimplemented = 'TODO(unified-model): restored in Task 12';
-
+/// Handles `/albums/*` against the unified schema's `album` table (metadata)
+/// plus `gallery_asset.album_tokens` (membership, via
+/// [AssetQueries.byAlbumId] — no join table exists under this schema, see
+/// `lib/domain/services/remote_album.service.dart`'s class doc comment).
+///
+/// This handler must NOT construct `RemoteAlbumService` (or its
+/// `DriftAlbumApiRepository`): that service is the CALLER of this local
+/// "server" (its `_albumApiRepository` holds an `AlbumsApi` that ultimately
+/// invokes `LocalApiClient.invokeAPI`, which routes `/albums/*` right back
+/// here) — instantiating it from inside the handler it calls would recurse.
+/// So this reads/writes `album`/`gallery_asset` directly, the same way
+/// `asset_handler.dart` goes straight at `AssetQueries`/`AssetWriter` rather
+/// than through `AssetApiRepository`.
+///
+/// `_createAlbum`/`_updateAlbum` are unchanged from the pre-rewrite handler
+/// (`git show 442babfa:lib/infrastructure/local_server/handlers/album_handler.dart`):
+/// a stub create response and a pass-through re-read. Per
+/// `RemoteAlbumService`'s own class doc comment, this was *never* the real
+/// persistence path for album metadata even before Task 0 — `_createAlbum`
+/// returned a stub and `_updateAlbum` was already a pass-through — the
+/// actual local write happens in `RemoteAlbumService.createAlbum`/
+/// `updateAlbum` via `_drift.albumEntity` directly, after this stub
+/// response comes back. Restoring that exact old shape here, not inventing
+/// new persistence this task wasn't asked for.
 class AlbumHandler {
-  // ignore: unused_field
   final Drift _db;
-  AlbumHandler(this._db);
+  final AssetQueries _queries;
 
-  Future<http.Response> handle(
-    String route,
-    String method,
-    Object? body,
-  ) async {
-    final segments =
-        route.split('/').where((s) => s.isNotEmpty).toList();
+  AlbumHandler(this._db) : _queries = AssetQueries(_db);
+
+  Future<http.Response> handle(String route, String method, Object? body) async {
+    final segments = route.split('/').where((s) => s.isNotEmpty).toList();
     // segments[0] == 'albums'
 
     if (segments.length == 1) {
@@ -47,41 +65,27 @@ class AlbumHandler {
   }
 
   Future<http.Response> _listAlbums() async {
-    // final albums = await (_db.remoteAlbumEntity.select()).get();
-    // final json = albums.map(_rowToJson).toList();
-    // return http.Response(
-    //   jsonEncode(json),
-    //   200,
-    //   headers: {'content-type': 'application/json'},
-    // );
-    throw UnimplementedError(_unimplemented);
+    final albums = await _db.albumEntity.select().get();
+    final json = albums.map(_rowToJson).toList();
+    return http.Response(jsonEncode(json), 200, headers: {'content-type': 'application/json'});
   }
 
   Future<http.Response> _getAlbum(String id) async {
-    // final row = await (_db.remoteAlbumEntity.select()
-    //       ..where((t) => t.id.equals(id)))
-    //     .getSingleOrNull();
-    // if (row == null) {
-    //   return http.Response('{}', 404);
-    // }
-    //
-    // // Count assets for this album
-    // final assetRows = await (_db.remoteAlbumAssetEntity.select()
-    //       ..where((t) => t.albumId.equals(id)))
-    //     .get();
-    //
-    // final albumJson = _rowToJson(row);
-    // albumJson['assetCount'] = assetRows.length;
-    // return http.Response(
-    //   jsonEncode(albumJson),
-    //   200,
-    //   headers: {'content-type': 'application/json'},
-    // );
-    throw UnimplementedError(_unimplemented);
+    final row = await (_db.albumEntity.select()..where((t) => t.albumId.equals(id))).getSingleOrNull();
+    if (row == null) {
+      return http.Response('{}', 404);
+    }
+
+    final members = await _queries.byAlbumId(id, limit: 1000000);
+
+    final albumJson = _rowToJson(row);
+    albumJson['assetCount'] = members.length;
+    return http.Response(jsonEncode(albumJson), 200, headers: {'content-type': 'application/json'});
   }
 
   Future<http.Response> _createAlbum(Object? body) async {
-    // No-op: return empty album stub
+    // No-op: return empty album stub — see the class doc comment for why
+    // this handler never persists album metadata itself.
     final now = DateTime.now().toUtc().toIso8601String();
     return http.Response(
       jsonEncode({
@@ -108,32 +112,33 @@ class AlbumHandler {
   }
 
   Future<http.Response> _deleteAlbum(String id) async {
-    // await (_db.remoteAlbumEntity.delete()
-    //       ..where((t) => t.id.equals(id)))
-    //     .go();
-    // return http.Response('{}', 200);
-    throw UnimplementedError(_unimplemented);
+    await (_db.albumEntity.delete()..where((t) => t.albumId.equals(id))).go();
+    return http.Response('{}', 200);
   }
 
-  // Map<String, dynamic> _rowToJson(RemoteAlbumEntityData row) {
-  //   return {
-  //     'albumName': row.name,
-  //     'albumThumbnailAssetId': row.thumbnailAssetId,
-  //     'albumUsers': [],
-  //     'assetCount': 0,
-  //     'contributorCounts': [],
-  //     'createdAt': row.createdAt.toUtc().toIso8601String(),
-  //     'description': row.description,
-  //     'hasSharedLink': false,
-  //     'id': row.id,
-  //     'isActivityEnabled': row.isActivityEnabled,
-  //     'order': _orderString(row.order),
-  //     'shared': false,
-  //     'updatedAt': row.updatedAt.toUtc().toIso8601String(),
-  //   };
-  // }
-  //
-  // String _orderString(AlbumAssetOrder order) {
-  //   return order == AlbumAssetOrder.desc ? 'desc' : 'asc';
-  // }
+  Map<String, dynamic> _rowToJson(AlbumEntityData row) {
+    return {
+      'albumName': row.name,
+      'albumThumbnailAssetId': null,
+      'albumUsers': [],
+      'assetCount': 0,
+      'contributorCounts': [],
+      'createdAt': _unpersistedTimestamp,
+      'description': '',
+      'hasSharedLink': false,
+      'id': row.albumId,
+      'isActivityEnabled': false,
+      'order': 'desc',
+      'shared': false,
+      'updatedAt': _unpersistedTimestamp,
+    };
+  }
+
+  // `AlbumEntity` carries only `albumId`/`name` (see
+  // `remote_album.service.dart`'s class doc comment) — there is no real
+  // created/updated timestamp to report, so this handler uses the same fixed
+  // sentinel `RemoteAlbumService`/`DriftPeopleService` use for a model field
+  // with nothing to back it, rather than a fresh `DateTime.now()` that would
+  // make repeated reads of the same album compare unequal.
+  static final _unpersistedTimestamp = DateTime.fromMillisecondsSinceEpoch(0, isUtc: true).toIso8601String();
 }

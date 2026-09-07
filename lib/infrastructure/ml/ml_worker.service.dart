@@ -8,14 +8,17 @@ import 'package:drift/drift.dart';
 import 'package:flutter/foundation.dart';
 import 'package:image/image.dart' as img;
 import 'package:logging/logging.dart';
+import 'package:immich_mobile/infrastructure/db/asset_queries.dart';
+import 'package:immich_mobile/infrastructure/db/asset_writer.dart';
+import 'package:immich_mobile/infrastructure/db/gallery_schema.drift.dart';
 import 'package:immich_mobile/infrastructure/ml/document_classifier.dart';
 import 'package:immich_mobile/infrastructure/ml/face_detector.dart';
 import 'package:immich_mobile/infrastructure/ml/face_embedder.dart';
 import 'package:immich_mobile/infrastructure/ml/gcv_image_labeler.dart';
+import 'package:immich_mobile/infrastructure/ml/image_labeler.dart';
 import 'package:immich_mobile/infrastructure/ml/label_embedder.dart';
+import 'package:immich_mobile/infrastructure/ml/person_clustering.dart';
 import 'package:immich_mobile/infrastructure/ml/text_recognizer.dart';
-import 'package:immich_mobile/infrastructure/repositories/asset_face_ml.repository.dart';
-import 'package:immich_mobile/infrastructure/repositories/asset_label.repository.dart';
 import 'package:immich_mobile/infrastructure/repositories/db.repository.dart';
 import 'package:immich_mobile/services/s3/s3_service.dart';
 import 'package:uuid/uuid.dart';
@@ -34,17 +37,32 @@ class MlProgress {
   });
 }
 
-/// Background ML pipeline. All processing is on-device — no network required.
+/// Background ML pipeline. All processing is on-device — no network required
+/// beyond the optional GCV labeling / Gemini embedding calls.
+///
+/// Writes go straight through the unified model's own writers rather than
+/// the pre-rewrite `AssetFaceMlRepository`/`AssetLabelRepository` (both
+/// deleted in this task — see the class doc comments left behind at
+/// `lib/infrastructure/repositories/asset_label.repository.dart` for why one
+/// survived and one didn't): labels through [AssetWriter.setLabels], OCR
+/// through [AssetWriter.setOcr], and face assignment through
+/// [PersonClustering.assignFace], which owns storing the embedding
+/// (`VectorStore`) and updating `gallery_face`/`person` itself — this class
+/// only creates the `gallery_face` row up front (there is no
+/// `AssetWriter`/`PersonClustering` method for that; `assignFace` expects
+/// the row to already exist) and never duplicates what `assignFace` does
+/// after that.
 class MlWorkerService {
   final OnDeviceFaceDetector _faceDetector;
   final OnDeviceFaceEmbedder _embedder;
-  final AssetFaceMlRepository _faceRepo;
   final OnDeviceTextRecognizer _textRecognizer;
   final GcvImageLabeler _imageLabeler;
-  final AssetLabelRepository _labelRepo;
   final LabelEmbedder _labelEmbedder;
   final Drift _db;
   final S3Service _s3;
+  final AssetQueries _queries;
+  final AssetWriter _writer;
+  final PersonClustering _clustering;
   final Logger _log = Logger('MlWorkerService');
 
   @visibleForTesting
@@ -64,17 +82,22 @@ class MlWorkerService {
   @visibleForTesting
   static const yieldInterval = Duration(milliseconds: 50);
 
+  // Square crop, coordinates scaled into this space before storage —
+  // `gallery_face.image_width`/`image_height` record this same scale, the
+  // same convention the pre-rewrite `asset_face_entity` used.
+  static const _coordScale = 10000;
+
   MlWorkerService(
     this._faceDetector,
     this._embedder,
-    this._faceRepo,
     this._textRecognizer,
     this._imageLabeler,
-    this._labelRepo,
     this._labelEmbedder,
     this._db,
     this._s3,
-  );
+  ) : _queries = AssetQueries(_db),
+      _writer = AssetWriter(_db),
+      _clustering = PersonClustering(_db);
 
   Stream<MlProgress> get progress => _progressController.stream;
 
@@ -119,44 +142,27 @@ class MlWorkerService {
         String? freshOcrText;
 
         // Resolved once per asset and reused by the face/OCR/label blocks
-        // below so each can record a presence-table row (the shared
-        // asset_scan_entity, one row per (asset_id, kind)) keyed by the
-        // *remote* id when the photo has been uploaded — that's what lets a
-        // "scanned, nothing found" result propagate to other devices on the
-        // next push(), instead of looking indistinguishable from "never
-        // scanned" once it lands on another device.
-        String? remoteId;
+        // below: the row this checksum's scan writes are keyed by, and the
+        // gate for whether there's a remote_key yet to key a "scanned"
+        // timestamp on (mirrors the pre-rewrite remote-id requirement — see
+        // `_runIfUnscanned`'s doc comment).
+        GalleryAssetEntityData? row;
         try {
-          remoteId = await _faceRepo.getRemoteIdForLocal(assetId);
+          row = await _queries.byLocalId(assetId);
         } catch (e, st) {
-          _log.warning('Failed to resolve remote id for $assetId', e, st);
+          _log.warning('Failed to resolve gallery_asset row for $assetId', e, st);
         }
 
         // The local file can vanish between enqueue and drain (e.g. freed from
         // device storage after backup). Retrying forever would just re-log the
         // same failure on every app start, so mark it done with no results.
-        //
-        // Critical: this must only ever *record presence* (asset_scan_entity),
-        // never touch the real data tables. OcrMlSchema.writeOcrText and
-        // AssetLabelRepository.replaceLabels both DELETE the existing
-        // asset_fts/asset_label_entity rows for the asset before writing —
-        // fine on the normal path (fresh results replace stale ones), but
-        // destructive here: an asset re-enqueued after a prior partial failure
-        // (e.g. label scan attempted but failed) may already have real
-        // OCR/label data from a previous on-device pass or the PC importer,
-        // and calling those methods with empty results would wipe it. So this
-        // branch calls only the shared presence-marking primitive
-        // (FaceMlSchema.markScanned), gated on remoteId != null (nothing
-        // uploaded yet means there's no remote id to key a presence row on,
-        // same as the normal per-kind path).
         if (!await imageFile.exists()) {
           _log.warning('Local file for $assetId no longer exists; marking ML processed with no results');
-          // TODO(unified-model): restored in Task 12 (tables land in Tasks 1/3/4)
-          // if (remoteId != null) {
-          //   await FaceMlSchema.markScanned(_db, remoteId, 'face');
-          //   await FaceMlSchema.markScanned(_db, remoteId, 'ocr');
-          //   await FaceMlSchema.markScanned(_db, remoteId, 'label');
-          // }
+          if (row != null && row.remoteKey.isNotEmpty) {
+            await _writer.markScanned(row.checksum, 'face');
+            await _writer.markScanned(row.checksum, 'ocr');
+            await _writer.markScanned(row.checksum, 'label');
+          }
           _progressController.add(MlProgress(assetId: assetId, facesFound: 0, labelsFound: 0, ocrChars: 0));
           _log.info('ML drain: finished $assetId (file missing, no results)');
           await Future.delayed(yieldInterval);
@@ -164,86 +170,36 @@ class MlWorkerService {
         }
 
         // Each kind shares the same outer shape — skip if already scanned or
-        // if there's no remote id yet, otherwise run the kind-specific action
+        // if there's no remote_key yet, otherwise run the kind-specific action
         // and record that a scan was attempted (found or not). Face's action
         // is a lot more involved than OCR/label's (crop upload, person
         // matching, sidecar upload), so it's kept as its own closure rather
         // than forced into a shared body — only the gate/skip shape is shared.
         try {
-          await _runIfUnscanned('face', remoteId, (rid) async {
+          await _runIfUnscanned('face', row, (r) async {
             final faces = await _faceDetector.detect(imageFile);
             await _embedder.ensureReady();
             for (final bbox in faces) {
-              final personId = const Uuid().v4();
-              Uint8List? cropBytes;
-              try {
-                cropBytes = await _cropFace(imageFile, bbox);
-              } catch (e) {
-                _log.warning('Face crop failed', e);
-              }
-              final faceId = await _faceRepo.insertFace(assetId: rid, normBoundingBox: bbox);
-              if (_embedder.isAvailable && cropBytes != null) {
-                final embedding = await _embedder.embed(cropBytes);
-                final (assignedId, created) = await _faceRepo.assignOrCreatePerson(
-                  faceId: faceId,
-                  embedding: embedding,
-                  remoteAssetId: rid,
-                  personId: personId,
-                );
-                if (created) {
-                  final cropKey = 'faces/$assignedId.jpg';
-                  try {
-                    await _s3.putObject('.thumbs/$cropKey', cropBytes, contentType: 'image/jpeg');
-                    await _faceRepo.setPersonThumbnail(assignedId, cropKey);
-                  } catch (e) {
-                    _log.warning('Face crop upload failed for $assignedId', e);
-                  }
-                }
-              } else {
-                String? uploadedCropKey;
-                if (cropBytes != null) {
-                  final cropKey = 'faces/$personId.jpg';
-                  try {
-                    await _s3.putObject('.thumbs/$cropKey', cropBytes, contentType: 'image/jpeg');
-                    uploadedCropKey = cropKey;
-                  } catch (e) {
-                    _log.warning('Face crop upload failed for $personId', e);
-                  }
-                }
-                await _faceRepo.createPersonForFace(
-                  faceId: faceId,
-                  remoteAssetId: rid,
-                  faceThumbnailKey: uploadedCropKey,
-                  personId: personId,
-                );
-              }
+              await _detectAndAssignFace(r, bbox, imageFile);
             }
             if (_embedder.isAvailable && faces.isNotEmpty) {
-              try {
-                final sidecarFaces = await _faceRepo.getEmbeddingsForSidecar(rid);
-                if (sidecarFaces.isNotEmpty) {
-                  final gzipped = gzip.encode(utf8.encode(jsonEncode(sidecarFaces)));
-                  await _s3.putObject('.faces/$rid.json.gz', gzipped, contentType: 'application/json');
-                }
-              } catch (e) {
-                _log.warning('Face sidecar upload failed for $rid', e);
-              }
+              await _uploadFaceSidecar(r);
             }
-            await _faceRepo.markFaceProcessed(rid);
+            await _writer.markScanned(r.checksum, 'face');
             facesFound = faces.length;
           });
-          // If remoteId is null the photo isn't uploaded yet — _runIfUnscanned
-          // skips entirely, so no scan row is recorded and the upload service
-          // re-enqueues it after backup completes.
+          // If row/remote_key is missing the photo isn't uploaded yet —
+          // _runIfUnscanned skips entirely, so no scan row is recorded and
+          // the upload service re-enqueues it after backup completes.
         } catch (e, st) {
           _log.warning('Face detection failed for $assetId', e, st);
         }
 
         try {
-          await _runIfUnscanned('ocr', remoteId, (rid) async {
+          await _runIfUnscanned('ocr', row, (r) async {
             freshOcrText = await _textRecognizer.recognize(imageFile);
-            // TODO(unified-model): restored in Task 12 (tables land in Tasks 1/3/4)
-            // await OcrMlSchema.writeOcrText(_db, assetId, freshOcrText!, remoteAssetId: rid);
+            await _writer.setOcr(r.checksum, freshOcrText!);
+            await _writer.markScanned(r.checksum, 'ocr');
             ocrChars = freshOcrText!.length;
           });
         } catch (e, st) {
@@ -251,12 +207,13 @@ class MlWorkerService {
         }
 
         try {
-          await _runIfUnscanned('label', remoteId, (rid) async {
+          await _runIfUnscanned('label', row, (r) async {
             final mlLabels = await _imageLabeler.label(imageFile);
-            final ocrText = freshOcrText ?? await _readOcrText(assetId);
-            final docLabels = DocumentClassifier.classify(ocrText ?? '');
+            final ocrText = freshOcrText ?? r.ocrText;
+            final docLabels = DocumentClassifier.classify(ocrText);
             final allLabels = [...mlLabels, ...docLabels];
-            await _labelRepo.replaceLabels(allLabels, remoteAssetId: rid);
+            await _writer.setLabels(r.checksum, allLabels.map(_toLabelDraft).toList());
+            await _writer.markScanned(r.checksum, 'label');
             labelsFound = allLabels.length;
             unawaited(_labelEmbedder.resolve(allLabels.map((l) => l.label)));
           });
@@ -275,13 +232,130 @@ class MlWorkerService {
     }
   }
 
+  /// Creates the `gallery_face` row for one detected [bbox] on [row], then —
+  /// if an embedding can be produced — hands it to
+  /// [PersonClustering.assignFace], which does the actual matching/creation
+  /// and stores the embedding. Uploads the face crop as the person's
+  /// canonical thumbnail (`faces/$personId.jpg`, per
+  /// `DriftPeopleService._toDriftPerson`'s doc comment — the read side
+  /// always constructs this key from `person_id`, there is no thumbnail-key
+  /// column to write back) only when [PersonClustering.assignFace] actually
+  /// minted a brand-new person: uploading on every match would clobber an
+  /// existing person's thumbnail with whichever face happened to be
+  /// processed last. A snapshot of the person ids that existed *before*
+  /// calling [PersonClustering.assignFace] is how "brand new" is detected —
+  /// `assignFace` itself only returns the winning id, not whether it was
+  /// freshly minted.
+  Future<void> _detectAndAssignFace(GalleryAssetEntityData row, ui.Rect bbox, File imageFile) async {
+    final faceId = const Uuid().v4();
+    await _db.customStatement(
+      '''INSERT INTO gallery_face
+         (face_id, checksum, person_id, image_width, image_height,
+          bounding_box_x1, bounding_box_y1, bounding_box_x2, bounding_box_y2, has_embedding)
+         VALUES (?, ?, '', ?, ?, ?, ?, ?, ?, 0)''',
+      [
+        faceId,
+        row.checksum,
+        _coordScale,
+        _coordScale,
+        (bbox.left * _coordScale).round(),
+        (bbox.top * _coordScale).round(),
+        (bbox.right * _coordScale).round(),
+        (bbox.bottom * _coordScale).round(),
+      ],
+    );
+
+    Uint8List? cropBytes;
+    try {
+      cropBytes = await _cropFace(imageFile, bbox);
+    } catch (e) {
+      _log.warning('Face crop failed', e);
+    }
+
+    if (_embedder.isAvailable && cropBytes != null) {
+      final embedding = await _embedder.embed(cropBytes);
+      final existingBefore = await _knownPersonIds();
+      final personId = await _clustering.assignFace(faceId, embedding);
+      if (!existingBefore.contains(personId)) {
+        await _uploadFaceThumbnail(personId, cropBytes);
+      }
+      return;
+    }
+
+    // No embedding available: nothing to cluster against, so this face
+    // becomes its own brand-new, unclustered person — mirrors the
+    // pre-rewrite `createPersonForFace` fallback.
+    final personId = const Uuid().v4();
+    await _db.customStatement("INSERT INTO person (person_id, name, cover_face_id, is_confirmed) VALUES (?, '', '', 0)", [
+      personId,
+    ]);
+    await _db.customStatement('UPDATE gallery_face SET person_id = ? WHERE face_id = ?', [personId, faceId]);
+    if (cropBytes != null) {
+      await _uploadFaceThumbnail(personId, cropBytes);
+    }
+  }
+
+  Future<Set<String>> _knownPersonIds() async {
+    final rows = await _db.customSelect('SELECT person_id FROM person').get();
+    return rows.map((r) => r.read<String>('person_id')).toSet();
+  }
+
+  Future<void> _uploadFaceThumbnail(String personId, Uint8List cropBytes) async {
+    try {
+      await _s3.putObject('.thumbs/faces/$personId.jpg', cropBytes, contentType: 'image/jpeg');
+    } catch (e) {
+      _log.warning('Face crop upload failed for $personId', e);
+    }
+  }
+
+  /// Every embedded face on [row], for `.faces/{remote_key}.json.gz` — the
+  /// pre-rewrite `AssetFaceMlRepository.getEmbeddingsForSidecar` query,
+  /// re-keyed by `checksum` (the new FK on `gallery_face`) instead of
+  /// `asset_id`.
+  Future<void> _uploadFaceSidecar(GalleryAssetEntityData row) async {
+    try {
+      final rows = await _db
+          .customSelect(
+            '''SELECT f.face_id AS face_id, v.embedding AS embedding
+               FROM gallery_face f
+               JOIN vectors.face_vectors v ON v.face_id = f.face_id
+               WHERE f.checksum = ?''',
+            variables: [Variable.withString(row.checksum)],
+          )
+          .get();
+      if (rows.isEmpty) {
+        return;
+      }
+      final sidecarFaces = rows.map((r) {
+        final blob = r.data['embedding'] as Uint8List;
+        final floats = Float32List.view(blob.buffer, blob.offsetInBytes, blob.lengthInBytes ~/ 4);
+        return {'faceId': r.data['face_id'] as String, 'embedding': floats.toList()};
+      }).toList();
+      final gzipped = gzip.encode(utf8.encode(jsonEncode(sidecarFaces)));
+      await _s3.putObject('.faces/${row.remoteKey}.json.gz', gzipped, contentType: 'application/json');
+    } catch (e) {
+      _log.warning('Face sidecar upload failed for ${row.remoteKey}', e);
+    }
+  }
+
+  LabelDraft _toLabelDraft(AssetLabel label) => LabelDraft(
+    text: label.label,
+    confidence: label.confidence,
+    boxX: label.boundingBox?.left ?? 0.0,
+    boxY: label.boundingBox?.top ?? 0.0,
+    boxWidth: label.boundingBox?.width ?? 0.0,
+    boxHeight: label.boundingBox?.height ?? 0.0,
+  );
+
   /// Crops the image to the face region (with padding) and encodes as JPEG.
   /// Returns null if decoding or encoding fails.
   Future<Uint8List?> _cropFace(File imageFile, ui.Rect normBbox) async {
     try {
       final bytes = await imageFile.readAsBytes();
       final full = await compute(img.decodeImage, bytes);
-      if (full == null) return null;
+      if (full == null) {
+        return null;
+      }
 
       final iw = full.width.toDouble();
       final ih = full.height.toDouble();
@@ -306,28 +380,29 @@ class MlWorkerService {
 
   /// Shared "check processed, maybe scan, mark processed" shape for all
   /// three kinds ('face' | 'ocr' | 'label'): skips [action] if there's no
-  /// resolved [remoteId] yet (nothing uploaded to key a presence row on) or
-  /// if a scan of [kind] has already been attempted for it, regardless of
-  /// outcome. [action] receives the non-null remote id so callers don't need
-  /// their own null check.
-  Future<void> _runIfUnscanned(String kind, String? remoteId, Future<void> Function(String remoteId) action) async {
-    if (remoteId == null) {
+  /// resolved [row]/`remote_key` yet (nothing uploaded to key a scan
+  /// timestamp on) or if a scan of [kind] has already been attempted for it
+  /// (its `*_scanned_at_ms` column is non-zero), regardless of outcome.
+  /// [action] receives the non-null row so callers don't need their own null
+  /// check.
+  Future<void> _runIfUnscanned(
+    String kind,
+    GalleryAssetEntityData? row,
+    Future<void> Function(GalleryAssetEntityData row) action,
+  ) async {
+    if (row == null || row.remoteKey.isEmpty) {
       return;
     }
-    // TODO(unified-model): restored in Task 12 (tables land in Tasks 1/3/4)
-    // if (await FaceMlSchema.isScanned(_db, remoteId, kind)) {
-    //   return;
-    // }
-    // await action(remoteId);
-    throw UnimplementedError('TODO(unified-model): restored in Task 12');
-  }
-
-  Future<String?> _readOcrText(String assetId) async {
-    final rows = await _db
-        .customSelect('SELECT ocr_text FROM local_asset_entity WHERE id = ?', variables: [Variable.withString(assetId)])
-        .get();
-    if (rows.isEmpty) return null;
-    return rows.first.data['ocr_text'] as String?;
+    final alreadyScanned = switch (kind) {
+      'face' => row.faceScannedAtMs != 0,
+      'ocr' => row.ocrScannedAtMs != 0,
+      'label' => row.labelScannedAtMs != 0,
+      _ => true,
+    };
+    if (alreadyScanned) {
+      return;
+    }
+    await action(row);
   }
 
   Future<void> dispose() async {

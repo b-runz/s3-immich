@@ -140,6 +140,42 @@ void main() {
     });
   });
 
+  group('markScanned', () {
+    test('stamps the right column per kind and leaves the others at zero', () async {
+      await writer.upsertAsset(const GalleryAssetDraft(checksum: 'c6b'));
+      final at = DateTime.utc(2026, 1, 2, 3, 4, 5);
+
+      await writer.markScanned('c6b', 'face', at: at);
+
+      final row = await rowFor('c6b');
+      expect(row.faceScannedAtMs, at.millisecondsSinceEpoch);
+      expect(row.ocrScannedAtMs, 0);
+      expect(row.labelScannedAtMs, 0);
+    });
+
+    test('ocr and label kinds stamp their own column', () async {
+      await writer.upsertAsset(const GalleryAssetDraft(checksum: 'c6c'));
+      final at = DateTime.utc(2026, 1, 2, 3, 4, 5);
+
+      await writer.markScanned('c6c', 'ocr', at: at);
+      await writer.markScanned('c6c', 'label', at: at);
+
+      final row = await rowFor('c6c');
+      expect(row.ocrScannedAtMs, at.millisecondsSinceEpoch);
+      expect(row.labelScannedAtMs, at.millisecondsSinceEpoch);
+      expect(row.faceScannedAtMs, 0);
+    });
+
+    test('an unknown checksum is a no-op', () async {
+      await writer.markScanned('does-not-exist', 'face');
+      // No exception; nothing to assert on since there is no row.
+    });
+
+    test('rejects an unknown kind', () {
+      expect(() => writer.markScanned('c6b', 'bogus'), throwsArgumentError);
+    });
+  });
+
   group('deleteAsset', () {
     test('returns exactly the non-empty S3 keys and removes children and the FTS entry', () async {
       await writer.upsertAsset(

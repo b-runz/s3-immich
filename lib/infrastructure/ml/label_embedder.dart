@@ -26,7 +26,7 @@ class LabelEmbedder {
 
       try {
         final existing = await _db.customSelect(
-          'SELECT 1 FROM label_embedding_entity WHERE label = ?',
+          'SELECT 1 FROM label_embedding WHERE label = ?',
           variables: [Variable.withString(label)],
         ).get();
         if (existing.isNotEmpty) continue;
@@ -63,7 +63,7 @@ class LabelEmbedder {
         final bytes = Float32List.fromList(values).buffer.asUint8List();
 
         await _db.customStatement(
-          'INSERT OR IGNORE INTO label_embedding_entity (label, embedding, model, resolved_at) VALUES (?, ?, ?, ?)',
+          'INSERT OR IGNORE INTO label_embedding (label, embedding, model, resolved_at_utc_ms) VALUES (?, ?, ?, ?)',
           [label, bytes, _model, DateTime.now().millisecondsSinceEpoch],
         );
       } catch (e, st) {

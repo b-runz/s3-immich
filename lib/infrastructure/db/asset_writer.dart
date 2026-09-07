@@ -285,6 +285,32 @@ class AssetWriter {
     await _db.customStatement('UPDATE gallery_asset SET ocr_text = ? WHERE checksum = ?', [text, checksum]);
   }
 
+  /// Records that a [kind] ('face' | 'ocr' | 'label') scan completed for
+  /// [checksum] — the scan-bookkeeping counterpart to [setLabels]/[setOcr],
+  /// which write the scan's *content* but never touch the `*_scanned_at_ms`
+  /// columns themselves (see [GalleryAssetDraft]'s doc comment for why those
+  /// columns are deliberately absent from the draft [upsertAsset] takes). A
+  /// plain `UPDATE`, same shape as [setOcr]: an unknown [checksum] is a
+  /// no-op. [at] defaults to now and is a parameter only so a test can pin
+  /// it, mirroring [AssetQueries.onThisDay]'s `today` parameter.
+  ///
+  /// GAP: `label_failures`/`label_model` (the retry-count and
+  /// which-model-scanned columns `idx_asset_label_scan` and
+  /// `AssetQueries.scanQueue` are built around) are out of scope here — this
+  /// method only ever stamps the timestamp, never touches either column, so
+  /// both stay at their schema default forever until a later task wires up
+  /// retry tracking.
+  Future<void> markScanned(String checksum, String kind, {DateTime? at}) async {
+    final column = switch (kind) {
+      'face' => 'face_scanned_at_ms',
+      'ocr' => 'ocr_scanned_at_ms',
+      'label' => 'label_scanned_at_ms',
+      _ => throw ArgumentError.value(kind, 'kind', 'must be one of: face, ocr, label'),
+    };
+    final ms = (at ?? DateTime.now()).toUtc().millisecondsSinceEpoch;
+    await _db.customStatement('UPDATE gallery_asset SET $column = ? WHERE checksum = ?', [ms, checksum]);
+  }
+
   /// Reads the four S3 key columns off the row before deleting it — children
   /// cascade via FK and the FTS row goes via the Task 3 trigger — and
   /// returns the non-empty keys the caller must delete from S3. An unknown
