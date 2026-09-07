@@ -10,9 +10,6 @@ final localPhotoWatcherServiceProvider = Provider<LocalPhotoWatcherService>((ref
   final mlWorker = ref.watch(mlWorkerServiceProvider);
   final db = ref.watch(driftProvider);
   final labelRepo = AssetLabelRepository(db);
-  // TODO(unified-model): restored in Task 6/7 — DriftLocalAlbumRepository went with the old schema.
-  // final albumRepo = ref.watch(localAlbumRepository);
-  // final service = LocalPhotoWatcherService(mlWorker, labelRepo, albumRepo);
   final service = LocalPhotoWatcherService(mlWorker, labelRepo);
   ref.onDispose(service.stop);
   service.start();

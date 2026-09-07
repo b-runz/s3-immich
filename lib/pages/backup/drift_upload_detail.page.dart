@@ -4,8 +4,11 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:immich_mobile/domain/models/asset/base_asset.model.dart';
 import 'package:immich_mobile/extensions/build_context_extensions.dart';
 import 'package:immich_mobile/extensions/translate_extensions.dart';
+import 'package:immich_mobile/infrastructure/db/asset_mapper.dart';
+import 'package:immich_mobile/infrastructure/db/asset_queries.dart';
 import 'package:immich_mobile/presentation/widgets/images/thumbnail.widget.dart';
 import 'package:immich_mobile/providers/backup/drift_backup.provider.dart';
+import 'package:immich_mobile/providers/infrastructure/db.provider.dart';
 import 'package:immich_mobile/utils/bytes_units.dart';
 import 'package:path/path.dart' as path;
 
@@ -528,13 +531,16 @@ class _CurrentUploadThumbnail extends ConsumerWidget {
   }
 
   Future<LocalAsset?> _getAsset(WidgetRef ref) async {
-    // TODO(unified-model): restored in Task 6/7 - DriftLocalAssetRepository went with the old schema.
-    // try {
-    //   return await ref.read(localAssetRepository).getById(taskId);
-    // } catch (e) {
-    //   return null;
-    // }
-    throw UnimplementedError('TODO(unified-model): restored in Task 6/7');
+    try {
+      final row = await AssetQueries(ref.read(driftProvider)).byLocalId(taskId);
+      if (row == null) {
+        return null;
+      }
+      final asset = toDomain(row);
+      return asset is LocalAsset ? asset : null;
+    } catch (e) {
+      return null;
+    }
   }
 }
 
@@ -667,12 +673,15 @@ class FileDetailDialog extends ConsumerWidget {
   }
 
   Future<LocalAsset?> _getAssetDetails(WidgetRef ref, String localAssetId) async {
-    // TODO(unified-model): restored in Task 6/7 - DriftLocalAssetRepository went with the old schema.
-    // try {
-    //   return await ref.read(localAssetRepository).getById(localAssetId);
-    // } catch (e) {
-    //   return null;
-    // }
-    throw UnimplementedError('TODO(unified-model): restored in Task 6/7');
+    try {
+      final row = await AssetQueries(ref.read(driftProvider)).byLocalId(localAssetId);
+      if (row == null) {
+        return null;
+      }
+      final asset = toDomain(row);
+      return asset is LocalAsset ? asset : null;
+    } catch (e) {
+      return null;
+    }
   }
 }

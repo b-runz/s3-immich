@@ -31,9 +31,10 @@ final localSyncServiceProvider = Provider(
     assetMediaRepository: ref.watch(assetMediaRepositoryProvider),
     permissionRepository: ref.watch(permissionRepositoryProvider),
     nativeSyncApi: ref.watch(nativeSyncApiProvider),
+    drift: ref.watch(driftProvider),
   ),
 );
 
 final hashServiceProvider = Provider(
-  (ref) => HashService(nativeSyncApi: ref.watch(nativeSyncApiProvider)),
+  (ref) => HashService(nativeSyncApi: ref.watch(nativeSyncApiProvider), drift: ref.watch(driftProvider)),
 );

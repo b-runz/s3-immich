@@ -18,8 +18,9 @@ class BackupAlbumNotifier extends StateNotifier<List<LocalAlbum>> {
   final LocalSyncService _localSyncService;
 
   Future<void> getAll() async {
-    // TODO(unified-model): restored in Task 6/7 — SortLocalAlbumsBy was declared by the deleted
-    // local album repository, so getAll has lost its sortBy argument until it comes back.
+    // TODO(unified-model): restored in Task 12.4 — SortLocalAlbumsBy was declared by the deleted
+    // local album repository; `LocalAlbumService.getAll` (Task 12.4's file) has no `sortBy`
+    // parameter yet to pass `SortLocalAlbumsBy.assetCount` to.
     // state = await _localAlbumService.getAll(sortBy: {SortLocalAlbumsBy.assetCount});
     state = await _localAlbumService.getAll();
   }

@@ -10,19 +10,13 @@ import 'package:immich_mobile/infrastructure/repositories/asset_label.repository
 class LocalPhotoWatcherService {
   final MlWorkerService _mlWorker;
   final AssetLabelRepository _labelRepo;
-  // TODO(unified-model): restored in Task 6/7 — DriftLocalAlbumRepository went with the old
-  // schema, so the watcher cannot scope itself to the backup-selected albums.
-  // final DriftLocalAlbumRepository _albumRepo;
   final Logger _log = Logger('LocalPhotoWatcherService');
 
   final DateTime? _initialCutoff;
-  // ignore: unused_field
   DateTime? _lastChecked;
   bool _watching = false;
 
-  // LocalPhotoWatcherService(this._mlWorker, this._labelRepo, this._albumRepo, {DateTime? initialCutoff})
-  LocalPhotoWatcherService(this._mlWorker, this._labelRepo, {DateTime? initialCutoff})
-      : _initialCutoff = initialCutoff;
+  LocalPhotoWatcherService(this._mlWorker, this._labelRepo, {DateTime? initialCutoff}) : _initialCutoff = initialCutoff;
 
   void start() {
     if (_watching) {
@@ -86,53 +80,40 @@ class LocalPhotoWatcherService {
     await _processNewPhotos();
   }
 
+  /// No longer scoped to "albums you've selected for backup": under this
+  /// schema the backup queue is flat (`AssetQueries.scanQueue`/`backupQueue`
+  /// are both unconditional on `gallery_asset`, unscoped by device album —
+  /// see `ForegroundUploadService.getBackupCandidates`'s doc comment) so
+  /// there is no `DriftLocalAlbumRepository`-backed selection left to filter
+  /// through. Every new local photo is a labeling candidate now, the same
+  /// way every new local photo is a backup candidate. Pre-rewrite shape
+  /// (with the backup-album filter) is at `git show
+  /// 442babfa:lib/infrastructure/ml/local_photo_watcher.service.dart`.
   Future<void> _processNewPhotos() async {
-    // TODO(unified-model): restored in Task 6/7 — the backup-album scoping below reads DriftLocalAlbumRepository.
-    // final since = _lastChecked ?? DateTime.now().subtract(const Duration(minutes: 5));
-    // _lastChecked = DateTime.now();
-    //
-    // // Only ever consider albums you've selected for backup — an asset in
-    // // some other album is never going to be uploaded, so there's nothing
-    // // for GCV labeling to attach to.
-    // // TODO(unified-model): restored in Task 6/7
-    // // Set<String> backupAlbumIds;
-    // // try {
-    // //   final backupAlbums = await _albumRepo.getBackupAlbums();
-    // //   backupAlbumIds = backupAlbums.map((a) => a.id).toSet();
-    // // } catch (e, st) {
-    // //   _log.warning('Failed to load backup album selection', e, st);
-    // //   return;
-    // // }
-    // // if (backupAlbumIds.isEmpty) {
-    // //   return;
-    // // }
-    // throw UnimplementedError('TODO(unified-model): restored in Task 6/7');
-    //
-    // List<AssetPathEntity> albums;
-    // try {
-    // albums = await PhotoManager.getAssetPathList(type: RequestType.image);
-    // } catch (e, st) {
-    // _log.warning('Failed to list photo albums', e, st);
-    // return;
-    // }
-    //
-    // for (final album in albums) {
-    // if (!backupAlbumIds.contains(album.id)) {
-    // continue;
-    // }
-    // final count = await album.assetCountAsync;
-    // if (count == 0) {
-    // continue;
-    // }
-    // final assets = await album.getAssetListRange(start: 0, end: count);
-    // for (final entity in assets) {
-    // if (!entity.createDateTime.isAfter(since)) {
-    // continue;
-    // }
-    // await _handleNewAsset(entity);
-    // }
-    // }
-    throw UnimplementedError('TODO(unified-model): restored in Task 6/7');
+    final since = _lastChecked ?? DateTime.now().subtract(const Duration(minutes: 5));
+    _lastChecked = DateTime.now();
+
+    List<AssetPathEntity> albums;
+    try {
+      albums = await PhotoManager.getAssetPathList(type: RequestType.image);
+    } catch (e, st) {
+      _log.warning('Failed to list photo albums', e, st);
+      return;
+    }
+
+    for (final album in albums) {
+      final count = await album.assetCountAsync;
+      if (count == 0) {
+        continue;
+      }
+      final assets = await album.getAssetListRange(start: 0, end: count);
+      for (final entity in assets) {
+        if (!entity.createDateTime.isAfter(since)) {
+          continue;
+        }
+        await _handleNewAsset(entity);
+      }
+    }
   }
 
   Future<void> _handleNewAsset(AssetEntity entity) async {
