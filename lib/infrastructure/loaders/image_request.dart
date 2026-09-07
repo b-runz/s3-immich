@@ -9,8 +9,10 @@ import 'package:immich_mobile/domain/models/asset/base_asset.model.dart';
 import 'dart:typed_data';
 
 import 'package:immich_mobile/providers/infrastructure/platform.provider.dart';
+import 'package:immich_mobile/services/gallery_sync.service.dart';
 import 'package:immich_mobile/services/s3/s3_service.dart';
 import 'package:immich_mobile/services/thumbnail_cache.service.dart';
+import 'package:minio_new/minio.dart';
 
 part 'local_image_request.dart';
 part 'remote_image_request.dart';

@@ -16,18 +16,6 @@ class MockSettingsRepository extends Mock implements SettingsRepository {}
 
 class MockLogRepository extends Mock implements LogRepository {}
 
-// TODO(unified-model): restored in Tasks 6/7 and 8-10 — mocks for the repositories deleted
-// with the old schema. Their subjects come back with the same class names, so these lines
-// return verbatim.
-// class MockSyncStreamRepository extends Mock implements SyncStreamRepository {}
-// class MockLocalAlbumRepository extends Mock implements DriftLocalAlbumRepository {}
-// class MockRemoteAlbumRepository extends Mock implements DriftRemoteAlbumRepository {}
-// class MockLocalAssetRepository extends Mock implements DriftLocalAssetRepository {}
-// class MockDriftLocalAssetRepository extends Mock implements DriftLocalAssetRepository {}
-// class MockRemoteAssetRepository extends Mock implements RemoteAssetRepository {}
-// class MockTrashedLocalAssetRepository extends Mock implements DriftTrashedLocalAssetRepository {}
-// class MockDriftBackupRepository extends Mock implements DriftBackupRepository {}
-
 class MockStorageRepository extends Mock implements StorageRepository {}
 
 class MockUploadRepository extends Mock implements UploadRepository {}

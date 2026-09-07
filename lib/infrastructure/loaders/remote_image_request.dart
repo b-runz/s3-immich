@@ -88,16 +88,10 @@ class RemoteImageRequest extends ImageRequest {
     final List<int> bytes;
     try {
       bytes = await s3.getObject(uri);
+    } on MinioS3Error catch (e) {
+      _reportS3FetchFailure(uri, e);
+      return null;
     } catch (_) {
-      // TODO(unified-model): wire GallerySyncService.handleFetchFailure(uri,
-      // statusCode) here once a GallerySyncService instance is reachable
-      // from this loader (it is not constructed anywhere in the running app
-      // yet — Task 12 wires driftProvider and startup sync). Doing it
-      // correctly also means narrowing this catch to MinioS3Error to read
-      // e.response?.statusCode, the same way S3Service._isNotFound does,
-      // rather than treating every exception here as a candidate status.
-      // Deliberately not forced in Task 10: this is a separate, smaller
-      // change from the handleFetchFailure method itself.
       return null;
     }
     if (_isCancelled) return null;
@@ -112,11 +106,10 @@ class RemoteImageRequest extends ImageRequest {
     final List<int> bytes;
     try {
       bytes = await s3.getObject(uri);
+    } on MinioS3Error catch (e) {
+      _reportS3FetchFailure(uri, e);
+      return null;
     } catch (_) {
-      // TODO(unified-model): same deferred wiring as `_loadFromS3` above —
-      // call GallerySyncService.handleFetchFailure(uri, statusCode) once a
-      // service instance is reachable here and the catch is narrowed to
-      // MinioS3Error to read a real status code.
       return null;
     }
     if (_isCancelled) return null;
@@ -139,6 +132,21 @@ class RemoteImageRequest extends ImageRequest {
       return null;
     }
     return codec;
+  }
+
+  /// Fire-and-forget: tells [GallerySyncService] about a proven-absent S3
+  /// object so it can drop the local row for an asset deleted out-of-band
+  /// (e.g. from `s3-web-view`). Never awaited by the caller — reporting the
+  /// failure must not add latency to an image load that is already
+  /// returning `null`.
+  ///
+  /// [statusCodeForS3FetchFailure] draws the line on which errors count;
+  /// this only calls [GallerySyncService.handleFetchFailure] when it
+  /// returns non-null.
+  void _reportS3FetchFailure(String remoteKey, MinioS3Error e) {
+    final statusCode = statusCodeForS3FetchFailure(e);
+    if (statusCode == null) return;
+    unawaited(GallerySyncService.instance?.handleFetchFailure(remoteKey, statusCode));
   }
 
   // --- original path (presign → native remoteImageApi, kept for reference) ---
@@ -201,4 +209,37 @@ class RemoteImageRequest extends ImageRequest {
     }
     return frame;
   }
+}
+
+/// Whether [e] is proof S3 no longer has the object it was asked for, and if
+/// so, the HTTP status code that proves it — for
+/// [GallerySyncService.handleFetchFailure]'s contract, which only accepts a
+/// real `404`/`403`.
+///
+/// Extracted as a standalone function (rather than left inline in
+/// [RemoteImageRequest]) so the decision of "which error counts, and with
+/// what status code" can be unit-tested without instantiating
+/// [RemoteImageRequest] itself, which needs Flutter's image-decoding
+/// pipeline (`dart:ui`) to construct.
+///
+/// Mirrors `S3Service._isNotFound`'s status/code extraction
+/// (`e.response?.statusCode` / `e.error?.code`), but narrower: `_isNotFound`
+/// treats a coded `NoSuchKey`/`NoSuchBucket` as absence proof even without a
+/// `404` status, because it only needs a boolean. This function needs an
+/// actual status code to hand to [GallerySyncService.handleFetchFailure], so
+/// a coded-but-statusless error is mapped to `404` (the status those codes
+/// always accompany on a real bucket) rather than invented for a status
+/// [e.response] never reported.
+///
+/// Only `404` and `403` ever come back — anything else (a `5xx`, or a
+/// `MinioS3Error` with no recognizable not-found signal at all) returns
+/// `null`, and the caller must not report it as a fetch failure.
+int? statusCodeForS3FetchFailure(MinioS3Error e) {
+  final status = e.response?.statusCode;
+  if (status == 404 || status == 403) return status;
+
+  final code = e.error?.code;
+  if (code == 'NoSuchKey' || code == 'NoSuchBucket') return 404;
+
+  return null;
 }
