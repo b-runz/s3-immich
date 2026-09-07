@@ -591,29 +591,31 @@ server, the same discipline every other task in this plan has held to.
       `/trash/restore` and `/trash/empty` are no-ops.
 - [ ] Commit: `feat: rewrite the asset and trash handlers against the unified model`
 
-##### Task 12.5b: Search and map handlers (read path)
+##### Task 12.5b: Remaining handlers, ML wiring, repository cleanup
+
+Merged 2026-09-07 from what was separately-planned 12.5b (search+map handlers) and 12.5c (ML +
+remaining handlers) — recalibrating split granularity after 12.5a: these are 13 files combined,
+comparable in size to 12.4a's 11, and thematically one concern ("finish wiring the local-server
+surface"), not two. `drift_search.page.dart`'s fix is also directly coupled to
+`search_handler.dart`'s shape (it constructs the handler directly) — doing both in one task avoids
+that coupling spanning two separate commits.
 
 **Files:** `infrastructure/local_server/handlers/search_handler.dart` (new),
-`infrastructure/local_server/handlers/map_handler.dart` (new).
+`infrastructure/local_server/handlers/map_handler.dart` (new),
+`infrastructure/local_server/handlers/album_handler.dart`,
+`infrastructure/local_server/handlers/person_handler.dart`,
+`infrastructure/local_server/local_api_client.dart`,
+`infrastructure/ml/ml_worker.service.dart`, `providers/infrastructure/ml_worker.provider.dart`,
+`infrastructure/repositories/asset_face_ml.repository.dart`,
+`infrastructure/repositories/asset_label.repository.dart`,
+`infrastructure/repositories/local_search.repository.dart`,
+`presentation/pages/search/drift_search.page.dart`.
 
 - [ ] `search_handler.dart` — routes through `AssetQueries.search`/`buildMatchExpression`
       (Task 6) and `byPerson`/`searchWithPerson` for people-scoped search, not the FTS-hostile
       per-column scans the old handler used.
 - [ ] `map_handler.dart` — routes through `AssetQueries.mapMarkers` (Task 12.4d) — do not
       reimplement bounding-box logic here, it already exists and is tested.
-- [ ] Commit: `feat: rewrite the search and map handlers against the unified model`
-
-##### Task 12.5c: ML wiring, repository cleanup, remaining handlers
-
-**Files:** `infrastructure/ml/ml_worker.service.dart`, `providers/infrastructure/ml_worker.provider.dart`,
-`infrastructure/repositories/asset_face_ml.repository.dart`,
-`infrastructure/repositories/asset_label.repository.dart`,
-`infrastructure/repositories/local_search.repository.dart`,
-`presentation/pages/search/drift_search.page.dart`,
-`infrastructure/local_server/handlers/album_handler.dart`,
-`infrastructure/local_server/handlers/person_handler.dart`,
-`infrastructure/local_server/local_api_client.dart`.
-
 - [ ] `ml_worker.service.dart`/`ml_worker.provider.dart` — wire label/OCR/face results through
       `AssetWriter.setLabels`/`setOcr` and `PersonClustering.assignFace` (Task 11).
 - [ ] `asset_face_ml.repository.dart`, `asset_label.repository.dart`, `local_search.repository.dart`
@@ -622,9 +624,14 @@ server, the same discipline every other task in this plan has held to.
       repository outright over rewiring it if it's now a thin, pointless wrapper.
 - [ ] `album_handler.dart`, `person_handler.dart` — resolve against `AssetQueries`/`AssetWriter`
       and Task 12.4b/12.4c's album/person work.
-- [ ] `local_api_client.dart` — wire the four rewritten handlers (12.5a/b) into its routing table
-      if the deletion in Task 0 left that wiring commented out.
-- [ ] Commit: `feat: wire ML and the remaining local-server handlers onto the unified model`
+- [ ] `local_api_client.dart` — wire `search_handler.dart`/`map_handler.dart` into its routing
+      table (the `/assets`/`/trash` routes are already wired, from 12.5a).
+- [ ] Before writing `search_handler.dart`/anything touching `AssetsApi`-shaped routes, reread
+      12.5a's lesson: grep every ACTUAL caller chain (not just the top-level repository method) —
+      12.5a's first attempt correctly found no caller reads a response, but wrongly concluded a
+      route was dead without tracing that four differently-named repository methods all funnel
+      into it. Apply the same full-chain tracing here before calling anything a no-op.
+- [ ] Commit: `feat: wire search, map, ML and the remaining local-server handlers onto the unified model`
 
 ##### Task 12.5d: Final sweep and cutover
 
