@@ -367,6 +367,28 @@ class AssetWriter {
     ]);
   }
 
+  /// The `PUT /assets` write path (`asset_handler.dart`'s bulk-update
+  /// route): applies a partial update where only the columns actually
+  /// present in [fields] are touched, keyed by [checksum] (looked up by the
+  /// caller via `AssetQueries.byRemoteKey` first, since the wire id is a
+  /// `remote_key`, not a checksum). Unlike [upsertAsset]/[recordBackup] this
+  /// is a plain `UPDATE`, never an `INSERT ... ON CONFLICT`: a bulk field
+  /// edit only ever targets assets that already exist, so an unknown
+  /// [checksum] is a no-op (zero rows match the `WHERE`) rather than
+  /// inserting a sparse new row. An empty [fields] is also a no-op — no
+  /// statement is issued at all.
+  Future<void> updateFields(String checksum, Map<String, Object?> fields) async {
+    if (fields.isEmpty) {
+      return;
+    }
+
+    final setClause = fields.keys.map((name) => '$name = ?').join(', ');
+    await _db.customStatement('UPDATE gallery_asset SET $setClause WHERE checksum = ?', [
+      ...fields.values,
+      checksum,
+    ]);
+  }
+
   /// `gallery_asset` has no involvement — this is the diagnostic
   /// `import_failure` table only. A second failure for the same [localId]
   /// increments `attempts` and refreshes the reason/timestamp rather than

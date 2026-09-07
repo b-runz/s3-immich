@@ -3,8 +3,7 @@ import 'package:openapi/api.dart';
 import 'package:immich_mobile/infrastructure/repositories/db.repository.dart';
 import 'package:immich_mobile/infrastructure/local_server/handlers/auth_handler.dart';
 import 'package:immich_mobile/infrastructure/local_server/handlers/server_handler.dart';
-// TODO(unified-model): restored in Task 12
-// import 'package:immich_mobile/infrastructure/local_server/handlers/asset_handler.dart';
+import 'package:immich_mobile/infrastructure/local_server/handlers/asset_handler.dart';
 import 'package:immich_mobile/infrastructure/local_server/handlers/album_handler.dart';
 import 'package:immich_mobile/infrastructure/local_server/handlers/sync_handler.dart';
 // TODO(unified-model): restored in Task 12
@@ -12,8 +11,7 @@ import 'package:immich_mobile/infrastructure/local_server/handlers/sync_handler.
 import 'package:immich_mobile/infrastructure/local_server/handlers/partner_handler.dart';
 import 'package:immich_mobile/infrastructure/local_server/handlers/person_handler.dart';
 import 'package:immich_mobile/infrastructure/local_server/handlers/memory_handler.dart';
-// TODO(unified-model): restored in Task 12
-// import 'package:immich_mobile/infrastructure/local_server/handlers/trash_handler.dart';
+import 'package:immich_mobile/infrastructure/local_server/handlers/trash_handler.dart';
 import 'package:immich_mobile/infrastructure/local_server/handlers/activity_handler.dart';
 import 'package:immich_mobile/infrastructure/local_server/handlers/tag_handler.dart';
 import 'package:immich_mobile/infrastructure/local_server/handlers/shared_link_handler.dart';
@@ -23,7 +21,6 @@ import 'package:immich_mobile/services/s3/s3_service.dart';
 
 class LocalApiClient extends ApiClient {
   final Drift _db;
-  // ignore: unused_field
   final S3Service _s3;
 
   LocalApiClient(this._db, this._s3) : super(basePath: 'http://localhost');
@@ -56,9 +53,7 @@ class LocalApiClient extends ApiClient {
       throw UnimplementedError('TODO(unified-model): restored in Task 12');
     }
     if (route.startsWith('/assets')) {
-      // TODO(unified-model): restored in Task 12 - this handler is rewritten against AssetQueries/AssetWriter.
-      // return await AssetHandler(_db, _s3).handle(route, method, body);
-      throw UnimplementedError('TODO(unified-model): restored in Task 12');
+      return await AssetHandler(_db, _s3).handle(route, method, body);
     }
     if (route.startsWith('/albums')) {
       return await AlbumHandler(_db).handle(route, method, body);
@@ -73,9 +68,7 @@ class LocalApiClient extends ApiClient {
       return MemoryHandler().handle(route, method, body);
     }
     if (route.startsWith('/trash')) {
-      // TODO(unified-model): restored in Task 12 - this handler is rewritten against AssetQueries/AssetWriter.
-      // return await TrashHandler(_db).handle(route, method, body);
-      throw UnimplementedError('TODO(unified-model): restored in Task 12');
+      return await TrashHandler(_db).handle(route, method, body);
     }
     if (route.startsWith('/activities')) {
       return ActivityHandler().handle(route, method, body);
