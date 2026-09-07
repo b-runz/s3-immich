@@ -1,30 +1,21 @@
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:immich_mobile/domain/services/asset.service.dart';
+import 'package:immich_mobile/providers/infrastructure/db.provider.dart';
 import 'package:immich_mobile/providers/user.provider.dart';
 
-// TODO(unified-model): restored in Task 6/7 — DriftLocalAssetRepository is gone with the old schema.
-// final localAssetRepository = Provider<DriftLocalAssetRepository>(
-//   (ref) => DriftLocalAssetRepository(ref.watch(driftProvider)),
-// );
+// `RemoteAssetRepository`/`DriftLocalAssetRepository` went with the old
+// schema (Task 0); `AssetService` now reads through `AssetQueries` directly
+// (see `asset.service.dart`), so there is nothing left to wrap in a provider
+// here.
+//
+// `DriftTrashedLocalAssetRepository`/`trashedLocalAssetRepository` is
+// dropped outright, not restored: it reconciled the device's own OS-level
+// trash against the deleted `local_album`/`local_asset` tables, and was
+// never actually passed to `AssetService`'s constructor even before Task 0
+// — dead wiring, same as `stack.provider.dart` (deleted in Task 12.3a). See
+// `asset.service.dart`'s class doc comment for the full finding.
 
-// TODO(unified-model): restored in Task 6/7 — RemoteAssetRepository is gone with the old schema.
-// final remoteAssetRepositoryProvider = Provider<RemoteAssetRepository>(
-//   (ref) => RemoteAssetRepository(ref.watch(driftProvider)),
-// );
-
-// TODO(unified-model): restored in Task 6/7 — DriftTrashedLocalAssetRepository is gone with the old schema.
-// final trashedLocalAssetRepository = Provider<DriftTrashedLocalAssetRepository>(
-//   (ref) => DriftTrashedLocalAssetRepository(ref.watch(driftProvider)),
-// );
-
-final assetServiceProvider = Provider(
-  // TODO(unified-model): restored in Task 6/7 — the asset repositories are gone with the old schema.
-  // (ref) => AssetService(
-  //   remoteAssetRepository: ref.watch(remoteAssetRepositoryProvider),
-  //   localAssetRepository: ref.watch(localAssetRepository),
-  // ),
-  (ref) => const AssetService(),
-);
+final assetServiceProvider = Provider((ref) => AssetService(ref.watch(driftProvider)));
 
 final placesProvider = FutureProvider<List<(String, String)>>((ref) {
   final assetService = ref.watch(assetServiceProvider);
