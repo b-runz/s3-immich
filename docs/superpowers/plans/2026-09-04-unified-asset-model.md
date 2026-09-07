@@ -699,8 +699,16 @@ The job, in order:
 | `asset_face_entity` | `gallery_face` | keep `has_embedding`; vectors stay in their sidecars |
 | `label_embedding_entity` | `label_embedding` | |
 | `local_asset_entity` | *nothing* | device-local; the phone rediscovers and matches by checksum |
+| `remote_album_entity.id` | `album.album_id` | carry across unchanged, same reason as person ids |
+| `remote_album_entity.name` | `album.name` | |
+| `remote_album_asset_entity` | folded into each member asset's `gallery_asset.album_tokens` | a space-joined list of album ids, **not a join table** — see the design's "Album and person membership" section |
 
-**Two traps that cost real money or real work if missed:**
+`remote_album_entity.description`/`createdAt`/`updatedAt`/`thumbnailAssetId`/`isActivityEnabled`
+have no column on the new `album` table (confirmed absent — Task 12.4b found and reported the same
+gap when it wired live album reads) and are dropped, same as the running app already does; this is
+not a new loss introduced by migration.
+
+**Three traps that cost real money, real work, or real user data if missed:**
 
 - **`asset_scan_entity` must become non-zero scan timestamps.** A row `(asset_id, 'label')` means
   that asset was scanned. If the migration leaves `label_scanned_at_ms = 0`, the app treats the
@@ -709,6 +717,14 @@ The job, in order:
   "scanned, time unknown" sentinel. Same for `ocr_scanned_at_ms` and `face_scanned_at_ms`.
 - **Person ids must not be regenerated.** Minting new ids here would orphan every
   `faces/{person_id}.jpg` crop and defeat Task 11 before it ships.
+- **Album membership is a fold, not a row-for-row copy, and it is real user data.** Albums are
+  something a user deliberately created and curated — losing them silently is a worse failure than
+  any of the ML-pipeline gaps above, because there is no re-scan that gets them back. For each
+  asset, the job must collect every `remote_album_asset_entity.album_id` where
+  `assetId` matches, space-join them, and write the result to that asset's `album_tokens` — a
+  row-for-row `INSERT` (there is no `album_tokens` column to copy from on the source side) would
+  silently produce an empty membership for every asset and every album would come back looking
+  empty in the app, with no error anywhere to catch it.
 
 **Verification, before upload — abort on any failure**
 
@@ -718,8 +734,13 @@ The job, in order:
 - Person count matches, and every `person_id` in the output also exists in the input.
 - Non-zero `label_scanned_at_ms` count equals the `asset_scan_entity` label-row count.
 - Label and OCR row counts match.
+- Album count matches (`album` rows in equals `remote_album_entity` rows in).
+- Membership count matches: `SUM(LENGTH(album_tokens) - LENGTH(REPLACE(album_tokens, ' ', '')) + 1) FILTER (WHERE album_tokens != '')`
+  summed across `gallery_asset` equals the `remote_album_asset_entity` row count in the source —
+  a cheap token-count proxy for "every membership row survived the fold," not just "some did."
 - `PRAGMA integrity_check` returns `ok`.
-- Spot-print five random assets with their keys, exif and label text for eyeball comparison.
+- Spot-print five random assets with their keys, exif and label text for eyeball comparison, plus
+  one full album (name + every member's name) for the same kind of eyeball check.
 
 - [ ] Write the job with `--dry-run` as the default: do everything including verification, print
       the report, upload nothing. Uploading requires an explicit `--apply`.
