@@ -154,20 +154,15 @@ class CleanupNotifier extends StateNotifier<CleanupState> {
 
     state = state.copyWith(isScanning: true);
     try {
-      // TODO(unified-model): restored in Task 12.4 - CleanupService.getRemovalCandidates is
-      // deferred to Task 12.4 (see cleanup.service.dart's `_removalCandidatesDeferred` doc
-      // comment): its `keepAlbumIds`/iOS-shared-album filters need local-device-album
-      // membership that only that task's `local_album.service.dart` will provide.
-      // final result = await _cleanupService.getRemovalCandidates(
-      //   _userId,
-      //   state.selectedDate!,
-      //   keepMediaType: state.keepMediaType,
-      //   keepFavorites: state.keepFavorites,
-      //   keepAlbumIds: state.keepAlbumIds,
-      // );
-      //
-      // state = state.copyWith(assetsToDelete: result.assets, totalBytes: result.totalBytes, isScanning: false);
-      throw UnimplementedError('TODO(unified-model): restored in Task 12.4');
+      final result = await _cleanupService.getRemovalCandidates(
+        _userId,
+        state.selectedDate!,
+        keepMediaType: state.keepMediaType,
+        keepFavorites: state.keepFavorites,
+        keepAlbumIds: state.keepAlbumIds,
+      );
+
+      state = state.copyWith(assetsToDelete: result.assets, totalBytes: result.totalBytes, isScanning: false);
     } catch (e) {
       state = state.copyWith(isScanning: false);
       rethrow;

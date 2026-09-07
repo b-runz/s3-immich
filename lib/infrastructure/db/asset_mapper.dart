@@ -41,7 +41,7 @@ import 'package:immich_mobile/services/local_user.dart';
 /// - `row.mimeType` has nowhere to go: `ExifInfo` has no mime-type field, so
 ///   it is read from the row but dropped, not mapped.
 BaseAsset toDomain(GalleryAssetEntityData row) {
-  return row.remoteKey.isNotEmpty ? _remoteAssetFrom(row) : _localAssetFrom(row);
+  return row.remoteKey.isNotEmpty ? _remoteAssetFrom(row) : toLocalAsset(row);
 }
 
 /// Builds a `RemoteAssetExif` straight from one row's flattened EXIF
@@ -94,7 +94,14 @@ RemoteAsset _remoteAssetFrom(GalleryAssetEntityData row) {
   );
 }
 
-LocalAsset _localAssetFrom(GalleryAssetEntityData row) {
+/// Builds a `LocalAsset` straight from one row, regardless of whether
+/// `row.remoteKey` is also set — [toDomain] only calls this for a
+/// local-only row, but `CleanupService.getRemovalCandidates`
+/// (`lib/services/cleanup.service.dart`) needs the same mapping for a row
+/// that has BOTH a local and a remote copy (that is the whole point of the
+/// method: it only ever selects rows already backed up), so this is public
+/// rather than staying private to [toDomain]'s branch.
+LocalAsset toLocalAsset(GalleryAssetEntityData row) {
   final livePhotoVideoId = row.livePhotoKey.isEmpty ? null : row.livePhotoKey;
   return LocalAsset(
     id: row.localId,

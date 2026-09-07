@@ -20,6 +20,11 @@ enum StoreKey<T> {
   s3ConfigJson<String>._(2000),
   dbLastSyncTime<String>._(2001),
   gcvApiKeyJson<String>._(2002),
+  // JSON blob of local (device) album id -> {backupSelection, linkedRemoteAlbumId}. Only
+  // `LocalAlbumService` (`lib/domain/services/local_album.service.dart`) reads/writes this —
+  // see that file's doc comment for why these two fields need durable storage even though
+  // local-album membership itself is never persisted under the unified schema.
+  localAlbumPrefsJson<String>._(2003),
 
   // Legacy keys that have been migrated to the new metadata store
   legacyBackupRequireCharging<bool>._(7),

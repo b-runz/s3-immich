@@ -184,10 +184,108 @@ void main() {
     });
   });
 
-  group('deferred to Task 12.4', () {
-    test('device-album diffing methods are not yet implemented', () {
-      final album = LocalAlbum(id: 'album-1', name: 'A', updatedAt: DateTime.timestamp());
-      expect(() => sut.addAlbum(album), throwsUnimplementedError);
+  group('device-album diffing — on-demand catch-up, no persisted per-album state', () {
+    test('addAlbum hashes and records every asset the platform reports for that album', () async {
+      final album = LocalAlbum(id: 'album-1', name: 'A', updatedAt: DateTime.timestamp(), assetCount: 2);
+
+      when(
+        () => nativeSyncApi.getAssetsForAlbum('album-1'),
+      ).thenAnswer((_) async => [platformAsset('local-8'), platformAsset('local-9')]);
+      when(
+        () => nativeSyncApi.hashAssets(['local-8', 'local-9'], allowNetworkAccess: true),
+      ).thenAnswer((_) async => [HashResult(assetId: 'local-8', hash: 'cs-8'), HashResult(assetId: 'local-9', hash: 'cs-9')]);
+
+      await sut.addAlbum(album);
+
+      expect((await assetByLocalId('local-8'))!.read<String>('checksum'), 'cs-8');
+      expect((await assetByLocalId('local-9'))!.read<String>('checksum'), 'cs-9');
+    });
+
+    test('addAlbum does not re-hash an asset this device already has a row for', () async {
+      await db.customStatement(
+        "INSERT INTO gallery_asset (checksum, local_id, remote_key) VALUES ('cs-known', 'local-10', '')",
+      );
+      final album = LocalAlbum(id: 'album-2', name: 'B', updatedAt: DateTime.timestamp(), assetCount: 1);
+
+      when(
+        () => nativeSyncApi.getAssetsForAlbum('album-2'),
+      ).thenAnswer((_) async => [platformAsset('local-10')]);
+
+      await sut.addAlbum(album);
+
+      verifyNever(() => nativeSyncApi.hashAssets(any(), allowNetworkAccess: any(named: 'allowNetworkAccess')));
+    });
+
+    test('removeAlbum is a no-op: no local-album row exists to delete', () async {
+      final album = LocalAlbum(id: 'album-3', name: 'C', updatedAt: DateTime.timestamp());
+
+      await sut.removeAlbum(album);
+
+      verifyNever(() => nativeSyncApi.getAssetsForAlbum(any()));
+    });
+
+    test('updateAlbum returns false and skips native calls when the asset count has not changed', () async {
+      final dbAlbum = LocalAlbum(id: 'album-4', name: 'D', updatedAt: DateTime.timestamp(), assetCount: 3);
+      final deviceAlbum = dbAlbum;
+
+      final changed = await sut.updateAlbum(dbAlbum, deviceAlbum);
+
+      expect(changed, isFalse);
+      verifyNever(() => nativeSyncApi.getAssetsForAlbum(any()));
+    });
+
+    test('checkAddition fetches and records assets when the count only grew', () async {
+      final dbAlbum = LocalAlbum(id: 'album-5', name: 'E', updatedAt: DateTime.timestamp(), assetCount: 1);
+      final deviceAlbum = dbAlbum.copyWith(assetCount: 2);
+
+      when(
+        () => nativeSyncApi.getAssetsForAlbum('album-5'),
+      ).thenAnswer((_) async => [platformAsset('local-11')]);
+      when(
+        () => nativeSyncApi.hashAssets(['local-11'], allowNetworkAccess: true),
+      ).thenAnswer((_) async => [HashResult(assetId: 'local-11', hash: 'cs-11')]);
+
+      final result = await sut.checkAddition(dbAlbum, deviceAlbum);
+
+      expect(result, isTrue);
+      expect((await assetByLocalId('local-11'))!.read<String>('checksum'), 'cs-11');
+    });
+
+    test('checkAddition declines the fast path when the count did not grow', () async {
+      final dbAlbum = LocalAlbum(id: 'album-6', name: 'F', updatedAt: DateTime.timestamp(), assetCount: 3);
+      final deviceAlbum = dbAlbum.copyWith(assetCount: 2);
+
+      final result = await sut.checkAddition(dbAlbum, deviceAlbum);
+
+      expect(result, isFalse);
+      verifyNever(() => nativeSyncApi.getAssetsForAlbum(any()));
+    });
+
+    test('fullDiff fetches and records the album\'s current assets', () async {
+      final dbAlbum = LocalAlbum(id: 'album-7', name: 'G', updatedAt: DateTime.timestamp(), assetCount: 1);
+      final deviceAlbum = dbAlbum.copyWith(assetCount: 1);
+
+      when(
+        () => nativeSyncApi.getAssetsForAlbum('album-7'),
+      ).thenAnswer((_) async => [platformAsset('local-12')]);
+      when(
+        () => nativeSyncApi.hashAssets(['local-12'], allowNetworkAccess: true),
+      ).thenAnswer((_) async => [HashResult(assetId: 'local-12', hash: 'cs-12')]);
+
+      final result = await sut.fullDiff(dbAlbum, deviceAlbum);
+
+      expect(result, isTrue);
+      expect((await assetByLocalId('local-12'))!.read<String>('checksum'), 'cs-12');
+    });
+
+    test('fullDiff skips the native fetch entirely for an empty album', () async {
+      final dbAlbum = LocalAlbum(id: 'album-8', name: 'H', updatedAt: DateTime.timestamp(), assetCount: 0);
+      final deviceAlbum = dbAlbum;
+
+      final result = await sut.fullDiff(dbAlbum, deviceAlbum);
+
+      expect(result, isTrue);
+      verifyNever(() => nativeSyncApi.getAssetsForAlbum(any()));
     });
   });
 }

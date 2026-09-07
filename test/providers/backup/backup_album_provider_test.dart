@@ -29,7 +29,7 @@ void main() {
     // meaningful: BackupAlbumNotifier.selectAlbum() only updates albums already present in
     // state, it doesn't insert new ones. Calling getAll() again (awaited) in the test body
     // avoids racing the constructor's un-awaited getAll() call for this same stub.
-    when(() => mockLocalAlbumService.getAll()).thenAnswer((_) async => [testAlbum]);
+    when(() => mockLocalAlbumService.getAll(sortBy: any(named: 'sortBy'))).thenAnswer((_) async => [testAlbum]);
     when(() => mockLocalAlbumService.update(any())).thenAnswer((_) async {});
     when(() => mockLocalSyncService.addAlbum(any())).thenAnswer((_) async {});
 

@@ -7,6 +7,7 @@ import 'package:logging/logging.dart';
 import 'package:immich_mobile/constants/constants.dart';
 import 'package:immich_mobile/domain/models/album/local_album.model.dart';
 import 'package:immich_mobile/domain/models/asset/base_asset.model.dart';
+import 'package:immich_mobile/providers/infrastructure/album.provider.dart';
 import 'package:immich_mobile/utils/upload_speed_calculator.dart';
 import 'package:immich_mobile/providers/user.provider.dart';
 import 'package:immich_mobile/services/foreground_upload.service.dart';
@@ -409,10 +410,5 @@ final driftCandidateBackupAlbumInfoProvider = FutureProvider.autoDispose.family<
   ref,
   assetId,
 ) {
-  // TODO(unified-model): restored in Task 12.4 - getSourceAlbums(assetId, backupSelection: ...)
-  // needs the local_album_asset_entity join table (which device albums this asset belongs to,
-  // filtered to backup-selected ones); that persistence is `local_album.service.dart`'s job
-  // (Task 12.4), which has no equivalent method yet. Pre-rewrite shape:
-  //   return ref.read(localAssetRepository).getSourceAlbums(assetId, backupSelection: BackupSelection.selected);
-  throw UnimplementedError('TODO(unified-model): restored in Task 12.4');
+  return ref.read(localAlbumServiceProvider).getSourceAlbums(assetId, backupSelection: BackupSelection.selected);
 });

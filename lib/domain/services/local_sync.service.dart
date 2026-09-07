@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math';
 
 import 'package:drift/drift.dart';
+import 'package:flutter/foundation.dart';
 import 'package:immich_mobile/constants/constants.dart';
 import 'package:immich_mobile/domain/models/album/local_album.model.dart';
 import 'package:immich_mobile/infrastructure/db/asset_queries.dart';
@@ -12,23 +13,28 @@ import 'package:immich_mobile/repositories/permission.repository.dart';
 import 'package:logging/logging.dart';
 
 /// Device-album diffing (`addAlbum`/`removeAlbum`/`updateAlbum`/
-/// `checkAddition`/`fullDiff`) needs `LocalAlbumService`'s persistence for
-/// `LocalAlbum`/`BackupSelection` — that is Task 12.4's file
-/// (`domain/services/local_album.service.dart`), which still throws
-/// `UnimplementedError` for every method, so there is nothing yet for this
-/// class to read or write album metadata through. Pre-rewrite shape for all
-/// of it is at `git show 442babfa:lib/domain/services/local_sync.service.dart`.
+/// `checkAddition`/`fullDiff`) is implemented against `local_album.service.dart`'s Task 12.4
+/// finding: there is no `local_album`/`local_album_asset` table under this schema at all (see
+/// that file's doc comment), so none of these methods have a persisted per-album asset list
+/// left to diff against, the way `git show 442babfa:lib/domain/services/local_sync.service.dart`
+/// did.
 ///
-/// This is a real capability gap (browsing/filtering by device album doesn't
-/// work until 12.4 lands), but it does NOT block backup or asset discovery:
-/// `ForegroundUploadService.getBackupCandidates`'s doc comment establishes
-/// that the backup queue is flat (`backup_state = 0`, unscoped by device
-/// album) under this schema, so [sync] and [fullSync] below — which ARE
-/// implemented — are sufficient to discover, hash and record every local
-/// photo regardless of which device folder it is in.
-/// `BackupAlbumNotifier.selectAlbum` (`providers/backup/backup_album.provider.dart`)
-/// already treats [addAlbum] as best-effort and swallows this exception.
-const _albumDiffingDeferred = 'TODO(unified-model): restored in Task 12.4';
+/// None of that blocks backup or asset discovery: `ForegroundUploadService.getBackupCandidates`'s
+/// doc comment establishes that the backup queue is flat (`backup_state = 0`, unscoped by
+/// device album) under this schema, so [sync] and [fullSync] below already discover, hash and
+/// record every local photo regardless of which device folder it is in, with no help from these
+/// five methods. What they are still useful for — the reason they are implemented rather than
+/// left dead — is responsiveness: `BackupAlbumNotifier.selectAlbum`
+/// (`providers/backup/backup_album.provider.dart`) calls [addAlbum] as a best-effort, on-demand
+/// catch-up for the one album a user just selected, rather than waiting for the next periodic
+/// [sync]/[fullSync] pass to reach it. All five below reduce to that same one operation —
+/// fetch an album's current assets from [NativeSyncApi] and hash-and-record whichever of them
+/// this device does not already have a `gallery_asset` row for (see [_hashAndRecordUnknown]) —
+/// since there is no cheaper, per-album-scoped signal (like the old `getAssetsCountSince` fast
+/// path) left to consult once there is no persisted per-album row count to compare against.
+/// [removeAlbum] is the one genuine no-op: there is no `local_album` row to delete, and (per
+/// the "S3 is authoritative, the collection only grows" design) a device album disappearing is
+/// never itself a reason to remove any `gallery_asset` row.
 
 class LocalSyncService {
   final NativeSyncApi _nativeSyncApi;
@@ -206,24 +212,112 @@ class LocalSyncService {
     }
   }
 
+  /// On-demand catch-up for one album, called by `BackupAlbumNotifier.selectAlbum` right after
+  /// the user selects it for backup — see the class doc comment for why this no longer needs
+  /// [LocalAlbum.backupSelection] to gate anything.
   Future<void> addAlbum(LocalAlbum album) async {
-    throw UnimplementedError(_albumDiffingDeferred);
+    try {
+      _log.fine("Adding device album ${album.name}");
+      if (album.assetCount > 0) {
+        final assets = await _nativeSyncApi.getAssetsForAlbum(album.id);
+        await _hashAndRecordUnknown(assets);
+      }
+      _log.fine("Successfully added device album ${album.name}");
+    } catch (e, s) {
+      _log.warning("Error while adding device album", e, s);
+    }
   }
 
+  /// See the class doc comment: there is no `local_album` row left to delete, and a device
+  /// album disappearing is never itself a reason to remove a `gallery_asset` row.
   Future<void> removeAlbum(LocalAlbum a) async {
-    throw UnimplementedError(_albumDiffingDeferred);
+    _log.fine("Device album ${a.name} removed on-device; nothing to do — see class doc comment");
   }
 
+  /// See the class doc comment. `dbAlbum`/`deviceAlbum` are both plain values here — there is
+  /// no repository read behind `dbAlbum` any more — so "has this album changed" can only be
+  /// asked of the one signal both still carry: `assetCount`.
   FutureOr<bool> updateAlbum(LocalAlbum dbAlbum, LocalAlbum deviceAlbum) async {
-    throw UnimplementedError(_albumDiffingDeferred);
+    try {
+      _log.fine("Syncing device album ${dbAlbum.name}");
+
+      if (deviceAlbum.assetCount == dbAlbum.assetCount) {
+        _log.fine("Device album ${dbAlbum.name} has not changed. Skipping sync.");
+        return false;
+      }
+
+      _log.fine("Device album ${dbAlbum.name} has changed. Syncing...");
+      if (await checkAddition(dbAlbum, deviceAlbum)) {
+        _log.fine("Fast synced device album ${dbAlbum.name}");
+        return true;
+      }
+
+      return await fullDiff(dbAlbum, deviceAlbum);
+    } catch (e, s) {
+      _log.warning("Error while diff device album", e, s);
+    }
+    return true;
   }
 
+  /// The pre-rewrite fast path only fetched and persisted assets added since `dbAlbum`'s last
+  /// sync (`NativeSyncApi.getAssetsCountSince`); there is no persisted per-album row count left
+  /// to compute that delta against, so this fetches the album's current assets outright and
+  /// relies on [_hashAndRecordUnknown] to skip whichever ones this device already has a row
+  /// for — cheaper than the old count-since check would be to reimplement without its backing
+  /// table, and idempotent either way.
+  @visibleForTesting
   Future<bool> checkAddition(LocalAlbum dbAlbum, LocalAlbum deviceAlbum) async {
-    throw UnimplementedError(_albumDiffingDeferred);
+    try {
+      if (deviceAlbum.assetCount <= dbAlbum.assetCount) {
+        _log.fine("Local album has modifications. Proceeding to full sync");
+        return false;
+      }
+
+      final assets = await _nativeSyncApi.getAssetsForAlbum(deviceAlbum.id);
+      await _hashAndRecordUnknown(assets);
+      return true;
+    } catch (e, s) {
+      _log.warning("Error on fast syncing local album: ${dbAlbum.name}", e, s);
+    }
+    return false;
   }
 
+  /// The pre-rewrite full path diffed the device's asset list against a persisted
+  /// `local_album_asset_entity` snapshot to find adds/removes. With nothing persisted to diff
+  /// against, this fetches every current asset in the album and hands it to
+  /// [_hashAndRecordUnknown] — there is no equivalent "remove" half any more, since (per the
+  /// class doc comment) a device album no longer losing an asset from its own tracked list is
+  /// not itself a reason to touch `gallery_asset`.
+  @visibleForTesting
   Future<bool> fullDiff(LocalAlbum dbAlbum, LocalAlbum deviceAlbum) async {
-    throw UnimplementedError(_albumDiffingDeferred);
+    try {
+      final assets = deviceAlbum.assetCount > 0
+          ? await _nativeSyncApi.getAssetsForAlbum(deviceAlbum.id)
+          : <PlatformAsset>[];
+      await _hashAndRecordUnknown(assets);
+      return true;
+    } catch (e, s) {
+      _log.warning("Error on full syncing local album: ${dbAlbum.name}", e, s);
+    }
+    return true;
+  }
+
+  /// Filters out whichever of [assets] this device already has a `gallery_asset` row for (by
+  /// `local_id`) before handing the rest to [_hashAndRecord] — the closest equivalent left to
+  /// the pre-rewrite per-album incremental sync now that there is no persisted per-album asset
+  /// list to diff against directly (see the class doc comment). Re-hashing an already-known
+  /// asset would not be incorrect (`AssetWriter.upsertLocal` is a narrow, idempotent write) but
+  /// would defeat the entire point of these methods being called on-demand for responsiveness
+  /// rather than waiting for the next full [sync]/[fullSync] pass.
+  Future<void> _hashAndRecordUnknown(List<PlatformAsset> assets) async {
+    final unknown = <PlatformAsset>[];
+    for (final asset in assets) {
+      final existing = await _queries.byLocalId(asset.id);
+      if (existing == null) {
+        unknown.add(asset);
+      }
+    }
+    await _hashAndRecord(unknown);
   }
 
   /// The Android "manage local media" trash sync (move a device photo to the

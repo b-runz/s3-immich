@@ -6,7 +6,9 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:immich_mobile/constants/enums.dart';
 import 'package:immich_mobile/domain/models/asset/base_asset.model.dart';
 import 'package:immich_mobile/domain/models/asset_edit.model.dart';
+import 'package:immich_mobile/domain/models/store.model.dart';
 import 'package:immich_mobile/domain/services/tag.service.dart';
+import 'package:immich_mobile/entities/store.entity.dart';
 import 'package:immich_mobile/infrastructure/db/asset_mapper.dart';
 import 'package:immich_mobile/infrastructure/db/asset_queries.dart';
 import 'package:immich_mobile/infrastructure/db/asset_writer.dart';
@@ -301,15 +303,23 @@ class ActionService {
     return _downloadRepository.downloadAllAssets(assets);
   }
 
-  // TODO(unified-model): restored in Task 12.4 - setAlbumCover needs the Album entity's own owner/thumbnail
-  // fields (there is no join table to touch here, unlike removeFromAlbum's album_tokens write), which is
-  // Task 12.4's album CRUD surface, not this sub-task's asset-actions scope. Pre-rewrite shape:
-  //   final owner = await _remoteAlbumRepository.getOwner(albumId);
-  //   final updatedAlbum = await _albumApiRepository.updateAlbum(albumId, owner, thumbnailAssetId: assetId);
-  //   await _remoteAlbumRepository.update(updatedAlbum);
-  //   return true;
+  /// The pre-rewrite `_remoteAlbumRepository.getOwner(albumId)` read the album's owner from the
+  /// deleted `DriftRemoteAlbumRepository`. This fork is single-user (see `kLocalUserId`,
+  /// `asset_mapper.dart`), so the owner is always the current user — the same
+  /// `Store.tryGet(StoreKey.currentUser)` read `drift_backup.page.dart`/`sync_linked_album.dart`
+  /// already use elsewhere, rather than anything to do with local album membership. Per the
+  /// class doc comment, only the API half of the old two-write pattern survives:
+  /// `_albumApiRepository.updateAlbum` dispatches to `LocalApiClient`'s in-process album handler
+  /// (`album_handler.dart`, Task 12.5), which performs the actual write — a second local write
+  /// here would just race the same row, the same reasoning `removeFromAlbum` already follows.
   Future<bool> setAlbumCover(String albumId, String assetId) async {
-    throw UnimplementedError('TODO(unified-model): restored in Task 12.4');
+    final owner = Store.tryGet(StoreKey.currentUser);
+    if (owner == null) {
+      return false;
+    }
+
+    await _albumApiRepository.updateAlbum(albumId, owner, thumbnailAssetId: assetId);
+    return true;
   }
 
   Future<void> applyEdits(String remoteId, List<AssetEdit> edits) async {
