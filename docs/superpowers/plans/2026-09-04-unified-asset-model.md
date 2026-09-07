@@ -500,29 +500,70 @@ the new schema, not inventing new behavior.
 
 ---
 
-#### Task 12.4: Album, people, map and memory rewiring
+#### Task 12.4: Album, people, map and memory rewiring — split into four
 
-**Files (12, ~55 markers):** `domain/services/remote_album.service.dart` (30),
-`providers/infrastructure/album.provider.dart`, `domain/services/sync_linked_album.service.dart`,
-`domain/services/local_album.service.dart`, `providers/infrastructure/people.provider.dart`,
-`domain/services/people.service.dart`, `providers/infrastructure/map.provider.dart`,
-`domain/services/map.service.dart`, `presentation/widgets/map/map.state.dart`,
-`presentation/widgets/bottom_sheet/map_bottom_sheet.widget.dart`,
+Split 2026-09-07, same reasoning as the Task 12.3 split. The original 12-file/~55-marker scope has
+grown: Tasks 12.3a/12.3b/12.3c each deferred work here rather than duplicate album/map logic they
+didn't own, leaving 9 more markers in **6 files outside the original list**
+(`local_sync.service.dart`'s `_albumDiffingDeferred` — 5 methods, `backup_album.provider.dart`'s
+`SortLocalAlbumsBy`, `drift_backup.provider.dart`'s `getSourceAlbums`, `cleanup.provider.dart` +
+`cleanup.service.dart`'s `getRemovalCandidates`, `action.service.dart`'s `setAlbumCover`). All of
+them wait on the SAME thing: local album membership. Rather than one sprawling task, split along
+what's actually independent:
+
+##### Task 12.4a: Local album membership (5 files + 6 deferral files = 11 total)
+
+**Files:** `domain/services/local_album.service.dart` (the core dependency everything else here
+waits on), `backup_album.provider.dart`, `drift_backup.provider.dart`, `cleanup.provider.dart`,
+`cleanup.service.dart`, `services/action.service.dart` (ONLY `setAlbumCover` — every other marker
+in this file was already resolved in 12.3a), `domain/services/local_sync.service.dart` (ONLY the
+`_albumDiffingDeferred` methods: `addAlbum`/`removeAlbum`/`updateAlbum`/`checkAddition`/`fullDiff`
+— everything else in this file was already resolved in 12.3b).
+
+- [ ] Implement local album membership against the new schema first — read
+      `git show 442babfa:lib/domain/services/local_album.service.dart` for the old shape.
+- [ ] Resolve `SortLocalAlbumsBy` (`backup_album.provider.dart`), `getSourceAlbums`
+      (`drift_backup.provider.dart`), `getRemovalCandidates`'s `keepAlbumIds` filter
+      (`cleanup.provider.dart`/`cleanup.service.dart`) against it.
+- [ ] Resolve `local_sync.service.dart`'s 5 album-diffing methods and `action.service.dart`'s
+      `setAlbumCover` — touch ONLY the specific methods named above in each file, nothing else
+      (both files were already fully rewired in earlier sub-tasks; re-reading the whole file for
+      context is fine, editing beyond these named methods is not).
+- [ ] Commit: `feat: rewire local album membership onto the unified model`
+
+##### Task 12.4b: Remote album CRUD and membership (3 files, ~30+ markers)
+
+**Files:** `domain/services/remote_album.service.dart` (30 — read it fully, likely the album
+CRUD + membership surface the UI's album screens depend on), `providers/infrastructure/album.provider.dart`,
+`domain/services/sync_linked_album.service.dart`.
+
+- [ ] Album membership writes go through whatever `AssetWriter` exposes for `album_tokens` — check
+      `upsertAsset`'s `albumIds` field (Task 5); if album add/remove needs a narrower method than a
+      full `upsertAsset` call, that's a small addition to `AssetWriter` in this task, mirroring
+      `setLabels`'/`removeAlbumId`'s (12.3a) replace-and-recompute shape.
+- [ ] Commit: `feat: rewire remote album CRUD onto the unified model`
+
+##### Task 12.4c: People (2 files)
+
+**Files:** `providers/infrastructure/people.provider.dart`, `domain/services/people.service.dart`.
+
+- [ ] Goes through `AssetQueries.byPerson`/`searchWithPerson` — NOT tokens, people are relational
+      under this schema (see the spec's "People are relational, not tokenised" section).
+- [ ] Commit: `feat: rewire people flows onto the unified model`
+
+##### Task 12.4d: Map and memory (6 files)
+
+**Files:** `providers/infrastructure/map.provider.dart`, `domain/services/map.service.dart`,
+`presentation/widgets/map/map.state.dart`, `presentation/widgets/bottom_sheet/map_bottom_sheet.widget.dart`,
 `providers/infrastructure/memory.provider.dart`, `domain/services/memory.service.dart`.
 
-**Consumes:** `AssetQueries` (in particular `byPerson`/`searchWithPerson` for people; the
-`album_tokens`-based `search`/`buildMatchExpression` path for albums — album MEMBERSHIP has no
-join table, see the spec), `AssetWriter`.
-
-- [ ] Album membership writes go through whatever `AssetWriter` exposes for `album_tokens` —
-      check `upsertAsset`'s `albumIds` field (Task 5); if album add/remove needs a narrower method
-      than a full `upsertAsset` call, that's a small addition to `AssetWriter` in this task, not a
-      new task (keep it minimal, mirror `setLabels`' replace-and-recompute shape if so).
-- [ ] People rewiring goes through `AssetQueries.byPerson`/`searchWithPerson`, not tokens.
-- [ ] `remote_album.service.dart` (30 markers) — read it fully; likely the album CRUD + membership
-      surface the UI's album screens depend on.
-- [ ] Remove every marker in these 12 files.
-- [ ] Commit: `feat: rewire album, people, map and memory flows onto the unified model`
+- [ ] `map.state.dart`'s `MapState.toOptions()` and `map_bottom_sheet.widget.dart`'s call into
+      `TimelineFactory.map(...)` both need `TimelineMapOptions`, restored in Task 12.3c at
+      `lib/domain/services/timeline.service.dart:59`. `map_bottom_sheet.widget.dart` currently
+      calls `map(userIds)` with one argument (compiling only because 12.3c gave the second
+      parameter a default of `const TimelineMapOptions()`) — this task is where that call is meant
+      to pass a REAL, non-default `TimelineMapOptions` built from the map's actual bounds/filters.
+- [ ] Commit: `feat: rewire map and memory flows onto the unified model`
 
 ---
 
