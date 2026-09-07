@@ -567,37 +567,69 @@ CRUD + membership surface the UI's album screens depend on), `providers/infrastr
 
 ---
 
-#### Task 12.5: Local-server handlers, ML wiring, and final cutover
+#### Task 12.5: Local-server handlers, ML wiring, and final cutover — split into four
 
-**Files (9 marker files + 4 rewritten-from-scratch handlers):**
-`infrastructure/local_server/handlers/album_handler.dart`,
-`infrastructure/local_server/handlers/person_handler.dart`,
-`infrastructure/local_server/local_api_client.dart`, `infrastructure/ml/ml_worker.service.dart`,
-`providers/infrastructure/ml_worker.provider.dart`,
+Split 2026-09-07, different reasoning from the 12.3/12.4 splits: this task's remaining marker
+count (36 across 10 files) is actually smaller than either of those, but four of its files
+(`asset_handler.dart`, `search_handler.dart`, `map_handler.dart`, `trash_handler.dart`) were
+**deleted outright by Task 0**, not marker-commented — this is real net-new code, not rewiring,
+and it's the actual HTTP-shaped layer every read/write in the running app routes through. Split by
+read/write concern so each piece is independently testable against a real (in-memory) local
+server, the same discipline every other task in this plan has held to.
+
+##### Task 12.5a: Asset and trash handlers (write path)
+
+**Files:** `infrastructure/local_server/handlers/asset_handler.dart` (new),
+`infrastructure/local_server/handlers/trash_handler.dart` (new).
+
+- [ ] `asset_handler.dart` — CRUD against `AssetQueries`/`AssetWriter`, following the spec's SQL
+      surface directly. No S3-key-parsing or live-photo-sibling-lookup complexity is needed any
+      more: `remote_key`/`thumb_key`/`live_photo_key`/`face_sidecar_key` are columns on the row,
+      not derived. Deletion is `AssetWriter.deleteAsset` plus deleting the returned keys from S3
+      directly in the handler — no bucket listing, no extension guessing.
+- [ ] `trash_handler.dart` — this fork has no trashcan. `/trash` returns an empty list;
+      `/trash/restore` and `/trash/empty` are no-ops.
+- [ ] Commit: `feat: rewrite the asset and trash handlers against the unified model`
+
+##### Task 12.5b: Search and map handlers (read path)
+
+**Files:** `infrastructure/local_server/handlers/search_handler.dart` (new),
+`infrastructure/local_server/handlers/map_handler.dart` (new).
+
+- [ ] `search_handler.dart` — routes through `AssetQueries.search`/`buildMatchExpression`
+      (Task 6) and `byPerson`/`searchWithPerson` for people-scoped search, not the FTS-hostile
+      per-column scans the old handler used.
+- [ ] `map_handler.dart` — routes through `AssetQueries.mapMarkers` (Task 12.4d) — do not
+      reimplement bounding-box logic here, it already exists and is tested.
+- [ ] Commit: `feat: rewrite the search and map handlers against the unified model`
+
+##### Task 12.5c: ML wiring, repository cleanup, remaining handlers
+
+**Files:** `infrastructure/ml/ml_worker.service.dart`, `providers/infrastructure/ml_worker.provider.dart`,
 `infrastructure/repositories/asset_face_ml.repository.dart`,
 `infrastructure/repositories/asset_label.repository.dart`,
 `infrastructure/repositories/local_search.repository.dart`,
-`presentation/pages/search/drift_search.page.dart`.
+`presentation/pages/search/drift_search.page.dart`,
+`infrastructure/local_server/handlers/album_handler.dart`,
+`infrastructure/local_server/handlers/person_handler.dart`,
+`infrastructure/local_server/local_api_client.dart`.
 
-Plus: `asset_handler.dart`, `search_handler.dart`, `map_handler.dart`, `trash_handler.dart` were
-**deleted outright by Task 0** (not marker-commented) — these need writing from scratch against
-`AssetQueries`/`AssetWriter`, following the spec's SQL surface directly. `/trash` returns an empty
-list; `/trash/restore` and `/trash/empty` are no-ops (this fork has no trashcan).
-
-- [ ] Rewrite the four deleted handlers. `asset_handler` in particular previously carried the
-      S3-key-as-id parsing and live-photo-sibling-lookup complexity described in earlier design
-      review — none of that is needed now: `remote_key`/`thumb_key`/`live_photo_key`/
-      `face_sidecar_key` are columns on the row, not derived. Deletion is `AssetWriter.deleteAsset`
-      plus deleting the returned keys from S3 directly in the handler — no bucket listing, no
-      extension guessing.
 - [ ] `ml_worker.service.dart`/`ml_worker.provider.dart` — wire label/OCR/face results through
       `AssetWriter.setLabels`/`setOcr` and `PersonClustering.assignFace` (Task 11).
 - [ ] `asset_face_ml.repository.dart`, `asset_label.repository.dart`, `local_search.repository.dart`
       — check whether these are still needed as separate classes at all, or whether their callers
       should call `AssetQueries`/`AssetWriter`/`PersonClustering` directly; prefer deleting a
       repository outright over rewiring it if it's now a thin, pointless wrapper.
-- [ ] `album_handler.dart`, `person_handler.dart`, `local_api_client.dart`, `drift_search.page.dart`
-      — resolve remaining markers.
+- [ ] `album_handler.dart`, `person_handler.dart` — resolve against `AssetQueries`/`AssetWriter`
+      and Task 12.4b/12.4c's album/person work.
+- [ ] `local_api_client.dart` — wire the four rewritten handlers (12.5a/b) into its routing table
+      if the deletion in Task 0 left that wiring commented out.
+- [ ] Commit: `feat: wire ML and the remaining local-server handlers onto the unified model`
+
+##### Task 12.5d: Final sweep and cutover
+
+**Files:** none fixed — this is verification, cleanup, and the closing commit.
+
 - [ ] **Final sweep:** `grep -rn "TODO(unified-model)" lib/ test/` must return nothing. If it does,
       that marker's task was missed — go back and resolve it, don't delete the marker without
       fixing what it points at.
@@ -608,9 +640,9 @@ list; `/trash/restore` and `/trash/empty` are no-ops (this fork has no trashcan)
       updates now that their subjects are fully rewired, not just compiling).
 - [ ] Run `mise codegen`, then `mise test`. Report before/after counts.
 - [ ] Run `dart analyze` — only the 3 pre-existing `gemini_config.dart` errors.
-- [ ] Review `git diff -- lib/presentation` for the ENTIRE Task 12 split (all five sub-tasks) line
-      by line. Every hunk must be an import, a call site, or a type — no changed widget structure,
-      no changed navigation, no changed copy.
+- [ ] Review `git diff -- lib/presentation` for the ENTIRE Task 12 split (all sub-tasks, 12.1
+      through 12.5c) line by line. Every hunk must be an import, a call site, or a type — no
+      changed widget structure, no changed navigation, no changed copy.
 - [ ] Commit: `refactor: complete the cutover to the unified asset model`
 
 ---
