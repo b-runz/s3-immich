@@ -72,6 +72,25 @@ class AssetQueries {
     );
   }
 
+  /// Every member of one album — album membership has no join table under
+  /// this schema, just the space-joined `album_tokens` column on the asset's
+  /// own row (see `AssetWriter.addAlbumId`/`removeAlbumId`). This is a plain
+  /// substring match against that raw column, not an FTS `MATCH`:
+  /// [buildMatchExpression]'s `album_tokens : <id>` clause exists for
+  /// combining an album filter with a text search, and FTS5's `unicode61`
+  /// tokenizer would split a hyphenated UUID id into several tokens —
+  /// matching more loosely than a bare "give me every member" query should.
+  /// Padding both sides with spaces before the `LIKE` keeps the match
+  /// anchored to whole tokens, since `album_tokens` is never tokenised more
+  /// thoroughly than a plain space-join.
+  Future<List<GalleryAssetEntityData>> byAlbumId(String albumId, {int limit = 200}) {
+    return _rawQuery(
+      "SELECT a.* FROM gallery_asset a WHERE (' ' || a.album_tokens || ' ') LIKE ('% ' || ? || ' %') "
+      'ORDER BY a.sort_time_utc_ms DESC LIMIT ?',
+      [Variable.withString(albumId), Variable.withInt(limit)],
+    );
+  }
+
   /// `WHERE backup_state = 0 ORDER BY sort_time_utc_ms`.
   Future<List<GalleryAssetEntityData>> backupQueue({int limit = 200}) {
     return (_db.select(_assets)

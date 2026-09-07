@@ -207,6 +207,31 @@ void main() {
     });
   });
 
+  group('addAlbumId', () {
+    test('appends a new token alongside the existing ones', () async {
+      await writer.upsertAsset(const GalleryAssetDraft(checksum: 'c10', albumIds: ['album-a']));
+
+      await writer.addAlbumId('c10', 'album-b');
+
+      final row = await rowFor('c10');
+      expect(row.albumTokens, 'album-a album-b');
+    });
+
+    test('adding an id already present does not duplicate it', () async {
+      await writer.upsertAsset(const GalleryAssetDraft(checksum: 'c11', albumIds: ['album-a']));
+
+      await writer.addAlbumId('c11', 'album-a');
+
+      final row = await rowFor('c11');
+      expect(row.albumTokens, 'album-a');
+    });
+
+    test('is a no-op for an unknown checksum', () async {
+      await writer.addAlbumId('does-not-exist', 'album-a');
+      // No exception is the assertion; there is no row to inspect.
+    });
+  });
+
   group('recordImportFailure', () {
     test('a second call for the same local_id increments attempts rather than duplicating the row', () async {
       await writer.recordImportFailure('local-x', 'permission denied');

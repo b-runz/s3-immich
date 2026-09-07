@@ -341,6 +341,32 @@ class AssetWriter {
     await _db.customStatement('UPDATE gallery_asset SET album_tokens = ? WHERE checksum = ?', [tokens, checksum]);
   }
 
+  /// Adds [albumId] to [checksum]'s `album_tokens` — the write-side
+  /// counterpart to [removeAlbumId], same read-recompute-write shape against
+  /// the one row rather than a join-table insert. A [albumId] already
+  /// present is deduplicated (the token set is a `Set`, not a list append);
+  /// an unknown checksum is a no-op, same as [removeAlbumId].
+  Future<void> addAlbumId(String checksum, String albumId) async {
+    final rows = await _db
+        .customSelect(
+          'SELECT album_tokens FROM gallery_asset WHERE checksum = ?',
+          variables: [Variable.withString(checksum)],
+        )
+        .get();
+
+    if (rows.isEmpty) {
+      return;
+    }
+
+    final tokens = rows.first.read<String>('album_tokens').split(' ').where((token) => token.isNotEmpty).toSet()
+      ..add(albumId);
+
+    await _db.customStatement('UPDATE gallery_asset SET album_tokens = ? WHERE checksum = ?', [
+      tokens.join(' '),
+      checksum,
+    ]);
+  }
+
   /// `gallery_asset` has no involvement — this is the diagnostic
   /// `import_failure` table only. A second failure for the same [localId]
   /// increments `attempts` and refreshes the reason/timestamp rather than

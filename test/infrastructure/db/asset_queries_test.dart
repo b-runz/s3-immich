@@ -151,6 +151,48 @@ void main() {
     });
   });
 
+  group('byAlbumId', () {
+    test('returns only members, newest first, and excludes a non-member', () async {
+      await writer.upsertAsset(const GalleryAssetDraft(checksum: 'a1', sortTimeUtcMs: 10, albumIds: ['alb1']));
+      await writer.upsertAsset(const GalleryAssetDraft(checksum: 'a2', sortTimeUtcMs: 20, albumIds: ['alb1']));
+      await writer.upsertAsset(const GalleryAssetDraft(checksum: 'a3', sortTimeUtcMs: 30, albumIds: ['alb2']));
+
+      final rows = await queries.byAlbumId('alb1');
+
+      expect(checksums(rows), ['a2', 'a1']);
+    });
+
+    test('a hyphenated UUID album id matches as a whole token, not a substring', () async {
+      // FTS5's unicode61 tokenizer would split a UUID on its hyphens; this plain
+      // column match must not — a token-boundary-padded LIKE, not FTS MATCH.
+      const albumA = '11111111-1111-1111-1111-111111111111';
+      const albumB = '22222222-2222-2222-2222-222222222222';
+      await writer.upsertAsset(const GalleryAssetDraft(checksum: 'u1', albumIds: [albumA]));
+      await writer.upsertAsset(const GalleryAssetDraft(checksum: 'u2', albumIds: [albumB]));
+
+      final rows = await queries.byAlbumId(albumA);
+
+      expect(checksums(rows), ['u1']);
+    });
+
+    test('an id that is a prefix of another id does not falsely match', () async {
+      await writer.upsertAsset(const GalleryAssetDraft(checksum: 's1', albumIds: ['alb1']));
+      await writer.upsertAsset(const GalleryAssetDraft(checksum: 's2', albumIds: ['alb10']));
+
+      final rows = await queries.byAlbumId('alb1');
+
+      expect(checksums(rows), ['s1']);
+    });
+
+    test('an unknown album id returns an empty list', () async {
+      await writer.upsertAsset(const GalleryAssetDraft(checksum: 'z1', albumIds: ['alb1']));
+
+      final rows = await queries.byAlbumId('does-not-exist');
+
+      expect(rows, isEmpty);
+    });
+  });
+
   group('backupQueue', () {
     test('returns only backup_state = 0 rows', () async {
       await writer.upsertAsset(const GalleryAssetDraft(checksum: 'not-backed-up', sortTimeUtcMs: 10, backupState: 0));

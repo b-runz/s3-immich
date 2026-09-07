@@ -1,15 +1,34 @@
 import 'dart:async';
 
 import 'package:collection/collection.dart';
+import 'package:drift/drift.dart';
 import 'package:immich_mobile/constants/enums.dart';
 import 'package:immich_mobile/domain/models/album/album.model.dart';
 import 'package:immich_mobile/domain/models/asset/base_asset.model.dart';
 import 'package:immich_mobile/domain/models/user.model.dart';
+import 'package:immich_mobile/infrastructure/db/asset_mapper.dart';
+import 'package:immich_mobile/infrastructure/db/asset_queries.dart';
+import 'package:immich_mobile/infrastructure/db/asset_writer.dart';
+import 'package:immich_mobile/infrastructure/db/gallery_schema.drift.dart';
+import 'package:immich_mobile/infrastructure/repositories/db.repository.dart';
 import 'package:immich_mobile/models/albums/album_search.model.dart';
 import 'package:immich_mobile/providers/album/album_sort_by_options.provider.dart';
 import 'package:immich_mobile/repositories/drift_album_api_repository.dart';
 import 'package:immich_mobile/services/foreground_upload.service.dart';
+import 'package:immich_mobile/services/local_user.dart';
 import 'package:logging/logging.dart';
+
+/// A fetch-everything limit for the handful of queries below (`getAssets`,
+/// `getDateRange`, `deleteAlbum`'s membership cleanup) that must see every
+/// member of an album, never a UI-page-sized slice — same reasoning and same
+/// constant value as `TimelineService._kFetchAllLimit`
+/// (`lib/domain/services/timeline.service.dart`).
+const _kFetchAllLimit = 1000000;
+
+/// A `RemoteAlbum` field that has no column on `AlbumEntity`
+/// (`lib/infrastructure/db/gallery_schema.dart`) and therefore cannot
+/// survive an app restart under this schema — see the class doc comment.
+final _unpersistedTimestamp = DateTime.fromMillisecondsSinceEpoch(0, isUtc: true);
 
 /// Categorizes a heterogeneous asset selection into the candidates that can
 /// be added to an album immediately (already on the server) and the local-only
@@ -21,18 +40,60 @@ class AlbumAssetCandidates {
   const AlbumAssetCandidates({required this.remoteAssetIds, required this.localAssetsToUpload});
 }
 
+/// Album CRUD and membership against the unified schema.
+///
+/// **Metadata.** `AlbumEntity` (`gallery_schema.dart`) is deliberately
+/// narrow — `albumId` and `name`, nothing else — so every other `RemoteAlbum`
+/// field the pre-rewrite `RemoteAlbumEntity` used to carry (`description`,
+/// `createdAt`, `updatedAt`, `thumbnailAssetId`, `isActivityEnabled`,
+/// `order`) has no column to persist into. This is a genuine gap between the
+/// new schema and what `RemoteAlbum` models, reported rather than worked
+/// around with an invented column (out of this task's scope; that file is
+/// `gallery_schema.dart`, Task 1/6/7's territory). What each does instead:
+/// - `description`/`isActivityEnabled`/`order` reconstruct as a fixed
+///   default (`''`/`false`/`AlbumAssetOrder.desc`) on every read — they
+///   simply don't survive a restart.
+/// - `createdAt`/`updatedAt` reconstruct as [_unpersistedTimestamp] (a fixed
+///   sentinel, not "now") so repeated reads of the same album stay `==`
+///   rather than drifting on every call — [sortAlbums]' `created`/
+///   `lastModified` orderings degenerate to insertion order as a result.
+/// - `thumbnailAssetId` is NOT a stored default: it's recomputed on every
+///   read from the album's current membership (`_queries.byAlbumId`,
+///   first result), so it self-heals if that asset is later removed from
+///   the album, matching the *intent* of the pre-rewrite repository's
+///   "pick `assetIds.first` if unset" default without needing a column to
+///   remember the choice in.
+/// - `ownerId`/`ownerName`/`isShared` do not need a column: this fork is
+///   single-user (`kLocalUserId`, `lib/services/local_user.dart`), so the
+///   owner is always [kLocalUser] and `isShared` is always `false` — see
+///   the multi-user sharing methods' own doc comments below.
+///
+/// **Membership.** `album_tokens` on `gallery_asset` (no join table), same
+/// as `ActionService.removeFromAlbum`'s pattern
+/// (`lib/services/action.service.dart`): call the (fake, in-process) "API"
+/// first, then use [AssetWriter.addAlbumId]/[AssetWriter.removeAlbumId] —
+/// narrow, single-row read-recompute-write ops — to reflect the change
+/// locally. Unlike `ActionService`'s doc comment for `setAlbumCover` (which
+/// defers its write entirely to the local server's future `AlbumHandler`,
+/// since a second write there would race the same row), album *metadata*
+/// here does NOT defer: the pre-rewrite `album_handler.dart` never actually
+/// persisted a create/update either (`git show
+/// 442babfa:lib/infrastructure/local_server/handlers/album_handler.dart` —
+/// `_createAlbum` returned a stub, `_updateAlbum` was a pass-through
+/// re-read), so `RemoteAlbumService`'s own `AlbumEntity` write has always
+/// been the actual local persistence path for album metadata, not a
+/// redundant second writer.
 class RemoteAlbumService {
   static final _logger = Logger('RemoteAlbumService');
 
-  // TODO(unified-model): restored in Task 6/7 — DriftRemoteAlbumRepository went with the old schema. Every local read/write
-  // below is commented out until the new repository restores it; the API-side calls are
-  // untouched. Original bodies: `git show 442babfa:lib/domain/services/remote_album.service.dart`.
-  // final DriftRemoteAlbumRepository _repository;
   final DriftAlbumApiRepository _albumApiRepository;
   final ForegroundUploadService _uploadService;
 
-  // const RemoteAlbumService(this._repository, this._albumApiRepository, this._uploadService);
-  const RemoteAlbumService(this._albumApiRepository, this._uploadService);
+  final Drift _drift;
+  late final AssetQueries _queries = AssetQueries(_drift);
+  late final AssetWriter _writer = AssetWriter(_drift);
+
+  RemoteAlbumService(this._albumApiRepository, this._uploadService, this._drift);
 
   /// Categorizes a heterogeneous asset selection into already-on-server IDs
   /// and local assets that still need to be uploaded.
@@ -55,21 +116,18 @@ class RemoteAlbumService {
   }
 
   Stream<RemoteAlbum?> watchAlbum(String albumId) {
-    // TODO(unified-model): restored in Task 6/7
-    // return _repository.watchAlbum(albumId);
-    throw UnimplementedError('TODO(unified-model): restored in Task 6/7');
+    final query = _drift.albumEntity.select()..where((t) => t.albumId.equals(albumId));
+    return query.watchSingleOrNull().asyncMap((row) => row == null ? null : _toDomain(row));
   }
 
-  Future<List<RemoteAlbum>> getAll() {
-    // TODO(unified-model): restored in Task 6/7
-    // return _repository.getAll();
-    throw UnimplementedError('TODO(unified-model): restored in Task 6/7');
+  Future<List<RemoteAlbum>> getAll() async {
+    final rows = await _drift.albumEntity.select().get();
+    return Future.wait(rows.map(_toDomain));
   }
 
-  Future<RemoteAlbum?> get(String albumId) {
-    // TODO(unified-model): restored in Task 6/7
-    // return _repository.get(albumId);
-    throw UnimplementedError('TODO(unified-model): restored in Task 6/7');
+  Future<RemoteAlbum?> get(String albumId) async {
+    final row = await (_drift.albumEntity.select()..where((t) => t.albumId.equals(albumId))).getSingleOrNull();
+    return row == null ? null : _toDomain(row);
   }
 
   Future<List<RemoteAlbum>> sortAlbums(
@@ -138,12 +196,19 @@ class RemoteAlbumService {
       description: description,
       assetIds: assetIds,
     );
-    // TODO(unified-model): restored in Task 6/7
-    // await _repository.create(album, assetIds);
+
+    await _drift.albumEntity.insertOnConflictUpdate(
+      AlbumEntityCompanion(albumId: Value(album.id), name: Value(album.name)),
+    );
 
     return album;
   }
 
+  /// Only [name] survives a restart — see the class doc comment's note on
+  /// `AlbumEntity`'s narrow column set. The other fields still round-trip
+  /// through the (fake) API call and are reflected in the returned
+  /// [RemoteAlbum] for immediate UI feedback (`RemoteAlbumNotifier.updateAlbum`
+  /// replaces its in-memory copy with exactly this return value).
   Future<RemoteAlbum> updateAlbum(
     String albumId, {
     String? name,
@@ -152,55 +217,76 @@ class RemoteAlbumService {
     bool? isActivityEnabled,
     AlbumAssetOrder? order,
   }) async {
-    // TODO(unified-model): restored in Task 6/7 — the album owner is read from the deleted repository, so the
-    // API call below has no owner to send.
-    // final owner = await _repository.getOwner(albumId);
-    // final updatedAlbum = await _albumApiRepository.updateAlbum(
-    //   albumId,
-    //   owner,
-    //   name: name,
-    //   description: description,
-    //   thumbnailAssetId: thumbnailAssetId,
-    //   isActivityEnabled: isActivityEnabled,
-    //   order: order,
-    // );
-    //
-    // // Update the local database
-    // await _repository.update(updatedAlbum);
-    //
-    // return updatedAlbum;
-    throw UnimplementedError('TODO(unified-model): restored in Task 6/7');
+    final updatedAlbum = await _albumApiRepository.updateAlbum(
+      albumId,
+      kLocalUser,
+      name: name,
+      description: description,
+      thumbnailAssetId: thumbnailAssetId,
+      isActivityEnabled: isActivityEnabled,
+      order: order,
+    );
+
+    if (name != null) {
+      await (_drift.update(_drift.albumEntity)..where((t) => t.albumId.equals(albumId))).write(
+        AlbumEntityCompanion(name: Value(name)),
+      );
+    }
+
+    return updatedAlbum;
   }
 
-  FutureOr<(DateTime, DateTime)> getDateRange(String albumId) {
-    // TODO(unified-model): restored in Task 6/7
-    // return _repository.getDateRange(albumId);
-    throw UnimplementedError('TODO(unified-model): restored in Task 6/7');
+  Future<(DateTime, DateTime)> getDateRange(String albumId) async {
+    final members = await _queries.byAlbumId(albumId, limit: _kFetchAllLimit);
+    if (members.isEmpty) {
+      final now = DateTime.now();
+      return (now, now);
+    }
+
+    // `byAlbumId` orders by `sort_time_utc_ms DESC`, so the first row is the
+    // newest and the last is the oldest.
+    return (_epochMs(members.last.sortTimeUtcMs), _epochMs(members.first.sortTimeUtcMs));
   }
 
-  Future<List<UserDto>> getSharedUsers(String albumId) {
-    // TODO(unified-model): restored in Task 6/7
-    // return _repository.getSharedUsers(albumId);
-    throw UnimplementedError('TODO(unified-model): restored in Task 6/7');
+  /// Multi-user album sharing — sharing an album with another *server*
+  /// account — is permanently dead, not deferred, the same way
+  /// `lib/domain/utils/migrate_cloud_ids.dart` (Task 12.3b) and
+  /// `providers/infrastructure/stack.provider.dart` (Task 12.3a, deleted
+  /// outright) treat their own now-impossible multi-account/multi-device
+  /// features. This fork has exactly one user
+  /// (`kLocalUserId`, `lib/services/local_user.dart`) and no server for a
+  /// second account to exist on — there is no one to share with. Confirmed
+  /// dead rather than assumed: every call site
+  /// (`lib/presentation/pages/drift_user_selection.page.dart`'s
+  /// `driftUsersProvider`) lists *other* rows of `user_entity` to invite,
+  /// and `user_entity` only ever contains the single local user in this
+  /// fork, so that picker is already permanently empty — this method
+  /// returning `const []` changes nothing a user could previously do.
+  Future<List<UserDto>> getSharedUsers(String albumId) async {
+    return const [];
   }
 
-  Future<AlbumUserRole?> getUserRole(String albumId, String userId) {
-    // TODO(unified-model): restored in Task 6/7
-    // return _repository.getUserRole(albumId, userId);
-    throw UnimplementedError('TODO(unified-model): restored in Task 6/7');
+  /// See [getSharedUsers] — same dead feature, same reasoning. `null` is the
+  /// correct "no such membership" answer for a fork where nobody but the
+  /// owner is ever a member.
+  Future<AlbumUserRole?> getUserRole(String albumId, String userId) async {
+    return null;
   }
 
-  Future<List<RemoteAsset>> getAssets(String albumId) {
-    // TODO(unified-model): restored in Task 6/7
-    // return _repository.getAssets(albumId);
-    throw UnimplementedError('TODO(unified-model): restored in Task 6/7');
+  Future<List<RemoteAsset>> getAssets(String albumId) async {
+    final rows = await _queries.byAlbumId(albumId, limit: _kFetchAllLimit);
+    return rows.map(toDomain).whereType<RemoteAsset>().toList();
   }
 
   Future<int> addAssets({required String albumId, required List<String> assetIds}) async {
     final album = await _albumApiRepository.addAssets(albumId, assetIds);
 
-    // TODO(unified-model): restored in Task 6/7
-    // await _repository.addAssets(albumId, album.added);
+    for (final remoteId in album.added) {
+      final row = await _queries.byRemoteKey(remoteId);
+      if (row != null) {
+        await _writer.addAlbumId(row.checksum, albumId);
+      }
+    }
 
     return album.added.length;
   }
@@ -291,87 +377,132 @@ class RemoteAlbumService {
     }
   }
 
-  /// Links a freshly-uploaded asset to an album, ensuring the local DB
-  /// reflects the change without waiting for the next sync. We call the API
-  /// (server is the source of truth), then upsert a placeholder
-  /// `remote_asset_entity` row from the local source so the FK-protected
-  /// junction insert succeeds. Sync overwrites the placeholder later with
-  /// the authoritative server data.
+  /// Links a freshly-uploaded asset to an album. Unlike the pre-rewrite
+  /// version, there is no placeholder row to upsert first: by the time an
+  /// upload's `onSuccess` callback fires, `ForegroundUploadService` has
+  /// already called `AssetWriter.recordBackup` for this checksum (see its
+  /// doc comment), which is what set `remote_key` to [remoteId] in the
+  /// first place — the row this looks up by [AssetQueries.byRemoteKey] is
+  /// therefore already there. No join table exists to insert into either
+  /// (see the class doc comment), so this is just the API call plus
+  /// [AssetWriter.addAlbumId].
   Future<int> linkUploadedAssetToAlbum(String albumId, String remoteId, UserDto uploader, LocalAsset source) async {
     final result = await _albumApiRepository.addAssets(albumId, [remoteId]);
     if (result.added.isEmpty) {
       return 0;
     }
 
-    // TODO(unified-model): restored in Task 6/7
-    // await _repository.upsertRemoteAssetStub(remoteId: remoteId, ownerId: uploader.id, source: source);
-    // await _repository.addAssets(albumId, result.added);
+    final row = await _queries.byRemoteKey(remoteId);
+    if (row == null) {
+      _logger.warning('Uploaded asset $remoteId has no gallery_asset row yet; skipping album link');
+      return 0;
+    }
+
+    await _writer.addAlbumId(row.checksum, albumId);
     return result.added.length;
   }
 
+  /// Deletes the album's metadata row and, since there is no FK cascade to
+  /// do it for us (`album_tokens` is a plain text column, not a join table
+  /// with `onDelete: cascade`), strips [albumId] out of every member asset's
+  /// `album_tokens` first — same effect a cascading delete would have had
+  /// under the pre-rewrite schema.
   Future<void> deleteAlbum(String albumId) async {
     await _albumApiRepository.deleteAlbum(albumId);
 
-    // TODO(unified-model): restored in Task 6/7
-    // await _repository.deleteAlbum(albumId);
+    final members = await _queries.byAlbumId(albumId, limit: _kFetchAllLimit);
+    for (final row in members) {
+      await _writer.removeAlbumId(row.checksum, albumId);
+    }
+
+    await _drift.albumEntity.deleteWhere((t) => t.albumId.equals(albumId));
   }
 
-  Future<void> addUsers({required String albumId, required List<String> userIds}) async {
-    await _albumApiRepository.addUsers(albumId, userIds);
+  /// See [getSharedUsers]'s doc comment — dead multi-user feature, safe
+  /// no-op.
+  Future<void> addUsers({required String albumId, required List<String> userIds}) async {}
 
-    // TODO(unified-model): restored in Task 6/7
-    // return _repository.addUsers(albumId, userIds);
-  }
+  /// See [getSharedUsers]'s doc comment — dead multi-user feature, safe
+  /// no-op.
+  Future<void> removeUser(String albumId, {required String userId}) async {}
 
-  Future<void> removeUser(String albumId, {required String userId}) async {
-    await _albumApiRepository.removeUser(albumId, userId: userId);
-
-    // TODO(unified-model): restored in Task 6/7
-    // return _repository.removeUser(albumId, userId: userId);
-  }
-
-  Future<void> setActivityStatus(String albumId, bool enabled) async {
-    await _albumApiRepository.setActivityStatus(albumId, enabled);
-
-    // TODO(unified-model): restored in Task 6/7
-    // return _repository.setActivityStatus(albumId, enabled);
-  }
+  /// See [getSharedUsers]'s doc comment — an "activity" (comment) feed is
+  /// itself a multi-user feature with no one but the owner to post to in
+  /// this fork, so there is nothing for this toggle to enable. Safe no-op;
+  /// `RemoteAlbum.isActivityEnabled` always reconstructs as `false` (see the
+  /// class doc comment).
+  Future<void> setActivityStatus(String albumId, bool enabled) async {}
 
   Future<int> getCount() {
-    // TODO(unified-model): restored in Task 6/7
-    // return _repository.getCount();
-    throw UnimplementedError('TODO(unified-model): restored in Task 6/7');
+    return _drift.managers.albumEntity.count();
   }
 
-  Future<List<RemoteAlbum>> getAlbumsContainingAsset(String assetId) {
-    // TODO(unified-model): restored in Task 6/7
-    // return _repository.getAlbumsContainingAsset(assetId);
-    throw UnimplementedError('TODO(unified-model): restored in Task 6/7');
+  Future<List<RemoteAlbum>> getAlbumsContainingAsset(String assetId) async {
+    final row = await _queries.byRemoteKey(assetId);
+    if (row == null) {
+      return [];
+    }
+
+    final albumIds = row.albumTokens.split(' ').where((token) => token.isNotEmpty);
+    final albums = <RemoteAlbum>[];
+    for (final albumId in albumIds) {
+      final album = await get(albumId);
+      if (album != null) {
+        albums.add(album);
+      }
+    }
+    return albums;
   }
 
+  /// Mirrors the pre-rewrite `getSortedAlbumIds`' shape: albums that have at
+  /// least one asset are sorted ascending by that asset date, and albums
+  /// with none are appended afterwards in their original relative order
+  /// (there is no date to sort them by) rather than being interleaved via a
+  /// `DateTime.now()` stand-in.
   Future<List<RemoteAlbum>> _sortByAssetDate(
     List<RemoteAlbum> albums, {
     required AssetDateAggregation aggregation,
   }) async {
-    // TODO(unified-model): restored in Task 6/7 — getSortedAlbumIds lived on the deleted repository.
-    // if (albums.isEmpty) {
-    //   return [];
-    // }
-    //
-    // final albumIds = albums.map((e) => e.id).toList();
-    // final sortedIds = await _repository.getSortedAlbumIds(albumIds, aggregation: aggregation);
-    //
-    // final albumMap = Map<String, RemoteAlbum>.fromEntries(albums.map((a) => MapEntry(a.id, a)));
-    //
-    // final sortedAlbums = sortedIds.map((id) => albumMap[id]).whereType<RemoteAlbum>().toList();
-    //
-    // if (sortedAlbums.length < albums.length) {
-    //   final returnedIdSet = sortedIds.toSet();
-    //   final emptyAlbums = albums.where((a) => !returnedIdSet.contains(a.id));
-    //   sortedAlbums.addAll(emptyAlbums);
-    // }
-    //
-    // return sortedAlbums;
-    throw UnimplementedError('TODO(unified-model): restored in Task 6/7');
+    if (albums.isEmpty) {
+      return [];
+    }
+
+    final withDate = <(RemoteAlbum, int)>[];
+    final empty = <RemoteAlbum>[];
+
+    for (final album in albums) {
+      final members = await _queries.byAlbumId(album.id, limit: _kFetchAllLimit);
+      if (members.isEmpty) {
+        empty.add(album);
+        continue;
+      }
+      // `byAlbumId` orders by `sort_time_utc_ms DESC`: first = newest (`end`), last = oldest (`start`).
+      final ms = aggregation == AssetDateAggregation.start ? members.last.sortTimeUtcMs : members.first.sortTimeUtcMs;
+      withDate.add((album, ms));
+    }
+
+    withDate.sort((a, b) => a.$2.compareTo(b.$2));
+
+    return [...withDate.map((e) => e.$1), ...empty];
+  }
+
+  Future<RemoteAlbum> _toDomain(AlbumEntityData row) async {
+    final members = await _queries.byAlbumId(row.albumId, limit: _kFetchAllLimit);
+    return RemoteAlbum(
+      id: row.albumId,
+      name: row.name,
+      ownerId: kLocalUserId,
+      ownerName: kLocalUser.name,
+      description: '',
+      createdAt: _unpersistedTimestamp,
+      updatedAt: _unpersistedTimestamp,
+      thumbnailAssetId: members.isEmpty ? null : members.first.remoteKey,
+      isActivityEnabled: false,
+      order: AlbumAssetOrder.desc,
+      assetCount: members.length,
+      isShared: false,
+    );
   }
 }
+
+DateTime _epochMs(int ms) => DateTime.fromMillisecondsSinceEpoch(ms, isUtc: true);
