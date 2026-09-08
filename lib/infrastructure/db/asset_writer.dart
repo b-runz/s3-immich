@@ -1,5 +1,7 @@
 import 'package:drift/drift.dart';
 import 'package:immich_mobile/domain/models/asset/base_asset.model.dart';
+import 'package:immich_mobile/domain/models/events.model.dart';
+import 'package:immich_mobile/domain/utils/event_stream.dart';
 import 'package:immich_mobile/infrastructure/db/text_folding.dart';
 
 /// Everything `AssetWriter.upsertAsset` needs, minus the columns it must
@@ -252,6 +254,33 @@ class AssetWriter {
       'ON CONFLICT(checksum) DO UPDATE SET local_id = excluded.local_id',
       [checksum, localId],
     );
+    _notifyChanged();
+  }
+
+  /// [LocalSyncService._hashAndRecord]'s entry point for a freshly-hashed local
+  /// photo: unlike bare [upsertLocal], [draft] carries the name/dimensions/
+  /// dates/favorite/orientation the platform already handed over at discovery
+  /// time (see `PlatformAsset`), so a genuinely new checksum is never left
+  /// sitting in the timeline with a blank name and an epoch-zero
+  /// (1970-01-01) date until the asset finishes uploading and [recordBackup]
+  /// eventually fills those columns in.
+  ///
+  /// A checksum this device already has a row for — matched against a
+  /// migrated or previously-backed-up remote asset — only ever gets its
+  /// `local_id` touched, via [upsertLocal], exactly as before: that row's
+  /// existing name/dates/labels/scan history came from the richer remote
+  /// side and must never be clobbered by [draft]'s locally-known values.
+  Future<void> upsertLocalDiscovered(String checksum, GalleryAssetDraft draft) async {
+    final existing = await _db
+        .customSelect('SELECT 1 FROM gallery_asset WHERE checksum = ?', variables: [Variable.withString(checksum)])
+        .getSingleOrNull();
+
+    if (existing != null) {
+      await upsertLocal(checksum, draft.localId);
+      return;
+    }
+
+    await upsertAsset(draft);
   }
 
   /// Replaces every `gallery_label` row for [checksum] — even with an empty
@@ -276,6 +305,7 @@ class AssetWriter {
         checksum,
       ]);
     });
+    _notifyChanged();
   }
 
   /// OCR text is stored exactly as given — unfolded. FTS5's `unicode61`
@@ -283,6 +313,7 @@ class AssetWriter {
   /// lose casing/accents a caller might want back for display or snippets.
   Future<void> setOcr(String checksum, String text) async {
     await _db.customStatement('UPDATE gallery_asset SET ocr_text = ? WHERE checksum = ?', [text, checksum]);
+    _notifyChanged();
   }
 
   /// Records that a [kind] ('face' | 'ocr' | 'label') scan completed for
@@ -309,6 +340,7 @@ class AssetWriter {
     };
     final ms = (at ?? DateTime.now()).toUtc().millisecondsSinceEpoch;
     await _db.customStatement('UPDATE gallery_asset SET $column = ? WHERE checksum = ?', [ms, checksum]);
+    _notifyChanged();
   }
 
   /// Reads the four S3 key columns off the row before deleting it — children
@@ -336,6 +368,7 @@ class AssetWriter {
     }..removeWhere((key) => key.isEmpty);
 
     await _db.customStatement('DELETE FROM gallery_asset WHERE checksum = ?', [checksum]);
+    _notifyChanged();
 
     return keys;
   }
@@ -365,6 +398,7 @@ class AssetWriter {
         .join(' ');
 
     await _db.customStatement('UPDATE gallery_asset SET album_tokens = ? WHERE checksum = ?', [tokens, checksum]);
+    _notifyChanged();
   }
 
   /// Adds [albumId] to [checksum]'s `album_tokens` — the write-side
@@ -391,6 +425,7 @@ class AssetWriter {
       tokens.join(' '),
       checksum,
     ]);
+    _notifyChanged();
   }
 
   /// The `PUT /assets` write path (`asset_handler.dart`'s bulk-update
@@ -413,6 +448,7 @@ class AssetWriter {
       ...fields.values,
       checksum,
     ]);
+    _notifyChanged();
   }
 
   /// `gallery_asset` has no involvement — this is the diagnostic
@@ -480,5 +516,11 @@ class AssetWriter {
       'ON CONFLICT(checksum) DO UPDATE SET $updateSet',
       columns.values.toList(),
     );
+    _notifyChanged();
   }
+
+  /// The one signal every `TimelineFactory` query re-fetches on — see
+  /// `GalleryDataChangedEvent`'s doc comment for why this exists at all: none of
+  /// this class's writes are visible to a Drift `.watch()` stream on their own.
+  void _notifyChanged() => EventStream.shared.emit(const GalleryDataChangedEvent());
 }

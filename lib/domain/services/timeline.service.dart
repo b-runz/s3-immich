@@ -233,19 +233,20 @@ class TimelineFactory {
       TimelineService(_rowQuery(origin: TimelineOrigin.map, fetchAll: () => _mapRows(options)));
 
   TimelineQuery _mainQuery() => (
-    bucketSource: () => Stream.fromFuture(
-      _queries.timeline(limit: _kFetchAllLimit).then((rows) => _bucketsFromRows(rows, (r) => r.sortTimeUtcMs)),
+    bucketSource: () => _reactiveBucketStream(
+      () => _queries.timeline(limit: _kFetchAllLimit).then((rows) => _bucketsFromRows(rows, (r) => r.sortTimeUtcMs)),
     ),
     assetSource: (offset, count) async =>
         (await _queries.timeline(limit: count, offset: offset)).map(toDomain).toList(),
     origin: TimelineOrigin.main,
   );
 
-  /// Shared shape for every origin backed by a one-shot "fetch everything
-  /// matching, then bucket/paginate in Dart" query — see [_kFetchAllLimit].
-  /// [fetchAll] is called once per [TimelineQuery] (memoised across both the
-  /// bucket stream and every subsequent page) rather than once per scroll
-  /// step.
+  /// Shared shape for every origin backed by a "fetch everything matching, then
+  /// bucket/paginate in Dart" query — see [_kFetchAllLimit]. [fetchAll] is
+  /// memoised (via [rows]) between calls, but the memo is dropped and [fetchAll]
+  /// re-run every time [GalleryDataChangedEvent] fires (see
+  /// [_reactiveBucketStream]) — otherwise a screen opened before a pull/backup
+  /// landed would show its stale, first-fetched snapshot forever.
   TimelineQuery _rowQuery({
     required TimelineOrigin origin,
     required Future<List<GalleryAssetEntityData>> Function() fetchAll,
@@ -255,10 +256,29 @@ class TimelineFactory {
     Future<List<GalleryAssetEntityData>> rows() => cached ??= fetchAll();
 
     return (
-      bucketSource: () => Stream.fromFuture(rows().then((r) => _bucketsFromRows(r, timeMs))),
+      bucketSource: () => _reactiveBucketStream(() => rows().then((r) => _bucketsFromRows(r, timeMs)), onChanged: () {
+        cached = null;
+      }),
       assetSource: (offset, count) async => (await rows()).skip(offset).take(count).map(toDomain).toList(),
       origin: origin,
     );
+  }
+
+  /// Every DB-backed [TimelineQuery.bucketSource] shares this shape: yield
+  /// [fetchBuckets]'s current result immediately, then yield it again every time
+  /// [GalleryDataChangedEvent] fires. None of `AssetWriter`'s or
+  /// `GallerySyncService.pull()`'s writes are visible to a Drift `.watch()`
+  /// stream (see `asset.service.dart`'s `watchAsset` doc comment) — this global
+  /// event is the only signal that a write happened at all, so every timeline
+  /// origin re-fetches on it rather than staying pinned to whatever the screen
+  /// saw on its very first build. [onChanged] runs before the re-fetch, for
+  /// [_rowQuery] to drop its memoised [rows] future first.
+  Stream<List<Bucket>> _reactiveBucketStream(Future<List<Bucket>> Function() fetchBuckets, {void Function()? onChanged}) async* {
+    yield await fetchBuckets();
+    yield* EventStream.shared.where<GalleryDataChangedEvent>().asyncMap((_) {
+      onChanged?.call();
+      return fetchBuckets();
+    });
   }
 
   TimelineQuery _emptyQuery(TimelineOrigin origin) => (

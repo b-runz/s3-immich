@@ -50,7 +50,7 @@ class PersonHandler {
   Future<http.Response> _listPeople() async {
     final rows = await _db
         .customSelect(
-          'SELECT DISTINCT p.person_id, p.name '
+          'SELECT DISTINCT p.person_id, p.name, p.cover_face_id '
           'FROM person p '
           'JOIN gallery_face f ON f.person_id = p.person_id '
           'JOIN gallery_asset a ON a.checksum = f.checksum AND a.visibility = ? '
@@ -59,7 +59,15 @@ class PersonHandler {
         )
         .get();
 
-    final list = rows.map((r) => _personJson(r.read<String>('person_id'), r.read<String>('name'))).toList();
+    final list = rows
+        .map(
+          (r) => _personJson(
+            r.read<String>('person_id'),
+            r.read<String>('name'),
+            r.read<String>('cover_face_id'),
+          ),
+        )
+        .toList();
     return http.Response(
       jsonEncode({'people': list, 'total': list.length, 'hidden': 0}),
       200,
@@ -90,7 +98,7 @@ class PersonHandler {
     }
 
     final rows = await _db.customSelect(
-      'SELECT person_id, name FROM person WHERE person_id = ?',
+      'SELECT person_id, name, cover_face_id FROM person WHERE person_id = ?',
       variables: [Variable.withString(personId)],
     ).get();
     if (rows.isEmpty) {
@@ -99,23 +107,28 @@ class PersonHandler {
 
     final row = rows.first;
     return http.Response(
-      jsonEncode(_personJson(row.read<String>('person_id'), row.read<String>('name'))),
+      jsonEncode(_personJson(row.read<String>('person_id'), row.read<String>('name'), row.read<String>('cover_face_id'))),
       200,
       headers: {'content-type': 'application/json'},
     );
   }
 
-  /// Stable per the spec's "Person ids are stable" section: the crop key is
-  /// keyed by `person_id`, not `face_id`, mirroring the same
-  /// `faces/$personId.jpg` key `ml_worker.service.dart` writes to S3 and
-  /// `DriftPeopleService._toDriftPerson`'s `faceAssetId` computes the same
-  /// way — no `cover_face_id`/thumbnail-key column to read back.
-  Map<String, dynamic> _personJson(String personId, String name) => {
+  /// Stable per the spec's "Person ids are stable" section: a freshly
+  /// created person's crop is keyed by `person_id`
+  /// (`faces/$personId.jpg`, mirroring `ml_worker.service.dart`'s upload and
+  /// `DriftPeopleService._toDriftPerson`'s same fallback) whenever
+  /// [coverFaceId] is empty. But the Task 13 migration carried the *old*
+  /// schema's `person_entity.face_asset_id` verbatim into `cover_face_id`
+  /// for every pre-existing person, and that historical key is not always
+  /// `faces/$personId.jpg` — see `DriftPeopleService._toDriftPerson`'s doc
+  /// comment. Preferring [coverFaceId] whenever it is non-empty is what
+  /// actually resolves to the S3 object that exists for those people.
+  Map<String, dynamic> _personJson(String personId, String name, String coverFaceId) => {
     'id': personId,
     'name': name,
     'isHidden': false,
     'isFavorite': false,
-    'thumbnailPath': '.thumbs/faces/$personId.jpg',
+    'thumbnailPath': '.thumbs/${coverFaceId.isNotEmpty ? coverFaceId : 'faces/$personId.jpg'}',
     'updatedAt': DateTime.fromMillisecondsSinceEpoch(0, isUtc: true).toIso8601String(),
   };
 }

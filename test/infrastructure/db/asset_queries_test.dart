@@ -114,6 +114,34 @@ void main() {
 
       expect(checksums(rows), ['p1-photo']);
     });
+
+    test('an asset with two gallery_face rows for the same person appears once, not duplicated', () async {
+      // Two detections of the same person on one photo (e.g. duplicate/burst
+      // detection) must not multiply that photo in the person's timeline.
+      await writer.upsertAsset(const GalleryAssetDraft(checksum: 'group-photo', sortTimeUtcMs: 10));
+      await db
+          .into(db.galleryFaceEntity)
+          .insert(
+            GalleryFaceEntityCompanion.insert(
+              faceId: 'face-1',
+              checksum: 'group-photo',
+              personId: const Value('p1'),
+            ),
+          );
+      await db
+          .into(db.galleryFaceEntity)
+          .insert(
+            GalleryFaceEntityCompanion.insert(
+              faceId: 'face-2',
+              checksum: 'group-photo',
+              personId: const Value('p1'),
+            ),
+          );
+
+      final rows = await queries.byPerson('p1');
+
+      expect(checksums(rows), ['group-photo']);
+    });
   });
 
   group('searchWithPerson', () {
@@ -314,6 +342,66 @@ void main() {
       final rows = await queries.mapMarkers(onlyFavorites: true);
 
       expect(checksums(rows), ['fav']);
+    });
+  });
+
+  group('byLocation', () {
+    test('excludes an asset outside the bounding box and includes one inside', () async {
+      await writer.upsertAsset(
+        const GalleryAssetDraft(checksum: 'inside', hasLocation: true, latitude: 5, longitude: 5),
+      );
+      await writer.upsertAsset(
+        const GalleryAssetDraft(checksum: 'outside', hasLocation: true, latitude: 50, longitude: 50),
+      );
+
+      final rows = await queries.byLocation(southLat: 0, northLat: 10, westLon: 0, eastLon: 10);
+
+      expect(checksums(rows), ['inside']);
+    });
+
+    test('excludes an asset with no location even inside the bounding box', () async {
+      await writer.upsertAsset(const GalleryAssetDraft(checksum: 'no-location'));
+
+      final rows = await queries.byLocation(southLat: -90, northLat: 90, westLon: -180, eastLon: 180);
+
+      expect(checksums(rows), isNot(contains('no-location')));
+    });
+
+    test('does not require a remote_key — a not-yet-uploaded asset is still findable by GPS', () async {
+      await writer.upsertAsset(
+        const GalleryAssetDraft(checksum: 'local-only', hasLocation: true, latitude: 5, longitude: 5),
+      );
+
+      final rows = await queries.byLocation(southLat: 0, northLat: 10, westLon: 0, eastLon: 10);
+
+      expect(checksums(rows), ['local-only']);
+    });
+
+    test('excludes an asset whose visibility is not timeline', () async {
+      await writer.upsertAsset(
+        const GalleryAssetDraft(checksum: 'archived', hasLocation: true, latitude: 5, longitude: 5, visibility: AssetVisibility.archive),
+      );
+
+      final rows = await queries.byLocation(southLat: 0, northLat: 10, westLon: 0, eastLon: 10);
+
+      expect(checksums(rows), isEmpty);
+    });
+
+    test('a longitude range crossing the antimeridian (westLon > eastLon) wraps around', () async {
+      await writer.upsertAsset(
+        const GalleryAssetDraft(checksum: 'east-of-dateline', hasLocation: true, latitude: 5, longitude: 179),
+      );
+      await writer.upsertAsset(
+        const GalleryAssetDraft(checksum: 'west-of-dateline', hasLocation: true, latitude: 5, longitude: -179),
+      );
+      await writer.upsertAsset(
+        const GalleryAssetDraft(checksum: 'not-near-dateline', hasLocation: true, latitude: 5, longitude: 0),
+      );
+
+      final rows = await queries.byLocation(southLat: 0, northLat: 10, westLon: 170, eastLon: -170);
+
+      expect(checksums(rows), containsAll(['east-of-dateline', 'west-of-dateline']));
+      expect(checksums(rows), isNot(contains('not-near-dateline')));
     });
   });
 

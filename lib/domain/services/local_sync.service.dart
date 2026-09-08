@@ -5,6 +5,8 @@ import 'package:drift/drift.dart';
 import 'package:flutter/foundation.dart';
 import 'package:immich_mobile/constants/constants.dart';
 import 'package:immich_mobile/domain/models/album/local_album.model.dart';
+import 'package:immich_mobile/domain/models/asset/base_asset.model.dart';
+import 'package:immich_mobile/domain/services/local_album.service.dart';
 import 'package:immich_mobile/infrastructure/db/asset_queries.dart';
 import 'package:immich_mobile/infrastructure/db/asset_writer.dart';
 import 'package:immich_mobile/platform/native_sync_api.g.dart';
@@ -19,25 +21,25 @@ import 'package:logging/logging.dart';
 /// left to diff against, the way `git show 442babfa:lib/domain/services/local_sync.service.dart`
 /// did.
 ///
-/// None of that blocks backup or asset discovery: `ForegroundUploadService.getBackupCandidates`'s
-/// doc comment establishes that the backup queue is flat (`backup_state = 0`, unscoped by
-/// device album) under this schema, so [sync] and [fullSync] below already discover, hash and
-/// record every local photo regardless of which device folder it is in, with no help from these
-/// five methods. What they are still useful for — the reason they are implemented rather than
-/// left dead — is responsiveness: `BackupAlbumNotifier.selectAlbum`
-/// (`providers/backup/backup_album.provider.dart`) calls [addAlbum] as a best-effort, on-demand
-/// catch-up for the one album a user just selected, rather than waiting for the next periodic
-/// [sync]/[fullSync] pass to reach it. All five below reduce to that same one operation —
-/// fetch an album's current assets from [NativeSyncApi] and hash-and-record whichever of them
-/// this device does not already have a `gallery_asset` row for (see [_hashAndRecordUnknown]) —
-/// since there is no cheaper, per-album-scoped signal (like the old `getAssetsCountSince` fast
-/// path) left to consult once there is no persisted per-album row count to compare against.
+/// [sync] and [fullSync] only discover, hash and record assets from albums the user has
+/// selected for backup (`BackupSelection.selected`, via [LocalAlbumService.getBackupAlbums]) —
+/// mirroring the pre-rewrite `addAlbum`'s own `backupSelection == selected` guard. An album
+/// left at `none` or set to `excluded` is never enumerated, never hashed, and never written to
+/// `gallery_asset`, exactly as it was before this rewrite: hashing a file is not free (reading
+/// every byte of every WhatsApp/Screenshot/Download asset on the device), and a folder the user
+/// did not choose to back up must not be touched at all, not merely left unbacked-up.
+/// [addAlbum]/[checkAddition]/[fullDiff] reduce to the same one operation — fetch an album's
+/// current assets from [NativeSyncApi] and hash-and-record whichever of them this device does
+/// not already have a `gallery_asset` row for (see [_hashAndRecordUnknown]) — since there is no
+/// cheaper, per-album-scoped signal (like the old `getAssetsCountSince` fast path) left to
+/// consult once there is no persisted per-album row count to compare against.
 /// [removeAlbum] is the one genuine no-op: there is no `local_album` row to delete, and (per
 /// the "S3 is authoritative, the collection only grows" design) a device album disappearing is
 /// never itself a reason to remove any `gallery_asset` row.
 
 class LocalSyncService {
   final NativeSyncApi _nativeSyncApi;
+  final LocalAlbumService _localAlbumService;
 
   /// Unused now that the Android "move to OS trash on delete" feature
   /// (`_syncTrashedAssets`/`processTrashedAssets` below) is gone — see that
@@ -58,12 +60,18 @@ class LocalSyncService {
 
   final Logger _log = Logger("DeviceSyncService");
 
+  /// [localAlbumService] defaults to one built from the same [_nativeSyncApi] this service
+  /// already holds — never a bare `const LocalAlbumService()` (which would construct its own,
+  /// unmocked `NativeSyncApi()` internally) — so a test that injects a fake [NativeSyncApi]
+  /// here has that fake honored by [getBackupAlbums] too.
   LocalSyncService({
     required this._nativeSyncApi,
     required this._assetMediaRepository,
     required this._permissionRepository,
     required DatabaseConnectionUser drift,
-  }) : _drift = drift;
+    LocalAlbumService? localAlbumService,
+  }) : _drift = drift,
+       _localAlbumService = localAlbumService ?? LocalAlbumService(nativeSyncApi: _nativeSyncApi);
 
   Future<void> sync({bool full = false}) async {
     final stopwatch = Stopwatch()..start();
@@ -82,7 +90,11 @@ class LocalSyncService {
       _log.fine("Delta updated: ${delta.updates.length}");
       _log.fine("Delta deleted: ${delta.deletes.length}");
 
-      await _hashAndRecord(delta.updates);
+      final selectedAlbumIds = delta.updates.isEmpty ? const <String>{} : await _selectedAlbumIds();
+      final backedUpUpdates = delta.updates
+          .where((asset) => (delta.assetAlbums[asset.id] ?? const []).any(selectedAlbumIds.contains))
+          .toList();
+      await _hashAndRecord(backedUpUpdates);
       await _forgetDeleted(delta.deletes);
 
       await _nativeSyncApi.checkpointSync();
@@ -94,23 +106,22 @@ class LocalSyncService {
     }
   }
 
-  /// A from-scratch discovery pass: every asset in every device album,
-  /// deduplicated by id, run through the same [_hashAndRecord] pipeline
-  /// [sync]'s delta path uses. Unlike the pre-rewrite `fullSync`
-  /// (`git show 442babfa:lib/domain/services/local_sync.service.dart`), this
-  /// does not persist `LocalAlbum` metadata at all — see
-  /// `_albumDiffingDeferred`'s doc comment — it only needs
-  /// `NativeSyncApi.getAlbums`/`getAssetsForAlbum` as a way to enumerate
-  /// every device photo, since there is no per-album backup gate left to
-  /// honor.
+  /// A from-scratch discovery pass: every asset in every device album the user has selected
+  /// for backup (`BackupSelection.selected`), deduplicated by id, run through the same
+  /// [_hashAndRecord] pipeline [sync]'s delta path uses. Unlike the pre-rewrite `fullSync`
+  /// (`git show 442babfa:lib/domain/services/local_sync.service.dart`), this does not persist
+  /// `LocalAlbum` metadata at all — see `_albumDiffingDeferred`'s doc comment — it only needs
+  /// `NativeSyncApi.getAssetsForAlbum` as a way to enumerate the photos in each selected album.
+  /// An album at `none` or `excluded` is skipped outright — never even asked for its asset
+  /// list — so it is never hashed and never written to `gallery_asset`.
   Future<void> fullSync() async {
     final stopwatch = Stopwatch()..start();
     try {
-      final deviceAlbums = await _nativeSyncApi.getAlbums();
+      final backupAlbums = await _localAlbumService.getBackupAlbums();
       final seenIds = <String>{};
       final allAssets = <PlatformAsset>[];
 
-      for (final album in deviceAlbums) {
+      for (final album in backupAlbums) {
         if (album.assetCount <= 0) {
           continue;
         }
@@ -132,6 +143,14 @@ class LocalSyncService {
     }
   }
 
+  /// The set of device album ids the user has selected for backup — [sync]'s delta path uses
+  /// this to filter `SyncDelta.assetAlbums` down to changes in a backed-up album, the same
+  /// selection [fullSync] enumerates directly via [LocalAlbumService.getBackupAlbums].
+  Future<Set<String>> _selectedAlbumIds() async {
+    final albums = await _localAlbumService.getBackupAlbums();
+    return albums.map((a) => a.id).toSet();
+  }
+
   /// The checksum-during-discovery rule itself (see the design spec's
   /// Identity section): every asset native reports as new/changed is hashed
   /// right here, before anything is written to `gallery_asset` — there is no
@@ -149,12 +168,16 @@ class LocalSyncService {
   /// That two-phase shape is gone: this method hashes first and only ever
   /// calls a writer once the hash is known.
   ///
-  /// A hash that comes back non-null gets a minimal
-  /// `AssetWriter.upsertLocal` row (checksum + local_id only — see that
-  /// method's doc comment for why it deliberately stays this narrow, and why
-  /// that narrowness is exactly what makes it safe to call on a re-sync of
-  /// an asset that might already be backed up: it never touches any other
-  /// column). A hash that fails outright calls
+  /// A hash that comes back non-null gets recorded via
+  /// `AssetWriter.upsertLocalDiscovered`, built from this same [PlatformAsset]
+  /// (name, dimensions, dates, favorite, orientation) — not the bare
+  /// `AssetWriter.upsertLocal` (checksum + local_id only) this used to call
+  /// directly, which left a genuinely new local photo sitting in the
+  /// timeline with a blank name and an epoch-zero (1970-01-01) date until it
+  /// finished uploading. `upsertLocalDiscovered` still only ever touches
+  /// `local_id` for a checksum this device already has a row for — see its
+  /// own doc comment — so a richer migrated/remote row is never clobbered by
+  /// this locally-known metadata. A hash that fails outright calls
   /// `AssetWriter.recordImportFailure` instead — the diagnostic path the
   /// design spec calls for ("a photo that cannot be hashed... must not be
   /// silent").
@@ -162,10 +185,10 @@ class LocalSyncService {
   /// `allowNetworkAccess: true` unconditionally: the pre-rewrite
   /// `HashService._processBatch` only allowed a network fetch (e.g. to
   /// materialize an iCloud-only original before hashing it) when the asset's
-  /// device album had `backupSelection == BackupSelection.selected` — under
-  /// this schema the backup queue is flat (see `_albumDiffingDeferred`'s doc
-  /// comment) so every local photo is a backup candidate, and there is no
-  /// narrower gate left to condition this on.
+  /// device album had `backupSelection == BackupSelection.selected` — every
+  /// asset [sync]/[fullSync] ever hand this method has already passed that
+  /// same selected-album gate (see the class doc comment), so there is no
+  /// narrower condition left to check here.
   ///
   /// Batches at `kBatchHashFileLimit`, mirroring the pre-rewrite
   /// `HashService._hashAssets`'s batching — the native call itself
@@ -178,17 +201,49 @@ class LocalSyncService {
 
     for (var i = 0; i < assets.length; i += kBatchHashFileLimit) {
       final batch = assets.sublist(i, min(i + kBatchHashFileLimit, assets.length));
+      final byId = {for (final asset in batch) asset.id: asset};
       final results = await _nativeSyncApi.hashAssets(batch.map((a) => a.id).toList(), allowNetworkAccess: true);
 
       for (final result in results) {
         if (result.hash != null) {
-          await _writer.upsertLocal(result.hash!, result.assetId);
+          final asset = byId[result.assetId];
+          if (asset == null) {
+            await _writer.upsertLocal(result.hash!, result.assetId);
+          } else {
+            await _writer.upsertLocalDiscovered(result.hash!, _draftFor(asset, result.hash!));
+          }
         } else {
           _log.warning("Failed to hash local asset ${result.assetId}: ${result.error ?? "unknown"}");
           await _writer.recordImportFailure(result.assetId, result.error ?? "unknown");
         }
       }
     }
+  }
+
+  /// [PlatformAsset.createdAt]/[PlatformAsset.updatedAt] are epoch *seconds*
+  /// (see `LocalAlbumService._toLocalAsset`'s own `tryFromSecondsSinceEpoch`
+  /// use of the same fields) — `gallery_asset`'s `sort_time_utc_ms`/
+  /// `file_modified_utc_ms` are epoch milliseconds, so both are scaled by
+  /// 1000 here. A `null` `updatedAt` falls back to `createdAt`, matching
+  /// `LocalAlbumService`'s own fallback for the same gap.
+  GalleryAssetDraft _draftFor(PlatformAsset asset, String checksum) {
+    final hasLocation = asset.latitude != null && asset.longitude != null;
+    return GalleryAssetDraft(
+      checksum: checksum,
+      type: AssetType.values.elementAtOrNull(asset.type) ?? AssetType.other,
+      name: asset.name,
+      localId: asset.id,
+      width: asset.width ?? 0,
+      height: asset.height ?? 0,
+      durationMs: asset.durationMs,
+      orientation: asset.orientation,
+      sortTimeUtcMs: (asset.createdAt ?? 0) * 1000,
+      fileModifiedUtcMs: (asset.updatedAt ?? asset.createdAt ?? 0) * 1000,
+      latitude: asset.latitude ?? 0.0,
+      longitude: asset.longitude ?? 0.0,
+      hasLocation: hasLocation,
+      isFavorite: asset.isFavorite,
+    );
   }
 
   /// A device-reported deletion doesn't necessarily mean the photo is gone
@@ -218,7 +273,7 @@ class LocalSyncService {
   Future<void> addAlbum(LocalAlbum album) async {
     try {
       _log.fine("Adding device album ${album.name}");
-      if (album.assetCount > 0) {
+      if (album.assetCount > 0 && album.backupSelection == BackupSelection.selected) {
         final assets = await _nativeSyncApi.getAssetsForAlbum(album.id);
         await _hashAndRecordUnknown(assets);
       }

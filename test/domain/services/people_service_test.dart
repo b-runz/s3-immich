@@ -113,10 +113,10 @@ void main() {
   });
 
   group('getAllPeople', () {
-    test('returns a person with name, faceAssetId, and the cover face\'s bounding box', () async {
+    test('a person with no cover_face_id gets faceAssetId derived from their own person_id', () async {
       await writer.upsertAsset(const GalleryAssetDraft(checksum: 'c1', remoteKey: 'r1'));
       await insertFace('face-1', 'c1', personId: 'p1', x1: 10, y1: 20, x2: 30, y2: 40);
-      await insertPerson('p1', name: 'Alice', coverFaceId: 'face-1', isConfirmed: true);
+      await insertPerson('p1', name: 'Alice', coverFaceId: '', isConfirmed: true);
 
       final people = await service.getAllPeople();
 
@@ -125,6 +125,34 @@ void main() {
       expect(person.id, 'p1');
       expect(person.name, 'Alice');
       expect(person.faceAssetId, 'faces/p1.jpg');
+    });
+
+    test(
+      'a person migrated with a legacy cover_face_id keeps pointing at the object that was actually uploaded',
+      () async {
+        // Task 13 migration carried the old face_asset_id verbatim into
+        // cover_face_id — for this person it names a different uuid than
+        // their own person_id, mirroring real migrated data. Recomputing
+        // faceAssetId from person_id instead would 404 against S3 and show
+        // a blank avatar even though a crop genuinely exists.
+        await writer.upsertAsset(const GalleryAssetDraft(checksum: 'c1', remoteKey: 'r1'));
+        await insertFace('face-1', 'c1', personId: 'p1');
+        await insertPerson('p1', name: 'Bob', coverFaceId: 'faces/legacy-uuid.jpg');
+
+        final people = await service.getAllPeople();
+
+        expect(people.single.faceAssetId, 'faces/legacy-uuid.jpg');
+      },
+    );
+
+    test('the cover face\'s bounding box still joins off cover_face_id when it names a real face_id', () async {
+      await writer.upsertAsset(const GalleryAssetDraft(checksum: 'c1', remoteKey: 'r1'));
+      await insertFace('face-1', 'c1', personId: 'p1', x1: 10, y1: 20, x2: 30, y2: 40);
+      await insertPerson('p1', name: 'Alice', coverFaceId: 'face-1', isConfirmed: true);
+
+      final people = await service.getAllPeople();
+
+      final person = people.single;
       expect(person.faceBboxX1, 10);
       expect(person.faceBboxY1, 20);
       expect(person.faceBboxX2, 30);

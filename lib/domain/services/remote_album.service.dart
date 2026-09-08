@@ -120,9 +120,16 @@ class RemoteAlbumService {
     return query.watchSingleOrNull().asyncMap((row) => row == null ? null : _toDomain(row));
   }
 
+  /// Renders every album at once, so — unlike [get] — this fetches every
+  /// album-tagged asset in a single scan via [_allMembersByAlbum] rather
+  /// than calling [_toDomain]'s per-album fallback once per row: N albums
+  /// used to mean N calls to [AssetQueries.byAlbumId], each one a full
+  /// `LIKE` scan over `gallery_asset` (see that method's doc comment), for a
+  /// combined cost of N table scans to render one list.
   Future<List<RemoteAlbum>> getAll() async {
     final rows = await _drift.albumEntity.select().get();
-    return Future.wait(rows.map(_toDomain));
+    final membersByAlbum = await _allMembersByAlbum();
+    return Future.wait(rows.map((row) => _toDomain(row, members: membersByAlbum[row.albumId])));
   }
 
   Future<RemoteAlbum?> get(String albumId) async {
@@ -467,16 +474,17 @@ class RemoteAlbumService {
       return [];
     }
 
+    final membersByAlbum = await _allMembersByAlbum();
     final withDate = <(RemoteAlbum, int)>[];
     final empty = <RemoteAlbum>[];
 
     for (final album in albums) {
-      final members = await _queries.byAlbumId(album.id, limit: _kFetchAllLimit);
+      final members = membersByAlbum[album.id] ?? const [];
       if (members.isEmpty) {
         empty.add(album);
         continue;
       }
-      // `byAlbumId` orders by `sort_time_utc_ms DESC`: first = newest (`end`), last = oldest (`start`).
+      // Ordered newest-first, same as `AssetQueries.byAlbumId`: first = newest (`end`), last = oldest (`start`).
       final ms = aggregation == AssetDateAggregation.start ? members.last.sortTimeUtcMs : members.first.sortTimeUtcMs;
       withDate.add((album, ms));
     }
@@ -486,8 +494,14 @@ class RemoteAlbumService {
     return [...withDate.map((e) => e.$1), ...empty];
   }
 
-  Future<RemoteAlbum> _toDomain(AlbumEntityData row) async {
-    final members = await _queries.byAlbumId(row.albumId, limit: _kFetchAllLimit);
+  /// [members] lets a batch caller ([getAll]) pass in the row's slice of an
+  /// already-fetched [_allMembersByAlbum] map instead of triggering another
+  /// [AssetQueries.byAlbumId] scan; a single-album caller ([get],
+  /// [watchAlbum]) omits it and this falls back to fetching just that one
+  /// album's members, which is the right-sized query when only one album is
+  /// needed.
+  Future<RemoteAlbum> _toDomain(AlbumEntityData row, {List<_AlbumMember>? members}) async {
+    final resolved = members ?? await _membersFor(row.albumId);
     return RemoteAlbum(
       id: row.albumId,
       name: row.name,
@@ -496,13 +510,55 @@ class RemoteAlbumService {
       description: '',
       createdAt: _unpersistedTimestamp,
       updatedAt: _unpersistedTimestamp,
-      thumbnailAssetId: members.isEmpty ? null : members.first.remoteKey,
+      thumbnailAssetId: resolved.isEmpty ? null : resolved.first.remoteKey,
       isActivityEnabled: false,
       order: AlbumAssetOrder.desc,
-      assetCount: members.length,
+      assetCount: resolved.length,
       isShared: false,
     );
   }
+
+  Future<List<_AlbumMember>> _membersFor(String albumId) async {
+    final rows = await _queries.byAlbumId(albumId, limit: _kFetchAllLimit);
+    return rows.map((r) => _AlbumMember(remoteKey: r.remoteKey, sortTimeUtcMs: r.sortTimeUtcMs)).toList();
+  }
+
+  /// One scan of every album-tagged asset (`WHERE album_tokens != ''`),
+  /// bucketed by album id in Dart — the batched alternative to calling
+  /// [AssetQueries.byAlbumId] once per album. Each row's `album_tokens` can
+  /// name more than one album, so a single row can land in more than one
+  /// bucket. Ordered `sort_time_utc_ms DESC` up front so each bucket comes
+  /// out newest-first without a separate per-album sort, matching
+  /// `byAlbumId`'s own ordering.
+  Future<Map<String, List<_AlbumMember>>> _allMembersByAlbum() async {
+    final rows = await _drift
+        .customSelect(
+          "SELECT remote_key, sort_time_utc_ms, album_tokens FROM gallery_asset "
+          "WHERE album_tokens != '' ORDER BY sort_time_utc_ms DESC",
+        )
+        .get();
+
+    final byAlbum = <String, List<_AlbumMember>>{};
+    for (final row in rows) {
+      final member = _AlbumMember(
+        remoteKey: row.read<String>('remote_key'),
+        sortTimeUtcMs: row.read<int>('sort_time_utc_ms'),
+      );
+      for (final albumId in row.read<String>('album_tokens').split(' ')) {
+        if (albumId.isEmpty) {
+          continue;
+        }
+        (byAlbum[albumId] ??= []).add(member);
+      }
+    }
+    return byAlbum;
+  }
+}
+
+class _AlbumMember {
+  final String remoteKey;
+  final int sortTimeUtcMs;
+  const _AlbumMember({required this.remoteKey, required this.sortTimeUtcMs});
 }
 
 DateTime _epochMs(int ms) => DateTime.fromMillisecondsSinceEpoch(ms, isUtc: true);

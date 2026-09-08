@@ -113,10 +113,20 @@ class DriftPeopleService {
       updatedAt: _unpersistedTimestamp,
       ownerId: '',
       name: person.name,
-      // Stable per the spec's "Person ids are stable" section: the crop key
-      // is keyed by person_id, not face_id, mirroring the same
-      // 'faces/$personId.jpg' key `ml_worker.service.dart` writes to S3.
-      faceAssetId: 'faces/${person.personId}.jpg',
+      // `cover_face_id` is empty for every person `ml_worker.service.dart`/
+      // `person_clustering.dart` create going forward — those write the crop
+      // straight to `faces/$personId.jpg`, so deriving that same key from
+      // `person_id` is correct for them. But the Task 13 migration carried
+      // the *old* schema's `person_entity.face_asset_id` verbatim into this
+      // column for every pre-existing person, and that value is not always
+      // `faces/$personId.jpg` — the old app sometimes keyed a person's crop
+      // by the id of the face that first created it (or, if cropping failed,
+      // by the source photo's own key). Recomputing the key from personId
+      // for those rows points at an S3 object that was never uploaded —
+      // silently blank avatars for anyone whose historical crop key differs
+      // from their person id. Preferring the migrated value whenever it is
+      // non-empty is what actually resolves to the object that exists.
+      faceAssetId: person.coverFaceId.isNotEmpty ? person.coverFaceId : 'faces/${person.personId}.jpg',
       isFavorite: false,
       isHidden: false,
       color: null,

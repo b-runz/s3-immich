@@ -16,6 +16,7 @@ void main() {
   late MockNativeSyncApi nativeSyncApi;
   late MockAssetMediaRepository assetMediaRepository;
   late MockPermissionRepository permissionRepository;
+  late MockLocalAlbumService localAlbumService;
   late LocalSyncService sut;
 
   PlatformAsset platformAsset(String id) => PlatformAsset(
@@ -28,6 +29,9 @@ void main() {
     playbackStyle: PlatformAssetPlaybackStyle.image,
   );
 
+  LocalAlbum backupAlbum(String id) =>
+      LocalAlbum(id: id, name: id, updatedAt: DateTime.timestamp(), backupSelection: BackupSelection.selected);
+
   setUp(() async {
     db = Drift(DatabaseConnection(NativeDatabase.memory(), closeStreamsSynchronously: true));
     await ensureFts(db);
@@ -35,15 +39,21 @@ void main() {
     nativeSyncApi = MockNativeSyncApi();
     assetMediaRepository = MockAssetMediaRepository();
     permissionRepository = MockPermissionRepository();
+    localAlbumService = MockLocalAlbumService();
 
     when(() => nativeSyncApi.shouldFullSync()).thenAnswer((_) async => false);
     when(() => nativeSyncApi.checkpointSync()).thenAnswer((_) async {});
+    // Most tests below exercise one album ('album-1') already selected for backup — the
+    // per-album gate this test file exists to cover. Tests of the gate itself (an
+    // unselected/excluded album) override this stub.
+    when(() => localAlbumService.getBackupAlbums()).thenAnswer((_) async => [backupAlbum('album-1')]);
 
     sut = LocalSyncService(
       nativeSyncApi: nativeSyncApi,
       assetMediaRepository: assetMediaRepository,
       permissionRepository: permissionRepository,
       drift: db,
+      localAlbumService: localAlbumService,
     );
   });
 
@@ -68,8 +78,12 @@ void main() {
   group('sync — checksum during discovery', () {
     test('a successfully hashed new asset gets a minimal gallery_asset row via upsertLocal', () async {
       when(() => nativeSyncApi.getMediaChanges()).thenAnswer(
-        (_) async =>
-            SyncDelta(hasChanges: true, updates: [platformAsset('local-1')], deletes: [], assetAlbums: {}),
+        (_) async => SyncDelta(
+          hasChanges: true,
+          updates: [platformAsset('local-1')],
+          deletes: [],
+          assetAlbums: {'local-1': ['album-1']},
+        ),
       );
       when(
         () => nativeSyncApi.hashAssets(['local-1'], allowNetworkAccess: true),
@@ -89,8 +103,12 @@ void main() {
 
     test('a photo that cannot be hashed gets no gallery_asset row, only an import_failure entry', () async {
       when(() => nativeSyncApi.getMediaChanges()).thenAnswer(
-        (_) async =>
-            SyncDelta(hasChanges: true, updates: [platformAsset('local-2')], deletes: [], assetAlbums: {}),
+        (_) async => SyncDelta(
+          hasChanges: true,
+          updates: [platformAsset('local-2')],
+          deletes: [],
+          assetAlbums: {'local-2': ['album-1']},
+        ),
       );
       when(() => nativeSyncApi.hashAssets(['local-2'], allowNetworkAccess: true)).thenAnswer(
         (_) async => [HashResult(assetId: 'local-2', error: 'permission denied')],
@@ -108,8 +126,12 @@ void main() {
 
     test('a repeated failure for the same local id bumps attempts instead of duplicating the row', () async {
       when(() => nativeSyncApi.getMediaChanges()).thenAnswer(
-        (_) async =>
-            SyncDelta(hasChanges: true, updates: [platformAsset('local-3')], deletes: [], assetAlbums: {}),
+        (_) async => SyncDelta(
+          hasChanges: true,
+          updates: [platformAsset('local-3')],
+          deletes: [],
+          assetAlbums: {'local-3': ['album-1']},
+        ),
       );
       when(
         () => nativeSyncApi.hashAssets(['local-3'], allowNetworkAccess: true),
@@ -165,11 +187,11 @@ void main() {
     });
   });
 
-  group('fullSync — checksum during discovery, no album persistence needed', () {
-    test('discovers and hashes every asset across every device album, deduplicated', () async {
+  group('fullSync — checksum during discovery, gated by backup selection', () {
+    test('discovers and hashes every asset across every backup-selected album, deduplicated', () async {
       when(
-        () => nativeSyncApi.getAlbums(),
-      ).thenAnswer((_) async => [PlatformAlbum(id: 'album-1', name: 'A', isCloud: false, assetCount: 2)]);
+        () => localAlbumService.getBackupAlbums(),
+      ).thenAnswer((_) async => [backupAlbum('album-1').copyWith(assetCount: 2)]);
       when(
         () => nativeSyncApi.getAssetsForAlbum('album-1'),
       ).thenAnswer((_) async => [platformAsset('local-6'), platformAsset('local-7')]);
@@ -182,11 +204,43 @@ void main() {
       expect((await assetByLocalId('local-6'))!.read<String>('checksum'), 'cs-6');
       expect((await assetByLocalId('local-7'))!.read<String>('checksum'), 'cs-7');
     });
+
+    test('an album that is not selected for backup is never asked for its assets', () async {
+      // getBackupAlbums() already filters to BackupSelection.selected — an unselected
+      // ('none') or excluded album never appears in its result, so fullSync has nothing
+      // to iterate for it.
+      when(() => localAlbumService.getBackupAlbums()).thenAnswer((_) async => []);
+
+      await sut.fullSync();
+
+      verifyNever(() => nativeSyncApi.getAssetsForAlbum(any()));
+      verifyNever(() => nativeSyncApi.hashAssets(any(), allowNetworkAccess: any(named: 'allowNetworkAccess')));
+    });
+  });
+
+  group('sync — delta path is also gated by backup selection', () {
+    test('an asset whose album is not selected for backup is never hashed', () async {
+      when(() => localAlbumService.getBackupAlbums()).thenAnswer((_) async => [backupAlbum('album-1')]);
+      when(() => nativeSyncApi.getMediaChanges()).thenAnswer(
+        (_) async => SyncDelta(
+          hasChanges: true,
+          updates: [platformAsset('local-whatsapp')],
+          deletes: [],
+          // 'album-99' (e.g. WhatsApp Images) is not in getBackupAlbums()'s result.
+          assetAlbums: {'local-whatsapp': ['album-99']},
+        ),
+      );
+
+      await sut.sync();
+
+      expect(await assetByLocalId('local-whatsapp'), isNull);
+      verifyNever(() => nativeSyncApi.hashAssets(any(), allowNetworkAccess: any(named: 'allowNetworkAccess')));
+    });
   });
 
   group('device-album diffing — on-demand catch-up, no persisted per-album state', () {
     test('addAlbum hashes and records every asset the platform reports for that album', () async {
-      final album = LocalAlbum(id: 'album-1', name: 'A', updatedAt: DateTime.timestamp(), assetCount: 2);
+      final album = backupAlbum('album-1').copyWith(assetCount: 2);
 
       when(
         () => nativeSyncApi.getAssetsForAlbum('album-1'),
@@ -205,7 +259,7 @@ void main() {
       await db.customStatement(
         "INSERT INTO gallery_asset (checksum, local_id, remote_key) VALUES ('cs-known', 'local-10', '')",
       );
-      final album = LocalAlbum(id: 'album-2', name: 'B', updatedAt: DateTime.timestamp(), assetCount: 1);
+      final album = backupAlbum('album-2').copyWith(assetCount: 1);
 
       when(
         () => nativeSyncApi.getAssetsForAlbum('album-2'),
@@ -213,6 +267,20 @@ void main() {
 
       await sut.addAlbum(album);
 
+      verifyNever(() => nativeSyncApi.hashAssets(any(), allowNetworkAccess: any(named: 'allowNetworkAccess')));
+    });
+
+    test('addAlbum does nothing for an album that is not selected for backup', () async {
+      final album = LocalAlbum(
+        id: 'album-13',
+        name: 'WhatsApp Images',
+        updatedAt: DateTime.timestamp(),
+        assetCount: 5,
+      );
+
+      await sut.addAlbum(album);
+
+      verifyNever(() => nativeSyncApi.getAssetsForAlbum(any()));
       verifyNever(() => nativeSyncApi.hashAssets(any(), allowNetworkAccess: any(named: 'allowNetworkAccess')));
     });
 

@@ -48,10 +48,13 @@ class AssetQueries {
 
   /// The `gallery_face` join, not a token match — see the spec's "People are
   /// relational, not tokenised" section for why `person_tokens` does not
-  /// exist.
+  /// exist. `DISTINCT` matters here: a person can have more than one
+  /// `gallery_face` row on the same asset (e.g. duplicate/burst face
+  /// detection), and a plain join would surface that photo more than once
+  /// in the person's timeline.
   Future<List<GalleryAssetEntityData>> byPerson(String personId, {int limit = 200}) {
     return _rawQuery(
-      'SELECT a.* FROM gallery_asset a JOIN gallery_face f ON f.checksum = a.checksum '
+      'SELECT DISTINCT a.* FROM gallery_asset a JOIN gallery_face f ON f.checksum = a.checksum '
       'WHERE f.person_id = ? ORDER BY a.sort_time_utc_ms DESC LIMIT ?',
       [Variable.withString(personId), Variable.withInt(limit)],
     );
@@ -161,6 +164,43 @@ class AssetQueries {
                             t.longitude.isSmallerOrEqualValue(northeast.longitude)));
             }
 
+            return condition;
+          })
+          ..limit(limit))
+        .get();
+  }
+
+  /// The place/bounding-box GPS search `SearchHandler._search()` merges
+  /// alongside its FTS text match: every located asset (backed-up or still
+  /// local-only) whose lat/lon falls inside the box a Nominatim place name
+  /// resolved to. `WHERE has_location = 1 AND visibility = 0 AND latitude
+  /// BETWEEN ? AND ? [AND longitude BETWEEN ? AND ?]`. Unlike [mapMarkers]
+  /// this does not require a `remote_key` — a map pin's id must presign as an
+  /// S3 key, but a place search should surface a not-yet-uploaded photo's GPS
+  /// match the same as a backed-up one. This is a coarse pre-filter only:
+  /// the caller still tests each row against the place's actual polygon
+  /// geometry, since a bounding box alone over-matches for a territory that
+  /// crosses the antimeridian (see `NominatimPlace.containsPoint`'s doc
+  /// comment). Longitude wraparound (`westLon > eastLon`) is handled the same
+  /// way [mapMarkers] handles it.
+  Future<List<GalleryAssetEntityData>> byLocation({
+    required double southLat,
+    required double northLat,
+    required double westLon,
+    required double eastLon,
+    int limit = 10000,
+  }) {
+    return (_db.select(_assets)
+          ..where((t) {
+            Expression<bool> condition =
+                t.hasLocation.equals(true) &
+                t.visibility.equalsValue(AssetVisibility.timeline) &
+                t.latitude.isBetweenValues(southLat, northLat);
+            condition =
+                condition &
+                (westLon <= eastLon
+                    ? t.longitude.isBetweenValues(westLon, eastLon)
+                    : (t.longitude.isBiggerOrEqualValue(westLon) | t.longitude.isSmallerOrEqualValue(eastLon)));
             return condition;
           })
           ..limit(limit))

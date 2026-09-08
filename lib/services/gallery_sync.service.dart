@@ -4,6 +4,8 @@ import 'package:drift/drift.dart';
 import 'package:minio_new/minio.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
+import 'package:immich_mobile/domain/models/events.model.dart';
+import 'package:immich_mobile/domain/utils/event_stream.dart';
 import 'package:immich_mobile/infrastructure/db/asset_queries.dart';
 import 'package:immich_mobile/infrastructure/db/asset_writer.dart';
 import 'package:immich_mobile/services/s3/s3_service.dart';
@@ -144,6 +146,7 @@ class GallerySyncService {
           await _db.customStatement('INSERT OR IGNORE INTO $table SELECT * FROM remote.$table');
         }
 
+        EventStream.shared.emit(const GalleryDataChangedEvent());
         return PullOutcome.unioned;
       } catch (_) {
         return PullOutcome.failed;

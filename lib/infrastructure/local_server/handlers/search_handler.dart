@@ -25,25 +25,25 @@ import 'package:immich_mobile/utils/nominatim.dart';
 /// `LIKE` scans across `asset_label_entity`/`asset_fts`/`remote_asset_entity`
 /// (all deleted with the old schema; see
 /// `git show 442babfa:lib/infrastructure/local_server/handlers/search_handler.dart`
-/// for that shape). Deliberately narrower than the old handler in one way:
-/// the old handler also merged in a Nominatim place/bounding-box GPS search
-/// (e.g. "Paris" matching photos geotagged there) directly into search
-/// results — `AssetQueries` has no query that joins free text with a
-/// lat/lon range (Task 6's fixed SQL surface doesn't grow one for this), so
-/// that merge is not reproduced. The place-name lookup itself survives as
-/// [placeSuggestions] — an advisory "did you mean" list, same as
-/// [semanticSuggestions] below, never blended into results.
+/// for that shape). A Nominatim place/bounding-box GPS search (e.g. "Paris"
+/// matching photos geotagged there) is merged in alongside the FTS match, the
+/// same way the old handler did — see [_searchByBbox] — now backed by
+/// [AssetQueries.byLocation] instead of a per-column `remote_exif_entity`/
+/// `local_asset_entity` scan.
 ///
 /// [SmartSearchDto]/[MetadataSearchDto] carry a lot of fields this fork's
-/// fixed SQL surface has no matching filter for (location/camera/rating/
-/// tags/date range/isNotInAlbum/media type/visibility-beyond-timeline) —
-/// those are read off the body but intentionally not applied, the same
-/// "no caller reads it, but no invented persistence either" contract
-/// `asset_handler.dart`'s class doc comment documents for its own DTO gaps.
-/// Only free text (`query`/`originalFileName`/`description`/`ocr` — the drift
-/// search page only ever sets one of these per search) and `personIds`
-/// (first id only — [AssetQueries.byPerson]/[searchWithPerson] take a single
-/// person) are wired up.
+/// fixed SQL surface has no matching filter for (structured location filters
+/// like `city`/`state`/`country`, camera/rating/tags/date range/
+/// isNotInAlbum/media type/visibility-beyond-timeline) — those are read off
+/// the body but intentionally not applied, the same "no caller reads it, but
+/// no invented persistence either" contract `asset_handler.dart`'s class doc
+/// comment documents for its own DTO gaps. Only free text (`query`/
+/// `originalFileName`/`description`/`ocr` — the drift search page only ever
+/// sets one of these per search) and `personIds` (first id only —
+/// [AssetQueries.byPerson]/[searchWithPerson] take a single person) are
+/// wired up — free text additionally drives the Nominatim place/bbox merge
+/// above, which is a text-query feature, not one of these unapplied
+/// structured filters.
 class SearchHandler {
   // local_api_client.dart builds a fresh SearchHandler for every /search/*
   // call (i.e. every debounced keystroke), so the default client must be
@@ -83,6 +83,13 @@ class SearchHandler {
       return _emptyResult();
     }
 
+    // Start the place/GPS lookup concurrently with the FTS/person query below
+    // — Nominatim is a third-party network call and must not serialize behind
+    // (or block) the local DB query.
+    final bboxFuture = freeText != null && freeText.isNotEmpty
+        ? _searchByBbox(freeText)
+        : Future.value(const <GalleryAssetEntityData>[]);
+
     List<GalleryAssetEntityData> rows;
     try {
       if (personId != null && freeText != null && freeText.isNotEmpty) {
@@ -97,7 +104,27 @@ class SearchHandler {
       return _emptyResult();
     }
 
-    final items = rows.map(_rowToJson).toList();
+    final seenChecksums = <String>{};
+    final items = <Map<String, dynamic>>[];
+    for (final row in rows) {
+      if (seenChecksums.add(row.checksum)) {
+        items.add(_rowToJson(row));
+      }
+    }
+
+    // Merge place-based GPS results, skipping checksums already found by the
+    // FTS match above. Bounded wait: Nominatim must never be allowed to stall
+    // results the local DB already has ready.
+    try {
+      for (final row in await bboxFuture.timeout(_bboxTimeout)) {
+        if (seenChecksums.add(row.checksum)) {
+          items.add(_rowToJson(row));
+        }
+      }
+    } on TimeoutException {
+      _log.info('Place bbox lookup for "$freeText" exceeded ${_bboxTimeout.inSeconds}s, returning without it');
+    }
+
     _log.info('Search: query=$freeText personId=$personId items=${items.length}');
     return _assetResult(items);
   }
@@ -232,6 +259,72 @@ class SearchHandler {
       return 0;
     }
     return dot / (sqrt(na) * sqrt(nb));
+  }
+
+  // ── Place / bounding-box search ───────────────────────────────────────────
+  //
+  // Merged into `_search()` alongside the FTS match (see above). Resolves
+  // [query] via Nominatim, requires an exact name match (so a short/partial
+  // query like "cat" doesn't spuriously resolve to "Catalunya" and surface
+  // every photo geotagged there), then asks [AssetQueries.byLocation] for
+  // every located asset inside the place's bounding box before narrowing to
+  // its actual polygon geometry — see `NominatimPlace.containsPoint`'s doc
+  // comment for why the bbox alone isn't enough for a place whose territory
+  // crosses the antimeridian (e.g. Russia, Fiji).
+
+  static const _bboxTimeout = Duration(seconds: 3);
+  static const _bboxCacheTtl = Duration(minutes: 10);
+  static final _bboxCache = <String, (List<GalleryAssetEntityData>, DateTime)>{};
+
+  Future<List<GalleryAssetEntityData>> _searchByBbox(String query) async {
+    final cached = _bboxCache[query];
+    if (cached != null && DateTime.now().difference(cached.$2) < _bboxCacheTtl) {
+      return cached.$1;
+    }
+
+    final result = await _searchByBboxUncached(query);
+    _bboxCache[query] = (result, DateTime.now());
+    return result;
+  }
+
+  Future<List<GalleryAssetEntityData>> _searchByBboxUncached(String query) async {
+    final trimmedQuery = query.trim();
+    if (trimmedQuery.length < _minPlaceQueryLength) {
+      return [];
+    }
+
+    try {
+      final places = await searchNominatim(query, client: _http);
+      if (places.isEmpty) {
+        return [];
+      }
+
+      NominatimPlace? place;
+      for (final candidate in places) {
+        if (candidate.matchesExactName(trimmedQuery)) {
+          place = candidate;
+          break;
+        }
+      }
+      if (place == null) {
+        return [];
+      }
+
+      final bbox = place.boundingBox;
+      if (bbox == null || bbox.length < 4) {
+        return [];
+      }
+
+      final rows = await _queries.byLocation(southLat: bbox[0], northLat: bbox[1], westLon: bbox[2], eastLon: bbox[3]);
+
+      // The bbox is a coarse pre-filter only — once there's polygon geometry
+      // to test against, that's what actually decides membership. A `null`
+      // containsPoint (no polygon geometry) falls back to the bbox alone.
+      return rows.where((r) => place!.containsPoint(r.latitude, r.longitude) != false).toList();
+    } catch (e, st) {
+      _log.warning('Place bbox search failed', e, st);
+      return [];
+    }
   }
 
   // ── Place-name "did you mean" suggestions ─────────────────────────────────

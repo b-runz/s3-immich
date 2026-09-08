@@ -5,6 +5,15 @@ class TimelineReloadEvent extends Event {
   const TimelineReloadEvent();
 }
 
+/// Fired by `AssetWriter` after any write to `gallery_asset`/its children, and by
+/// `GallerySyncService.pull()` after a successful union — the one signal every
+/// `TimelineFactory` query re-fetches on, since none of those writes go through a
+/// Drift-trackable `customUpdate`/`customInsert` (see `asset.service.dart`'s
+/// `watchAsset` doc comment) and so never reach a `.watch()` stream on their own.
+class GalleryDataChangedEvent extends Event {
+  const GalleryDataChangedEvent();
+}
+
 class ScrollToTopEvent extends Event {
   const ScrollToTopEvent();
 }
