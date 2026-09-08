@@ -12,7 +12,7 @@ import 'package:drift/drift.dart';
 Future<void> ensureFts(DatabaseConnectionUser db) async {
   await db.customStatement('''
     CREATE VIRTUAL TABLE IF NOT EXISTS gallery_fts USING fts5(
-        name_normalized, label_text, ocr_text, camera_text, album_tokens,
+        name_normalized, label_text, ocr_text, camera_text,
         content = 'gallery_asset', content_rowid = 'rowid',
         tokenize = 'unicode61', prefix = '2 3'
     );
@@ -20,24 +20,24 @@ Future<void> ensureFts(DatabaseConnectionUser db) async {
 
   await db.customStatement('''
     CREATE TRIGGER IF NOT EXISTS gallery_fts_ai AFTER INSERT ON gallery_asset BEGIN
-      INSERT INTO gallery_fts(rowid, name_normalized, label_text, ocr_text, camera_text, album_tokens)
-      VALUES (new.rowid, new.name_normalized, new.label_text, new.ocr_text, new.camera_text, new.album_tokens);
+      INSERT INTO gallery_fts(rowid, name_normalized, label_text, ocr_text, camera_text)
+      VALUES (new.rowid, new.name_normalized, new.label_text, new.ocr_text, new.camera_text);
     END;
   ''');
 
   await db.customStatement('''
     CREATE TRIGGER IF NOT EXISTS gallery_fts_ad AFTER DELETE ON gallery_asset BEGIN
-      INSERT INTO gallery_fts(gallery_fts, rowid, name_normalized, label_text, ocr_text, camera_text, album_tokens)
-      VALUES ('delete', old.rowid, old.name_normalized, old.label_text, old.ocr_text, old.camera_text, old.album_tokens);
+      INSERT INTO gallery_fts(gallery_fts, rowid, name_normalized, label_text, ocr_text, camera_text)
+      VALUES ('delete', old.rowid, old.name_normalized, old.label_text, old.ocr_text, old.camera_text);
     END;
   ''');
 
   await db.customStatement('''
     CREATE TRIGGER IF NOT EXISTS gallery_fts_au AFTER UPDATE ON gallery_asset BEGIN
-      INSERT INTO gallery_fts(gallery_fts, rowid, name_normalized, label_text, ocr_text, camera_text, album_tokens)
-      VALUES ('delete', old.rowid, old.name_normalized, old.label_text, old.ocr_text, old.camera_text, old.album_tokens);
-      INSERT INTO gallery_fts(rowid, name_normalized, label_text, ocr_text, camera_text, album_tokens)
-      VALUES (new.rowid, new.name_normalized, new.label_text, new.ocr_text, new.camera_text, new.album_tokens);
+      INSERT INTO gallery_fts(gallery_fts, rowid, name_normalized, label_text, ocr_text, camera_text)
+      VALUES ('delete', old.rowid, old.name_normalized, old.label_text, old.ocr_text, old.camera_text);
+      INSERT INTO gallery_fts(rowid, name_normalized, label_text, ocr_text, camera_text)
+      VALUES (new.rowid, new.name_normalized, new.label_text, new.ocr_text, new.camera_text);
     END;
   ''');
 }

@@ -25,6 +25,7 @@ import 'package:logging/logging.dart';
     GalleryFaceEntity,
     PersonEntity,
     AlbumEntity,
+    GalleryAlbumAssetEntity,
     LabelEmbeddingEntity,
     ImportFailureEntity,
   ],

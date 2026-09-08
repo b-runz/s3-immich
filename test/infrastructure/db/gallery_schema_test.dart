@@ -67,7 +67,6 @@ void main() {
               ocrText: const Value('hello world'),
               labelText: const Value('dog beach'),
               cameraText: const Value('canon eos r5'),
-              albumTokens: const Value('a1 a2'),
             ),
           );
 
@@ -118,7 +117,6 @@ void main() {
       expect(row.ocrText, 'hello world');
       expect(row.labelText, 'dog beach');
       expect(row.cameraText, 'canon eos r5');
-      expect(row.albumTokens, 'a1 a2');
     });
 
     test('omitting optional columns yields sentinel defaults, never null', () async {
@@ -172,7 +170,6 @@ void main() {
       expect(row.ocrText, '');
       expect(row.labelText, '');
       expect(row.cameraText, '');
-      expect(row.albumTokens, '');
     });
 
     test('a second row with the same checksum conflicts rather than duplicating', () async {
@@ -230,6 +227,65 @@ void main() {
 
       faces = await db.select(db.galleryFaceEntity).get();
       expect(faces, isEmpty);
+    });
+  });
+
+  group('gallery_album_asset', () {
+    test('a membership row round-trips', () async {
+      await db.into(db.albumEntity).insert(AlbumEntityCompanion.insert(albumId: 'album-1'));
+      await db
+          .into(db.galleryAssetEntity)
+          .insert(GalleryAssetEntityCompanion.insert(checksum: const Value('member-1')));
+      await db
+          .into(db.galleryAlbumAssetEntity)
+          .insert(GalleryAlbumAssetEntityCompanion.insert(albumId: 'album-1', checksum: 'member-1'));
+
+      final row = await (db.select(
+        db.galleryAlbumAssetEntity,
+      )..where((t) => t.albumId.equals('album-1') & t.checksum.equals('member-1'))).getSingle();
+
+      expect(row.albumId, 'album-1');
+      expect(row.checksum, 'member-1');
+    });
+
+    test('membership rows are deleted by cascade when their album is deleted', () async {
+      await db.customStatement('PRAGMA foreign_keys = ON');
+
+      await db.into(db.albumEntity).insert(AlbumEntityCompanion.insert(albumId: 'album-cascade'));
+      await db
+          .into(db.galleryAssetEntity)
+          .insert(GalleryAssetEntityCompanion.insert(checksum: const Value('member-cascade')));
+      await db
+          .into(db.galleryAlbumAssetEntity)
+          .insert(GalleryAlbumAssetEntityCompanion.insert(albumId: 'album-cascade', checksum: 'member-cascade'));
+
+      var members = await db.select(db.galleryAlbumAssetEntity).get();
+      expect(members, hasLength(1));
+
+      await (db.delete(db.albumEntity)..where((t) => t.albumId.equals('album-cascade'))).go();
+
+      members = await db.select(db.galleryAlbumAssetEntity).get();
+      expect(members, isEmpty);
+    });
+
+    test('membership rows are deleted by cascade when their asset is deleted', () async {
+      await db.customStatement('PRAGMA foreign_keys = ON');
+
+      await db.into(db.albumEntity).insert(AlbumEntityCompanion.insert(albumId: 'album-2'));
+      await db
+          .into(db.galleryAssetEntity)
+          .insert(GalleryAssetEntityCompanion.insert(checksum: const Value('with-membership')));
+      await db
+          .into(db.galleryAlbumAssetEntity)
+          .insert(GalleryAlbumAssetEntityCompanion.insert(albumId: 'album-2', checksum: 'with-membership'));
+
+      var members = await db.select(db.galleryAlbumAssetEntity).get();
+      expect(members, hasLength(1));
+
+      await (db.delete(db.galleryAssetEntity)..where((t) => t.checksum.equals('with-membership'))).go();
+
+      members = await db.select(db.galleryAlbumAssetEntity).get();
+      expect(members, isEmpty);
     });
   });
 

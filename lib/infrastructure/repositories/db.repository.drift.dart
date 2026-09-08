@@ -40,6 +40,8 @@ abstract class $Drift extends i0.GeneratedDatabase {
       .$GalleryFaceEntityTable(this);
   late final i7.$PersonEntityTable personEntity = i7.$PersonEntityTable(this);
   late final i7.$AlbumEntityTable albumEntity = i7.$AlbumEntityTable(this);
+  late final i7.$GalleryAlbumAssetEntityTable galleryAlbumAssetEntity = i7
+      .$GalleryAlbumAssetEntityTable(this);
   late final i7.$LabelEmbeddingEntityTable labelEmbeddingEntity = i7
       .$LabelEmbeddingEntityTable(this);
   late final i7.$ImportFailureEntityTable importFailureEntity = i7
@@ -60,6 +62,7 @@ abstract class $Drift extends i0.GeneratedDatabase {
     galleryFaceEntity,
     personEntity,
     albumEntity,
+    galleryAlbumAssetEntity,
     labelEmbeddingEntity,
     importFailureEntity,
     i4.idxPartnerSharedWithId,
@@ -69,6 +72,7 @@ abstract class $Drift extends i0.GeneratedDatabase {
     i7.idxAssetLocal,
     i7.idxAssetRemote,
     i7.idxFacePerson,
+    i7.idxAlbumAssetChecksum,
   ];
   @override
   i0.StreamQueryUpdateRules get streamUpdateRules =>
@@ -114,6 +118,24 @@ abstract class $Drift extends i0.GeneratedDatabase {
           ),
           result: [i0.TableUpdate('gallery_face', kind: i0.UpdateKind.delete)],
         ),
+        i0.WritePropagation(
+          on: i0.TableUpdateQuery.onTableName(
+            'album',
+            limitUpdateKind: i0.UpdateKind.delete,
+          ),
+          result: [
+            i0.TableUpdate('gallery_album_asset', kind: i0.UpdateKind.delete),
+          ],
+        ),
+        i0.WritePropagation(
+          on: i0.TableUpdateQuery.onTableName(
+            'gallery_asset',
+            limitUpdateKind: i0.UpdateKind.delete,
+          ),
+          result: [
+            i0.TableUpdate('gallery_album_asset', kind: i0.UpdateKind.delete),
+          ],
+        ),
       ]);
   @override
   i0.DriftDatabaseOptions get options =>
@@ -145,6 +167,11 @@ class $DriftManager {
       i7.$$PersonEntityTableTableManager(_db, _db.personEntity);
   i7.$$AlbumEntityTableTableManager get albumEntity =>
       i7.$$AlbumEntityTableTableManager(_db, _db.albumEntity);
+  i7.$$GalleryAlbumAssetEntityTableTableManager get galleryAlbumAssetEntity =>
+      i7.$$GalleryAlbumAssetEntityTableTableManager(
+        _db,
+        _db.galleryAlbumAssetEntity,
+      );
   i7.$$LabelEmbeddingEntityTableTableManager get labelEmbeddingEntity =>
       i7.$$LabelEmbeddingEntityTableTableManager(_db, _db.labelEmbeddingEntity);
   i7.$$ImportFailureEntityTableTableManager get importFailureEntity =>

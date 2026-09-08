@@ -56,7 +56,6 @@ typedef $$GalleryAssetEntityTableCreateCompanionBuilder =
       i0.Value<String> ocrText,
       i0.Value<String> labelText,
       i0.Value<String> cameraText,
-      i0.Value<String> albumTokens,
       i0.Value<int> rowid,
     });
 typedef $$GalleryAssetEntityTableUpdateCompanionBuilder =
@@ -106,7 +105,6 @@ typedef $$GalleryAssetEntityTableUpdateCompanionBuilder =
       i0.Value<String> ocrText,
       i0.Value<String> labelText,
       i0.Value<String> cameraText,
-      i0.Value<String> albumTokens,
       i0.Value<int> rowid,
     });
 
@@ -197,6 +195,49 @@ final class $$GalleryAssetEntityTableReferences
 
     final cache = $_typedResult.readTableOrNull(
       _galleryFaceEntityRefsTable($_db),
+    );
+    return i0.ProcessedTableManager(
+      manager.$state.copyWith(prefetchedData: cache),
+    );
+  }
+
+  static i0.MultiTypedResultKey<
+    i1.$GalleryAlbumAssetEntityTable,
+    List<i1.GalleryAlbumAssetEntityData>
+  >
+  _galleryAlbumAssetEntityRefsTable(i0.GeneratedDatabase db) =>
+      i0.MultiTypedResultKey.fromTable(
+        i6.ReadDatabaseContainer(
+          db,
+        ).resultSet<i1.$GalleryAlbumAssetEntityTable>('gallery_album_asset'),
+        aliasName: i0.$_aliasNameGenerator(
+          i6.ReadDatabaseContainer(
+            db,
+          ).resultSet<i1.$GalleryAssetEntityTable>('gallery_asset').checksum,
+          i6.ReadDatabaseContainer(db)
+              .resultSet<i1.$GalleryAlbumAssetEntityTable>(
+                'gallery_album_asset',
+              )
+              .checksum,
+        ),
+      );
+
+  i1.$$GalleryAlbumAssetEntityTableProcessedTableManager
+  get galleryAlbumAssetEntityRefs {
+    final manager = i1
+        .$$GalleryAlbumAssetEntityTableTableManager(
+          $_db,
+          i6.ReadDatabaseContainer(
+            $_db,
+          ).resultSet<i1.$GalleryAlbumAssetEntityTable>('gallery_album_asset'),
+        )
+        .filter(
+          (f) =>
+              f.checksum.checksum.sqlEquals($_itemColumn<String>('checksum')!),
+        );
+
+    final cache = $_typedResult.readTableOrNull(
+      _galleryAlbumAssetEntityRefsTable($_db),
     );
     return i0.ProcessedTableManager(
       manager.$state.copyWith(prefetchedData: cache),
@@ -440,11 +481,6 @@ class $$GalleryAssetEntityTableFilterComposer
     builder: (column) => i0.ColumnFilters(column),
   );
 
-  i0.ColumnFilters<String> get albumTokens => $composableBuilder(
-    column: $table.albumTokens,
-    builder: (column) => i0.ColumnFilters(column),
-  );
-
   i0.Expression<bool> galleryLabelEntityRefs(
     i0.Expression<bool> Function(i1.$$GalleryLabelEntityTableFilterComposer f)
     f,
@@ -502,6 +538,40 @@ class $$GalleryAssetEntityTableFilterComposer
                 $removeJoinBuilderFromRootComposer,
           ),
     );
+    return f(composer);
+  }
+
+  i0.Expression<bool> galleryAlbumAssetEntityRefs(
+    i0.Expression<bool> Function(
+      i1.$$GalleryAlbumAssetEntityTableFilterComposer f,
+    )
+    f,
+  ) {
+    final i1.$$GalleryAlbumAssetEntityTableFilterComposer composer =
+        $composerBuilder(
+          composer: this,
+          getCurrentColumn: (t) => t.checksum,
+          referencedTable: i6.ReadDatabaseContainer(
+            $db,
+          ).resultSet<i1.$GalleryAlbumAssetEntityTable>('gallery_album_asset'),
+          getReferencedColumn: (t) => t.checksum,
+          builder:
+              (
+                joinBuilder, {
+                $addJoinBuilderToRootComposer,
+                $removeJoinBuilderFromRootComposer,
+              }) => i1.$$GalleryAlbumAssetEntityTableFilterComposer(
+                $db: $db,
+                $table: i6.ReadDatabaseContainer($db)
+                    .resultSet<i1.$GalleryAlbumAssetEntityTable>(
+                      'gallery_album_asset',
+                    ),
+                $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+                joinBuilder: joinBuilder,
+                $removeJoinBuilderFromRootComposer:
+                    $removeJoinBuilderFromRootComposer,
+              ),
+        );
     return f(composer);
   }
 }
@@ -739,11 +809,6 @@ class $$GalleryAssetEntityTableOrderingComposer
     column: $table.cameraText,
     builder: (column) => i0.ColumnOrderings(column),
   );
-
-  i0.ColumnOrderings<String> get albumTokens => $composableBuilder(
-    column: $table.albumTokens,
-    builder: (column) => i0.ColumnOrderings(column),
-  );
 }
 
 class $$GalleryAssetEntityTableAnnotationComposer
@@ -947,11 +1012,6 @@ class $$GalleryAssetEntityTableAnnotationComposer
     builder: (column) => column,
   );
 
-  i0.GeneratedColumn<String> get albumTokens => $composableBuilder(
-    column: $table.albumTokens,
-    builder: (column) => column,
-  );
-
   i0.Expression<T> galleryLabelEntityRefs<T extends Object>(
     i0.Expression<T> Function(i1.$$GalleryLabelEntityTableAnnotationComposer a)
     f,
@@ -1013,6 +1073,40 @@ class $$GalleryAssetEntityTableAnnotationComposer
         );
     return f(composer);
   }
+
+  i0.Expression<T> galleryAlbumAssetEntityRefs<T extends Object>(
+    i0.Expression<T> Function(
+      i1.$$GalleryAlbumAssetEntityTableAnnotationComposer a,
+    )
+    f,
+  ) {
+    final i1.$$GalleryAlbumAssetEntityTableAnnotationComposer composer =
+        $composerBuilder(
+          composer: this,
+          getCurrentColumn: (t) => t.checksum,
+          referencedTable: i6.ReadDatabaseContainer(
+            $db,
+          ).resultSet<i1.$GalleryAlbumAssetEntityTable>('gallery_album_asset'),
+          getReferencedColumn: (t) => t.checksum,
+          builder:
+              (
+                joinBuilder, {
+                $addJoinBuilderToRootComposer,
+                $removeJoinBuilderFromRootComposer,
+              }) => i1.$$GalleryAlbumAssetEntityTableAnnotationComposer(
+                $db: $db,
+                $table: i6.ReadDatabaseContainer($db)
+                    .resultSet<i1.$GalleryAlbumAssetEntityTable>(
+                      'gallery_album_asset',
+                    ),
+                $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+                joinBuilder: joinBuilder,
+                $removeJoinBuilderFromRootComposer:
+                    $removeJoinBuilderFromRootComposer,
+              ),
+        );
+    return f(composer);
+  }
 }
 
 class $$GalleryAssetEntityTableTableManager
@@ -1031,6 +1125,7 @@ class $$GalleryAssetEntityTableTableManager
           i0.PrefetchHooks Function({
             bool galleryLabelEntityRefs,
             bool galleryFaceEntityRefs,
+            bool galleryAlbumAssetEntityRefs,
           })
         > {
   $$GalleryAssetEntityTableTableManager(
@@ -1100,7 +1195,6 @@ class $$GalleryAssetEntityTableTableManager
                 i0.Value<String> ocrText = const i0.Value.absent(),
                 i0.Value<String> labelText = const i0.Value.absent(),
                 i0.Value<String> cameraText = const i0.Value.absent(),
-                i0.Value<String> albumTokens = const i0.Value.absent(),
                 i0.Value<int> rowid = const i0.Value.absent(),
               }) => i1.GalleryAssetEntityCompanion(
                 checksum: checksum,
@@ -1148,7 +1242,6 @@ class $$GalleryAssetEntityTableTableManager
                 ocrText: ocrText,
                 labelText: labelText,
                 cameraText: cameraText,
-                albumTokens: albumTokens,
                 rowid: rowid,
               ),
           createCompanionCallback:
@@ -1199,7 +1292,6 @@ class $$GalleryAssetEntityTableTableManager
                 i0.Value<String> ocrText = const i0.Value.absent(),
                 i0.Value<String> labelText = const i0.Value.absent(),
                 i0.Value<String> cameraText = const i0.Value.absent(),
-                i0.Value<String> albumTokens = const i0.Value.absent(),
                 i0.Value<int> rowid = const i0.Value.absent(),
               }) => i1.GalleryAssetEntityCompanion.insert(
                 checksum: checksum,
@@ -1247,7 +1339,6 @@ class $$GalleryAssetEntityTableTableManager
                 ocrText: ocrText,
                 labelText: labelText,
                 cameraText: cameraText,
-                albumTokens: albumTokens,
                 rowid: rowid,
               ),
           withReferenceMapper: (p0) => p0
@@ -1262,6 +1353,7 @@ class $$GalleryAssetEntityTableTableManager
               ({
                 galleryLabelEntityRefs = false,
                 galleryFaceEntityRefs = false,
+                galleryAlbumAssetEntityRefs = false,
               }) {
                 return i0.PrefetchHooks(
                   db: db,
@@ -1274,6 +1366,12 @@ class $$GalleryAssetEntityTableTableManager
                       i6.ReadDatabaseContainer(
                         db,
                       ).resultSet<i1.$GalleryFaceEntityTable>('gallery_face'),
+                    if (galleryAlbumAssetEntityRefs)
+                      i6.ReadDatabaseContainer(
+                        db,
+                      ).resultSet<i1.$GalleryAlbumAssetEntityTable>(
+                        'gallery_album_asset',
+                      ),
                   ],
                   addJoins: null,
                   getPrefetchedDataCallback: (items) async {
@@ -1324,6 +1422,29 @@ class $$GalleryAssetEntityTableTableManager
                               ),
                           typedResults: items,
                         ),
+                      if (galleryAlbumAssetEntityRefs)
+                        await i0.$_getPrefetchedData<
+                          i1.GalleryAssetEntityData,
+                          i1.$GalleryAssetEntityTable,
+                          i1.GalleryAlbumAssetEntityData
+                        >(
+                          currentTable: table,
+                          referencedTable: i1
+                              .$$GalleryAssetEntityTableReferences
+                              ._galleryAlbumAssetEntityRefsTable(db),
+                          managerFromTypedResult: (p0) => i1
+                              .$$GalleryAssetEntityTableReferences(
+                                db,
+                                table,
+                                p0,
+                              )
+                              .galleryAlbumAssetEntityRefs,
+                          referencedItemsForCurrentItem:
+                              (item, referencedItems) => referencedItems.where(
+                                (e) => e.checksum == item.checksum,
+                              ),
+                          typedResults: items,
+                        ),
                     ];
                   },
                 );
@@ -1347,6 +1468,7 @@ typedef $$GalleryAssetEntityTableProcessedTableManager =
       i0.PrefetchHooks Function({
         bool galleryLabelEntityRefs,
         bool galleryFaceEntityRefs,
+        bool galleryAlbumAssetEntityRefs,
       })
     >;
 typedef $$GalleryLabelEntityTableCreateCompanionBuilder =
@@ -2435,6 +2557,58 @@ typedef $$AlbumEntityTableUpdateCompanionBuilder =
       i0.Value<int> rowid,
     });
 
+final class $$AlbumEntityTableReferences
+    extends
+        i0.BaseReferences<
+          i0.GeneratedDatabase,
+          i1.$AlbumEntityTable,
+          i1.AlbumEntityData
+        > {
+  $$AlbumEntityTableReferences(super.$_db, super.$_table, super.$_typedResult);
+
+  static i0.MultiTypedResultKey<
+    i1.$GalleryAlbumAssetEntityTable,
+    List<i1.GalleryAlbumAssetEntityData>
+  >
+  _galleryAlbumAssetEntityRefsTable(i0.GeneratedDatabase db) =>
+      i0.MultiTypedResultKey.fromTable(
+        i6.ReadDatabaseContainer(
+          db,
+        ).resultSet<i1.$GalleryAlbumAssetEntityTable>('gallery_album_asset'),
+        aliasName: i0.$_aliasNameGenerator(
+          i6.ReadDatabaseContainer(
+            db,
+          ).resultSet<i1.$AlbumEntityTable>('album').albumId,
+          i6.ReadDatabaseContainer(db)
+              .resultSet<i1.$GalleryAlbumAssetEntityTable>(
+                'gallery_album_asset',
+              )
+              .albumId,
+        ),
+      );
+
+  i1.$$GalleryAlbumAssetEntityTableProcessedTableManager
+  get galleryAlbumAssetEntityRefs {
+    final manager = i1
+        .$$GalleryAlbumAssetEntityTableTableManager(
+          $_db,
+          i6.ReadDatabaseContainer(
+            $_db,
+          ).resultSet<i1.$GalleryAlbumAssetEntityTable>('gallery_album_asset'),
+        )
+        .filter(
+          (f) => f.albumId.albumId.sqlEquals($_itemColumn<String>('album_id')!),
+        );
+
+    final cache = $_typedResult.readTableOrNull(
+      _galleryAlbumAssetEntityRefsTable($_db),
+    );
+    return i0.ProcessedTableManager(
+      manager.$state.copyWith(prefetchedData: cache),
+    );
+  }
+}
+
 class $$AlbumEntityTableFilterComposer
     extends i0.Composer<i0.GeneratedDatabase, i1.$AlbumEntityTable> {
   $$AlbumEntityTableFilterComposer({
@@ -2453,6 +2627,40 @@ class $$AlbumEntityTableFilterComposer
     column: $table.name,
     builder: (column) => i0.ColumnFilters(column),
   );
+
+  i0.Expression<bool> galleryAlbumAssetEntityRefs(
+    i0.Expression<bool> Function(
+      i1.$$GalleryAlbumAssetEntityTableFilterComposer f,
+    )
+    f,
+  ) {
+    final i1.$$GalleryAlbumAssetEntityTableFilterComposer composer =
+        $composerBuilder(
+          composer: this,
+          getCurrentColumn: (t) => t.albumId,
+          referencedTable: i6.ReadDatabaseContainer(
+            $db,
+          ).resultSet<i1.$GalleryAlbumAssetEntityTable>('gallery_album_asset'),
+          getReferencedColumn: (t) => t.albumId,
+          builder:
+              (
+                joinBuilder, {
+                $addJoinBuilderToRootComposer,
+                $removeJoinBuilderFromRootComposer,
+              }) => i1.$$GalleryAlbumAssetEntityTableFilterComposer(
+                $db: $db,
+                $table: i6.ReadDatabaseContainer($db)
+                    .resultSet<i1.$GalleryAlbumAssetEntityTable>(
+                      'gallery_album_asset',
+                    ),
+                $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+                joinBuilder: joinBuilder,
+                $removeJoinBuilderFromRootComposer:
+                    $removeJoinBuilderFromRootComposer,
+              ),
+        );
+    return f(composer);
+  }
 }
 
 class $$AlbumEntityTableOrderingComposer
@@ -2489,6 +2697,40 @@ class $$AlbumEntityTableAnnotationComposer
 
   i0.GeneratedColumn<String> get name =>
       $composableBuilder(column: $table.name, builder: (column) => column);
+
+  i0.Expression<T> galleryAlbumAssetEntityRefs<T extends Object>(
+    i0.Expression<T> Function(
+      i1.$$GalleryAlbumAssetEntityTableAnnotationComposer a,
+    )
+    f,
+  ) {
+    final i1.$$GalleryAlbumAssetEntityTableAnnotationComposer composer =
+        $composerBuilder(
+          composer: this,
+          getCurrentColumn: (t) => t.albumId,
+          referencedTable: i6.ReadDatabaseContainer(
+            $db,
+          ).resultSet<i1.$GalleryAlbumAssetEntityTable>('gallery_album_asset'),
+          getReferencedColumn: (t) => t.albumId,
+          builder:
+              (
+                joinBuilder, {
+                $addJoinBuilderToRootComposer,
+                $removeJoinBuilderFromRootComposer,
+              }) => i1.$$GalleryAlbumAssetEntityTableAnnotationComposer(
+                $db: $db,
+                $table: i6.ReadDatabaseContainer($db)
+                    .resultSet<i1.$GalleryAlbumAssetEntityTable>(
+                      'gallery_album_asset',
+                    ),
+                $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+                joinBuilder: joinBuilder,
+                $removeJoinBuilderFromRootComposer:
+                    $removeJoinBuilderFromRootComposer,
+              ),
+        );
+    return f(composer);
+  }
 }
 
 class $$AlbumEntityTableTableManager
@@ -2502,16 +2744,9 @@ class $$AlbumEntityTableTableManager
           i1.$$AlbumEntityTableAnnotationComposer,
           $$AlbumEntityTableCreateCompanionBuilder,
           $$AlbumEntityTableUpdateCompanionBuilder,
-          (
-            i1.AlbumEntityData,
-            i0.BaseReferences<
-              i0.GeneratedDatabase,
-              i1.$AlbumEntityTable,
-              i1.AlbumEntityData
-            >,
-          ),
+          (i1.AlbumEntityData, i1.$$AlbumEntityTableReferences),
           i1.AlbumEntityData,
-          i0.PrefetchHooks Function()
+          i0.PrefetchHooks Function({bool galleryAlbumAssetEntityRefs})
         > {
   $$AlbumEntityTableTableManager(
     i0.GeneratedDatabase db,
@@ -2547,9 +2782,49 @@ class $$AlbumEntityTableTableManager
                 rowid: rowid,
               ),
           withReferenceMapper: (p0) => p0
-              .map((e) => (e.readTable(table), i0.BaseReferences(db, table, e)))
+              .map(
+                (e) => (
+                  e.readTable(table),
+                  i1.$$AlbumEntityTableReferences(db, table, e),
+                ),
+              )
               .toList(),
-          prefetchHooksCallback: null,
+          prefetchHooksCallback: ({galleryAlbumAssetEntityRefs = false}) {
+            return i0.PrefetchHooks(
+              db: db,
+              explicitlyWatchedTables: [
+                if (galleryAlbumAssetEntityRefs)
+                  i6.ReadDatabaseContainer(
+                    db,
+                  ).resultSet<i1.$GalleryAlbumAssetEntityTable>(
+                    'gallery_album_asset',
+                  ),
+              ],
+              addJoins: null,
+              getPrefetchedDataCallback: (items) async {
+                return [
+                  if (galleryAlbumAssetEntityRefs)
+                    await i0.$_getPrefetchedData<
+                      i1.AlbumEntityData,
+                      i1.$AlbumEntityTable,
+                      i1.GalleryAlbumAssetEntityData
+                    >(
+                      currentTable: table,
+                      referencedTable: i1.$$AlbumEntityTableReferences
+                          ._galleryAlbumAssetEntityRefsTable(db),
+                      managerFromTypedResult: (p0) => i1
+                          .$$AlbumEntityTableReferences(db, table, p0)
+                          .galleryAlbumAssetEntityRefs,
+                      referencedItemsForCurrentItem: (item, referencedItems) =>
+                          referencedItems.where(
+                            (e) => e.albumId == item.albumId,
+                          ),
+                      typedResults: items,
+                    ),
+                ];
+              },
+            );
+          },
         ),
       );
 }
@@ -2564,16 +2839,449 @@ typedef $$AlbumEntityTableProcessedTableManager =
       i1.$$AlbumEntityTableAnnotationComposer,
       $$AlbumEntityTableCreateCompanionBuilder,
       $$AlbumEntityTableUpdateCompanionBuilder,
-      (
-        i1.AlbumEntityData,
+      (i1.AlbumEntityData, i1.$$AlbumEntityTableReferences),
+      i1.AlbumEntityData,
+      i0.PrefetchHooks Function({bool galleryAlbumAssetEntityRefs})
+    >;
+typedef $$GalleryAlbumAssetEntityTableCreateCompanionBuilder =
+    i1.GalleryAlbumAssetEntityCompanion Function({
+      required String albumId,
+      required String checksum,
+      i0.Value<int> rowid,
+    });
+typedef $$GalleryAlbumAssetEntityTableUpdateCompanionBuilder =
+    i1.GalleryAlbumAssetEntityCompanion Function({
+      i0.Value<String> albumId,
+      i0.Value<String> checksum,
+      i0.Value<int> rowid,
+    });
+
+final class $$GalleryAlbumAssetEntityTableReferences
+    extends
         i0.BaseReferences<
           i0.GeneratedDatabase,
-          i1.$AlbumEntityTable,
-          i1.AlbumEntityData
-        >,
+          i1.$GalleryAlbumAssetEntityTable,
+          i1.GalleryAlbumAssetEntityData
+        > {
+  $$GalleryAlbumAssetEntityTableReferences(
+    super.$_db,
+    super.$_table,
+    super.$_typedResult,
+  );
+
+  static i1.$AlbumEntityTable _albumIdTable(i0.GeneratedDatabase db) =>
+      i6.ReadDatabaseContainer(db)
+          .resultSet<i1.$AlbumEntityTable>('album')
+          .createAlias(
+            i0.$_aliasNameGenerator(
+              i6.ReadDatabaseContainer(db)
+                  .resultSet<i1.$GalleryAlbumAssetEntityTable>(
+                    'gallery_album_asset',
+                  )
+                  .albumId,
+              i6.ReadDatabaseContainer(
+                db,
+              ).resultSet<i1.$AlbumEntityTable>('album').albumId,
+            ),
+          );
+
+  i1.$$AlbumEntityTableProcessedTableManager get albumId {
+    final $_column = $_itemColumn<String>('album_id')!;
+
+    final manager = i1
+        .$$AlbumEntityTableTableManager(
+          $_db,
+          i6.ReadDatabaseContainer(
+            $_db,
+          ).resultSet<i1.$AlbumEntityTable>('album'),
+        )
+        .filter((f) => f.albumId.sqlEquals($_column));
+    final item = $_typedResult.readTableOrNull(_albumIdTable($_db));
+    if (item == null) return manager;
+    return i0.ProcessedTableManager(
+      manager.$state.copyWith(prefetchedData: [item]),
+    );
+  }
+
+  static i1.$GalleryAssetEntityTable _checksumTable(i0.GeneratedDatabase db) =>
+      i6.ReadDatabaseContainer(db)
+          .resultSet<i1.$GalleryAssetEntityTable>('gallery_asset')
+          .createAlias(
+            i0.$_aliasNameGenerator(
+              i6.ReadDatabaseContainer(db)
+                  .resultSet<i1.$GalleryAlbumAssetEntityTable>(
+                    'gallery_album_asset',
+                  )
+                  .checksum,
+              i6.ReadDatabaseContainer(db)
+                  .resultSet<i1.$GalleryAssetEntityTable>('gallery_asset')
+                  .checksum,
+            ),
+          );
+
+  i1.$$GalleryAssetEntityTableProcessedTableManager get checksum {
+    final $_column = $_itemColumn<String>('checksum')!;
+
+    final manager = i1
+        .$$GalleryAssetEntityTableTableManager(
+          $_db,
+          i6.ReadDatabaseContainer(
+            $_db,
+          ).resultSet<i1.$GalleryAssetEntityTable>('gallery_asset'),
+        )
+        .filter((f) => f.checksum.sqlEquals($_column));
+    final item = $_typedResult.readTableOrNull(_checksumTable($_db));
+    if (item == null) return manager;
+    return i0.ProcessedTableManager(
+      manager.$state.copyWith(prefetchedData: [item]),
+    );
+  }
+}
+
+class $$GalleryAlbumAssetEntityTableFilterComposer
+    extends
+        i0.Composer<i0.GeneratedDatabase, i1.$GalleryAlbumAssetEntityTable> {
+  $$GalleryAlbumAssetEntityTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  i1.$$AlbumEntityTableFilterComposer get albumId {
+    final i1.$$AlbumEntityTableFilterComposer composer = $composerBuilder(
+      composer: this,
+      getCurrentColumn: (t) => t.albumId,
+      referencedTable: i6.ReadDatabaseContainer(
+        $db,
+      ).resultSet<i1.$AlbumEntityTable>('album'),
+      getReferencedColumn: (t) => t.albumId,
+      builder:
+          (
+            joinBuilder, {
+            $addJoinBuilderToRootComposer,
+            $removeJoinBuilderFromRootComposer,
+          }) => i1.$$AlbumEntityTableFilterComposer(
+            $db: $db,
+            $table: i6.ReadDatabaseContainer(
+              $db,
+            ).resultSet<i1.$AlbumEntityTable>('album'),
+            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+            joinBuilder: joinBuilder,
+            $removeJoinBuilderFromRootComposer:
+                $removeJoinBuilderFromRootComposer,
+          ),
+    );
+    return composer;
+  }
+
+  i1.$$GalleryAssetEntityTableFilterComposer get checksum {
+    final i1.$$GalleryAssetEntityTableFilterComposer composer =
+        $composerBuilder(
+          composer: this,
+          getCurrentColumn: (t) => t.checksum,
+          referencedTable: i6.ReadDatabaseContainer(
+            $db,
+          ).resultSet<i1.$GalleryAssetEntityTable>('gallery_asset'),
+          getReferencedColumn: (t) => t.checksum,
+          builder:
+              (
+                joinBuilder, {
+                $addJoinBuilderToRootComposer,
+                $removeJoinBuilderFromRootComposer,
+              }) => i1.$$GalleryAssetEntityTableFilterComposer(
+                $db: $db,
+                $table: i6.ReadDatabaseContainer(
+                  $db,
+                ).resultSet<i1.$GalleryAssetEntityTable>('gallery_asset'),
+                $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+                joinBuilder: joinBuilder,
+                $removeJoinBuilderFromRootComposer:
+                    $removeJoinBuilderFromRootComposer,
+              ),
+        );
+    return composer;
+  }
+}
+
+class $$GalleryAlbumAssetEntityTableOrderingComposer
+    extends
+        i0.Composer<i0.GeneratedDatabase, i1.$GalleryAlbumAssetEntityTable> {
+  $$GalleryAlbumAssetEntityTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  i1.$$AlbumEntityTableOrderingComposer get albumId {
+    final i1.$$AlbumEntityTableOrderingComposer composer = $composerBuilder(
+      composer: this,
+      getCurrentColumn: (t) => t.albumId,
+      referencedTable: i6.ReadDatabaseContainer(
+        $db,
+      ).resultSet<i1.$AlbumEntityTable>('album'),
+      getReferencedColumn: (t) => t.albumId,
+      builder:
+          (
+            joinBuilder, {
+            $addJoinBuilderToRootComposer,
+            $removeJoinBuilderFromRootComposer,
+          }) => i1.$$AlbumEntityTableOrderingComposer(
+            $db: $db,
+            $table: i6.ReadDatabaseContainer(
+              $db,
+            ).resultSet<i1.$AlbumEntityTable>('album'),
+            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+            joinBuilder: joinBuilder,
+            $removeJoinBuilderFromRootComposer:
+                $removeJoinBuilderFromRootComposer,
+          ),
+    );
+    return composer;
+  }
+
+  i1.$$GalleryAssetEntityTableOrderingComposer get checksum {
+    final i1.$$GalleryAssetEntityTableOrderingComposer composer =
+        $composerBuilder(
+          composer: this,
+          getCurrentColumn: (t) => t.checksum,
+          referencedTable: i6.ReadDatabaseContainer(
+            $db,
+          ).resultSet<i1.$GalleryAssetEntityTable>('gallery_asset'),
+          getReferencedColumn: (t) => t.checksum,
+          builder:
+              (
+                joinBuilder, {
+                $addJoinBuilderToRootComposer,
+                $removeJoinBuilderFromRootComposer,
+              }) => i1.$$GalleryAssetEntityTableOrderingComposer(
+                $db: $db,
+                $table: i6.ReadDatabaseContainer(
+                  $db,
+                ).resultSet<i1.$GalleryAssetEntityTable>('gallery_asset'),
+                $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+                joinBuilder: joinBuilder,
+                $removeJoinBuilderFromRootComposer:
+                    $removeJoinBuilderFromRootComposer,
+              ),
+        );
+    return composer;
+  }
+}
+
+class $$GalleryAlbumAssetEntityTableAnnotationComposer
+    extends
+        i0.Composer<i0.GeneratedDatabase, i1.$GalleryAlbumAssetEntityTable> {
+  $$GalleryAlbumAssetEntityTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  i1.$$AlbumEntityTableAnnotationComposer get albumId {
+    final i1.$$AlbumEntityTableAnnotationComposer composer = $composerBuilder(
+      composer: this,
+      getCurrentColumn: (t) => t.albumId,
+      referencedTable: i6.ReadDatabaseContainer(
+        $db,
+      ).resultSet<i1.$AlbumEntityTable>('album'),
+      getReferencedColumn: (t) => t.albumId,
+      builder:
+          (
+            joinBuilder, {
+            $addJoinBuilderToRootComposer,
+            $removeJoinBuilderFromRootComposer,
+          }) => i1.$$AlbumEntityTableAnnotationComposer(
+            $db: $db,
+            $table: i6.ReadDatabaseContainer(
+              $db,
+            ).resultSet<i1.$AlbumEntityTable>('album'),
+            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+            joinBuilder: joinBuilder,
+            $removeJoinBuilderFromRootComposer:
+                $removeJoinBuilderFromRootComposer,
+          ),
+    );
+    return composer;
+  }
+
+  i1.$$GalleryAssetEntityTableAnnotationComposer get checksum {
+    final i1.$$GalleryAssetEntityTableAnnotationComposer composer =
+        $composerBuilder(
+          composer: this,
+          getCurrentColumn: (t) => t.checksum,
+          referencedTable: i6.ReadDatabaseContainer(
+            $db,
+          ).resultSet<i1.$GalleryAssetEntityTable>('gallery_asset'),
+          getReferencedColumn: (t) => t.checksum,
+          builder:
+              (
+                joinBuilder, {
+                $addJoinBuilderToRootComposer,
+                $removeJoinBuilderFromRootComposer,
+              }) => i1.$$GalleryAssetEntityTableAnnotationComposer(
+                $db: $db,
+                $table: i6.ReadDatabaseContainer(
+                  $db,
+                ).resultSet<i1.$GalleryAssetEntityTable>('gallery_asset'),
+                $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+                joinBuilder: joinBuilder,
+                $removeJoinBuilderFromRootComposer:
+                    $removeJoinBuilderFromRootComposer,
+              ),
+        );
+    return composer;
+  }
+}
+
+class $$GalleryAlbumAssetEntityTableTableManager
+    extends
+        i0.RootTableManager<
+          i0.GeneratedDatabase,
+          i1.$GalleryAlbumAssetEntityTable,
+          i1.GalleryAlbumAssetEntityData,
+          i1.$$GalleryAlbumAssetEntityTableFilterComposer,
+          i1.$$GalleryAlbumAssetEntityTableOrderingComposer,
+          i1.$$GalleryAlbumAssetEntityTableAnnotationComposer,
+          $$GalleryAlbumAssetEntityTableCreateCompanionBuilder,
+          $$GalleryAlbumAssetEntityTableUpdateCompanionBuilder,
+          (
+            i1.GalleryAlbumAssetEntityData,
+            i1.$$GalleryAlbumAssetEntityTableReferences,
+          ),
+          i1.GalleryAlbumAssetEntityData,
+          i0.PrefetchHooks Function({bool albumId, bool checksum})
+        > {
+  $$GalleryAlbumAssetEntityTableTableManager(
+    i0.GeneratedDatabase db,
+    i1.$GalleryAlbumAssetEntityTable table,
+  ) : super(
+        i0.TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              i1.$$GalleryAlbumAssetEntityTableFilterComposer(
+                $db: db,
+                $table: table,
+              ),
+          createOrderingComposer: () =>
+              i1.$$GalleryAlbumAssetEntityTableOrderingComposer(
+                $db: db,
+                $table: table,
+              ),
+          createComputedFieldComposer: () =>
+              i1.$$GalleryAlbumAssetEntityTableAnnotationComposer(
+                $db: db,
+                $table: table,
+              ),
+          updateCompanionCallback:
+              ({
+                i0.Value<String> albumId = const i0.Value.absent(),
+                i0.Value<String> checksum = const i0.Value.absent(),
+                i0.Value<int> rowid = const i0.Value.absent(),
+              }) => i1.GalleryAlbumAssetEntityCompanion(
+                albumId: albumId,
+                checksum: checksum,
+                rowid: rowid,
+              ),
+          createCompanionCallback:
+              ({
+                required String albumId,
+                required String checksum,
+                i0.Value<int> rowid = const i0.Value.absent(),
+              }) => i1.GalleryAlbumAssetEntityCompanion.insert(
+                albumId: albumId,
+                checksum: checksum,
+                rowid: rowid,
+              ),
+          withReferenceMapper: (p0) => p0
+              .map(
+                (e) => (
+                  e.readTable(table),
+                  i1.$$GalleryAlbumAssetEntityTableReferences(db, table, e),
+                ),
+              )
+              .toList(),
+          prefetchHooksCallback: ({albumId = false, checksum = false}) {
+            return i0.PrefetchHooks(
+              db: db,
+              explicitlyWatchedTables: [],
+              addJoins:
+                  <
+                    T extends i0.TableManagerState<
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic,
+                      dynamic
+                    >
+                  >(state) {
+                    if (albumId) {
+                      state =
+                          state.withJoin(
+                                currentTable: table,
+                                currentColumn: table.albumId,
+                                referencedTable: i1
+                                    .$$GalleryAlbumAssetEntityTableReferences
+                                    ._albumIdTable(db),
+                                referencedColumn: i1
+                                    .$$GalleryAlbumAssetEntityTableReferences
+                                    ._albumIdTable(db)
+                                    .albumId,
+                              )
+                              as T;
+                    }
+                    if (checksum) {
+                      state =
+                          state.withJoin(
+                                currentTable: table,
+                                currentColumn: table.checksum,
+                                referencedTable: i1
+                                    .$$GalleryAlbumAssetEntityTableReferences
+                                    ._checksumTable(db),
+                                referencedColumn: i1
+                                    .$$GalleryAlbumAssetEntityTableReferences
+                                    ._checksumTable(db)
+                                    .checksum,
+                              )
+                              as T;
+                    }
+
+                    return state;
+                  },
+              getPrefetchedDataCallback: (items) async {
+                return [];
+              },
+            );
+          },
+        ),
+      );
+}
+
+typedef $$GalleryAlbumAssetEntityTableProcessedTableManager =
+    i0.ProcessedTableManager<
+      i0.GeneratedDatabase,
+      i1.$GalleryAlbumAssetEntityTable,
+      i1.GalleryAlbumAssetEntityData,
+      i1.$$GalleryAlbumAssetEntityTableFilterComposer,
+      i1.$$GalleryAlbumAssetEntityTableOrderingComposer,
+      i1.$$GalleryAlbumAssetEntityTableAnnotationComposer,
+      $$GalleryAlbumAssetEntityTableCreateCompanionBuilder,
+      $$GalleryAlbumAssetEntityTableUpdateCompanionBuilder,
+      (
+        i1.GalleryAlbumAssetEntityData,
+        i1.$$GalleryAlbumAssetEntityTableReferences,
       ),
-      i1.AlbumEntityData,
-      i0.PrefetchHooks Function()
+      i1.GalleryAlbumAssetEntityData,
+      i0.PrefetchHooks Function({bool albumId, bool checksum})
     >;
 typedef $$LabelEmbeddingEntityTableCreateCompanionBuilder =
     i1.LabelEmbeddingEntityCompanion Function({
@@ -3524,19 +4232,6 @@ class $GalleryAssetEntityTable extends i3.GalleryAssetEntity
     requiredDuringInsert: false,
     defaultValue: const i4.Constant(''),
   );
-  static const i0.VerificationMeta _albumTokensMeta = const i0.VerificationMeta(
-    'albumTokens',
-  );
-  @override
-  late final i0.GeneratedColumn<String> albumTokens =
-      i0.GeneratedColumn<String>(
-        'album_tokens',
-        aliasedName,
-        false,
-        type: i0.DriftSqlType.string,
-        requiredDuringInsert: false,
-        defaultValue: const i4.Constant(''),
-      );
   @override
   List<i0.GeneratedColumn> get $columns => [
     checksum,
@@ -3584,7 +4279,6 @@ class $GalleryAssetEntityTable extends i3.GalleryAssetEntity
     ocrText,
     labelText,
     cameraText,
-    albumTokens,
   ];
   @override
   String get aliasedName => _alias ?? actualTableName;
@@ -3919,15 +4613,6 @@ class $GalleryAssetEntityTable extends i3.GalleryAssetEntity
         cameraText.isAcceptableOrUnknown(data['camera_text']!, _cameraTextMeta),
       );
     }
-    if (data.containsKey('album_tokens')) {
-      context.handle(
-        _albumTokensMeta,
-        albumTokens.isAcceptableOrUnknown(
-          data['album_tokens']!,
-          _albumTokensMeta,
-        ),
-      );
-    }
     return context;
   }
 
@@ -4124,10 +4809,6 @@ class $GalleryAssetEntityTable extends i3.GalleryAssetEntity
         i0.DriftSqlType.string,
         data['${effectivePrefix}camera_text'],
       )!,
-      albumTokens: attachedDatabase.typeMapping.read(
-        i0.DriftSqlType.string,
-        data['${effectivePrefix}album_tokens'],
-      )!,
     );
   }
 
@@ -4191,7 +4872,6 @@ class GalleryAssetEntityData extends i0.DataClass
   final String ocrText;
   final String labelText;
   final String cameraText;
-  final String albumTokens;
   const GalleryAssetEntityData({
     required this.checksum,
     required this.type,
@@ -4238,7 +4918,6 @@ class GalleryAssetEntityData extends i0.DataClass
     required this.ocrText,
     required this.labelText,
     required this.cameraText,
-    required this.albumTokens,
   });
   @override
   Map<String, i0.Expression> toColumns(bool nullToAbsent) {
@@ -4296,7 +4975,6 @@ class GalleryAssetEntityData extends i0.DataClass
     map['ocr_text'] = i0.Variable<String>(ocrText);
     map['label_text'] = i0.Variable<String>(labelText);
     map['camera_text'] = i0.Variable<String>(cameraText);
-    map['album_tokens'] = i0.Variable<String>(albumTokens);
     return map;
   }
 
@@ -4355,7 +5033,6 @@ class GalleryAssetEntityData extends i0.DataClass
       ocrText: serializer.fromJson<String>(json['ocrText']),
       labelText: serializer.fromJson<String>(json['labelText']),
       cameraText: serializer.fromJson<String>(json['cameraText']),
-      albumTokens: serializer.fromJson<String>(json['albumTokens']),
     );
   }
   @override
@@ -4411,7 +5088,6 @@ class GalleryAssetEntityData extends i0.DataClass
       'ocrText': serializer.toJson<String>(ocrText),
       'labelText': serializer.toJson<String>(labelText),
       'cameraText': serializer.toJson<String>(cameraText),
-      'albumTokens': serializer.toJson<String>(albumTokens),
     };
   }
 
@@ -4461,7 +5137,6 @@ class GalleryAssetEntityData extends i0.DataClass
     String? ocrText,
     String? labelText,
     String? cameraText,
-    String? albumTokens,
   }) => i1.GalleryAssetEntityData(
     checksum: checksum ?? this.checksum,
     type: type ?? this.type,
@@ -4508,7 +5183,6 @@ class GalleryAssetEntityData extends i0.DataClass
     ocrText: ocrText ?? this.ocrText,
     labelText: labelText ?? this.labelText,
     cameraText: cameraText ?? this.cameraText,
-    albumTokens: albumTokens ?? this.albumTokens,
   );
   GalleryAssetEntityData copyWithCompanion(
     i1.GalleryAssetEntityCompanion data,
@@ -4615,9 +5289,6 @@ class GalleryAssetEntityData extends i0.DataClass
       cameraText: data.cameraText.present
           ? data.cameraText.value
           : this.cameraText,
-      albumTokens: data.albumTokens.present
-          ? data.albumTokens.value
-          : this.albumTokens,
     );
   }
 
@@ -4668,8 +5339,7 @@ class GalleryAssetEntityData extends i0.DataClass
           ..write('labelFailures: $labelFailures, ')
           ..write('ocrText: $ocrText, ')
           ..write('labelText: $labelText, ')
-          ..write('cameraText: $cameraText, ')
-          ..write('albumTokens: $albumTokens')
+          ..write('cameraText: $cameraText')
           ..write(')'))
         .toString();
   }
@@ -4721,7 +5391,6 @@ class GalleryAssetEntityData extends i0.DataClass
     ocrText,
     labelText,
     cameraText,
-    albumTokens,
   ]);
   @override
   bool operator ==(Object other) =>
@@ -4771,8 +5440,7 @@ class GalleryAssetEntityData extends i0.DataClass
           other.labelFailures == this.labelFailures &&
           other.ocrText == this.ocrText &&
           other.labelText == this.labelText &&
-          other.cameraText == this.cameraText &&
-          other.albumTokens == this.albumTokens);
+          other.cameraText == this.cameraText);
 }
 
 class GalleryAssetEntityCompanion
@@ -4822,7 +5490,6 @@ class GalleryAssetEntityCompanion
   final i0.Value<String> ocrText;
   final i0.Value<String> labelText;
   final i0.Value<String> cameraText;
-  final i0.Value<String> albumTokens;
   final i0.Value<int> rowid;
   const GalleryAssetEntityCompanion({
     this.checksum = const i0.Value.absent(),
@@ -4870,7 +5537,6 @@ class GalleryAssetEntityCompanion
     this.ocrText = const i0.Value.absent(),
     this.labelText = const i0.Value.absent(),
     this.cameraText = const i0.Value.absent(),
-    this.albumTokens = const i0.Value.absent(),
     this.rowid = const i0.Value.absent(),
   });
   GalleryAssetEntityCompanion.insert({
@@ -4919,7 +5585,6 @@ class GalleryAssetEntityCompanion
     this.ocrText = const i0.Value.absent(),
     this.labelText = const i0.Value.absent(),
     this.cameraText = const i0.Value.absent(),
-    this.albumTokens = const i0.Value.absent(),
     this.rowid = const i0.Value.absent(),
   });
   static i0.Insertable<i1.GalleryAssetEntityData> custom({
@@ -4968,7 +5633,6 @@ class GalleryAssetEntityCompanion
     i0.Expression<String>? ocrText,
     i0.Expression<String>? labelText,
     i0.Expression<String>? cameraText,
-    i0.Expression<String>? albumTokens,
     i0.Expression<int>? rowid,
   }) {
     return i0.RawValuesInsertable({
@@ -5017,7 +5681,6 @@ class GalleryAssetEntityCompanion
       if (ocrText != null) 'ocr_text': ocrText,
       if (labelText != null) 'label_text': labelText,
       if (cameraText != null) 'camera_text': cameraText,
-      if (albumTokens != null) 'album_tokens': albumTokens,
       if (rowid != null) 'rowid': rowid,
     });
   }
@@ -5068,7 +5731,6 @@ class GalleryAssetEntityCompanion
     i0.Value<String>? ocrText,
     i0.Value<String>? labelText,
     i0.Value<String>? cameraText,
-    i0.Value<String>? albumTokens,
     i0.Value<int>? rowid,
   }) {
     return i1.GalleryAssetEntityCompanion(
@@ -5117,7 +5779,6 @@ class GalleryAssetEntityCompanion
       ocrText: ocrText ?? this.ocrText,
       labelText: labelText ?? this.labelText,
       cameraText: cameraText ?? this.cameraText,
-      albumTokens: albumTokens ?? this.albumTokens,
       rowid: rowid ?? this.rowid,
     );
   }
@@ -5266,9 +5927,6 @@ class GalleryAssetEntityCompanion
     if (cameraText.present) {
       map['camera_text'] = i0.Variable<String>(cameraText.value);
     }
-    if (albumTokens.present) {
-      map['album_tokens'] = i0.Variable<String>(albumTokens.value);
-    }
     if (rowid.present) {
       map['rowid'] = i0.Variable<int>(rowid.value);
     }
@@ -5323,7 +5981,6 @@ class GalleryAssetEntityCompanion
           ..write('ocrText: $ocrText, ')
           ..write('labelText: $labelText, ')
           ..write('cameraText: $cameraText, ')
-          ..write('albumTokens: $albumTokens, ')
           ..write('rowid: $rowid')
           ..write(')'))
         .toString();
@@ -6948,6 +7605,244 @@ class AlbumEntityCompanion extends i0.UpdateCompanion<i1.AlbumEntityData> {
     return (StringBuffer('AlbumEntityCompanion(')
           ..write('albumId: $albumId, ')
           ..write('name: $name, ')
+          ..write('rowid: $rowid')
+          ..write(')'))
+        .toString();
+  }
+}
+
+i0.Index get idxAlbumAssetChecksum => i0.Index(
+  'idx_album_asset_checksum',
+  'CREATE INDEX IF NOT EXISTS idx_album_asset_checksum ON gallery_album_asset (checksum)',
+);
+
+class $GalleryAlbumAssetEntityTable extends i3.GalleryAlbumAssetEntity
+    with
+        i0.TableInfo<
+          $GalleryAlbumAssetEntityTable,
+          i1.GalleryAlbumAssetEntityData
+        > {
+  @override
+  final i0.GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $GalleryAlbumAssetEntityTable(this.attachedDatabase, [this._alias]);
+  static const i0.VerificationMeta _albumIdMeta = const i0.VerificationMeta(
+    'albumId',
+  );
+  @override
+  late final i0.GeneratedColumn<String> albumId = i0.GeneratedColumn<String>(
+    'album_id',
+    aliasedName,
+    false,
+    type: i0.DriftSqlType.string,
+    requiredDuringInsert: true,
+    defaultConstraints: i0.GeneratedColumn.constraintIsAlways(
+      'REFERENCES album (album_id) ON DELETE CASCADE',
+    ),
+  );
+  static const i0.VerificationMeta _checksumMeta = const i0.VerificationMeta(
+    'checksum',
+  );
+  @override
+  late final i0.GeneratedColumn<String> checksum = i0.GeneratedColumn<String>(
+    'checksum',
+    aliasedName,
+    false,
+    type: i0.DriftSqlType.string,
+    requiredDuringInsert: true,
+    defaultConstraints: i0.GeneratedColumn.constraintIsAlways(
+      'REFERENCES gallery_asset (checksum) ON DELETE CASCADE',
+    ),
+  );
+  @override
+  List<i0.GeneratedColumn> get $columns => [albumId, checksum];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'gallery_album_asset';
+  @override
+  i0.VerificationContext validateIntegrity(
+    i0.Insertable<i1.GalleryAlbumAssetEntityData> instance, {
+    bool isInserting = false,
+  }) {
+    final context = i0.VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('album_id')) {
+      context.handle(
+        _albumIdMeta,
+        albumId.isAcceptableOrUnknown(data['album_id']!, _albumIdMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_albumIdMeta);
+    }
+    if (data.containsKey('checksum')) {
+      context.handle(
+        _checksumMeta,
+        checksum.isAcceptableOrUnknown(data['checksum']!, _checksumMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_checksumMeta);
+    }
+    return context;
+  }
+
+  @override
+  Set<i0.GeneratedColumn> get $primaryKey => {albumId, checksum};
+  @override
+  i1.GalleryAlbumAssetEntityData map(
+    Map<String, dynamic> data, {
+    String? tablePrefix,
+  }) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return i1.GalleryAlbumAssetEntityData(
+      albumId: attachedDatabase.typeMapping.read(
+        i0.DriftSqlType.string,
+        data['${effectivePrefix}album_id'],
+      )!,
+      checksum: attachedDatabase.typeMapping.read(
+        i0.DriftSqlType.string,
+        data['${effectivePrefix}checksum'],
+      )!,
+    );
+  }
+
+  @override
+  $GalleryAlbumAssetEntityTable createAlias(String alias) {
+    return $GalleryAlbumAssetEntityTable(attachedDatabase, alias);
+  }
+}
+
+class GalleryAlbumAssetEntityData extends i0.DataClass
+    implements i0.Insertable<i1.GalleryAlbumAssetEntityData> {
+  final String albumId;
+  final String checksum;
+  const GalleryAlbumAssetEntityData({
+    required this.albumId,
+    required this.checksum,
+  });
+  @override
+  Map<String, i0.Expression> toColumns(bool nullToAbsent) {
+    final map = <String, i0.Expression>{};
+    map['album_id'] = i0.Variable<String>(albumId);
+    map['checksum'] = i0.Variable<String>(checksum);
+    return map;
+  }
+
+  factory GalleryAlbumAssetEntityData.fromJson(
+    Map<String, dynamic> json, {
+    i0.ValueSerializer? serializer,
+  }) {
+    serializer ??= i0.driftRuntimeOptions.defaultSerializer;
+    return GalleryAlbumAssetEntityData(
+      albumId: serializer.fromJson<String>(json['albumId']),
+      checksum: serializer.fromJson<String>(json['checksum']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({i0.ValueSerializer? serializer}) {
+    serializer ??= i0.driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'albumId': serializer.toJson<String>(albumId),
+      'checksum': serializer.toJson<String>(checksum),
+    };
+  }
+
+  i1.GalleryAlbumAssetEntityData copyWith({
+    String? albumId,
+    String? checksum,
+  }) => i1.GalleryAlbumAssetEntityData(
+    albumId: albumId ?? this.albumId,
+    checksum: checksum ?? this.checksum,
+  );
+  GalleryAlbumAssetEntityData copyWithCompanion(
+    i1.GalleryAlbumAssetEntityCompanion data,
+  ) {
+    return GalleryAlbumAssetEntityData(
+      albumId: data.albumId.present ? data.albumId.value : this.albumId,
+      checksum: data.checksum.present ? data.checksum.value : this.checksum,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('GalleryAlbumAssetEntityData(')
+          ..write('albumId: $albumId, ')
+          ..write('checksum: $checksum')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode => Object.hash(albumId, checksum);
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is i1.GalleryAlbumAssetEntityData &&
+          other.albumId == this.albumId &&
+          other.checksum == this.checksum);
+}
+
+class GalleryAlbumAssetEntityCompanion
+    extends i0.UpdateCompanion<i1.GalleryAlbumAssetEntityData> {
+  final i0.Value<String> albumId;
+  final i0.Value<String> checksum;
+  final i0.Value<int> rowid;
+  const GalleryAlbumAssetEntityCompanion({
+    this.albumId = const i0.Value.absent(),
+    this.checksum = const i0.Value.absent(),
+    this.rowid = const i0.Value.absent(),
+  });
+  GalleryAlbumAssetEntityCompanion.insert({
+    required String albumId,
+    required String checksum,
+    this.rowid = const i0.Value.absent(),
+  }) : albumId = i0.Value(albumId),
+       checksum = i0.Value(checksum);
+  static i0.Insertable<i1.GalleryAlbumAssetEntityData> custom({
+    i0.Expression<String>? albumId,
+    i0.Expression<String>? checksum,
+    i0.Expression<int>? rowid,
+  }) {
+    return i0.RawValuesInsertable({
+      if (albumId != null) 'album_id': albumId,
+      if (checksum != null) 'checksum': checksum,
+      if (rowid != null) 'rowid': rowid,
+    });
+  }
+
+  i1.GalleryAlbumAssetEntityCompanion copyWith({
+    i0.Value<String>? albumId,
+    i0.Value<String>? checksum,
+    i0.Value<int>? rowid,
+  }) {
+    return i1.GalleryAlbumAssetEntityCompanion(
+      albumId: albumId ?? this.albumId,
+      checksum: checksum ?? this.checksum,
+      rowid: rowid ?? this.rowid,
+    );
+  }
+
+  @override
+  Map<String, i0.Expression> toColumns(bool nullToAbsent) {
+    final map = <String, i0.Expression>{};
+    if (albumId.present) {
+      map['album_id'] = i0.Variable<String>(albumId.value);
+    }
+    if (checksum.present) {
+      map['checksum'] = i0.Variable<String>(checksum.value);
+    }
+    if (rowid.present) {
+      map['rowid'] = i0.Variable<int>(rowid.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('GalleryAlbumAssetEntityCompanion(')
+          ..write('albumId: $albumId, ')
+          ..write('checksum: $checksum, ')
           ..write('rowid: $rowid')
           ..write(')'))
         .toString();
