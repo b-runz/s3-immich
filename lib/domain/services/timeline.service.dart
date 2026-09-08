@@ -121,7 +121,7 @@ class TimelineFactory {
   TimelineService remoteAlbum({required String albumId}) => TimelineService(
     _rowQuery(
       origin: TimelineOrigin.remoteAlbum,
-      fetchAll: () => _queries.search(match: buildMatchExpression(albumId: albumId), limit: _kFetchAllLimit),
+      fetchAll: () => _queries.byAlbumId(albumId, limit: _kFetchAllLimit),
     ),
   );
 
