@@ -5,16 +5,16 @@ import 'package:immich_mobile/domain/utils/event_stream.dart';
 import 'package:immich_mobile/infrastructure/db/text_folding.dart';
 
 /// Everything `AssetWriter.upsertAsset` needs, minus the columns it must
-/// never take as input: the four derived search-text columns
-/// (`name_normalized`, `label_text`, `camera_text`, `album_tokens` — computed
-/// by `upsertAsset` itself) and the scan-bookkeeping columns
+/// never take as input: the three derived search-text columns
+/// (`name_normalized`, `label_text`, `camera_text` — computed by
+/// `upsertAsset` itself) and the scan-bookkeeping columns
 /// (`face_scanned_at_ms`, `ocr_scanned_at_ms`, `label_scanned_at_ms`,
 /// `label_model`, `label_failures` — owned by the narrower scan-recording
 /// methods, none of which exist yet in this task).
 ///
-/// [albumIds] are raw, opaque ids — `upsertAsset` joins them into
-/// `album_tokens` without folding, since folding is for natural-language
-/// text and could mangle a UUID-like id.
+/// [albumIds] are raw, opaque ids — `upsertAsset` writes them as-is into
+/// `gallery_album_asset` rows, not folded, since folding is for
+/// natural-language text and could mangle a UUID-like id.
 class GalleryAssetDraft {
   final String checksum;
   final AssetType type;
@@ -62,8 +62,8 @@ class GalleryAssetDraft {
 
   final String ocrText;
 
-  /// Raw album ids this asset belongs to — the input `album_tokens` is
-  /// derived from, not a `gallery_asset` column itself.
+  /// Raw album ids this asset belongs to — written to `gallery_album_asset`
+  /// by `upsertAsset`, not a `gallery_asset` column itself.
   final List<String> albumIds;
 
   const GalleryAssetDraft({
@@ -129,10 +129,10 @@ class LabelDraft {
 
 /// The single writer for `gallery_asset` and its children. No other code
 /// should write those tables directly — this is a convention, not something
-/// enforced at the type level, but every derived column
-/// (`name_normalized`, `label_text`, `camera_text`, `album_tokens`) is
-/// computed here and nowhere else, which is what keeps FTS in sync with the
-/// text callers actually meant to index.
+/// enforced at the type level, but every derived search-text column
+/// (`name_normalized`, `label_text`, `camera_text`) is computed here and
+/// nowhere else, which is what keeps FTS in sync with the text callers
+/// actually meant to index.
 ///
 /// See `docs/superpowers/specs/2026-09-03-unified-asset-model-design.md`
 /// ("Local discovery — upsert, not insert", "Delete") and the unified-asset-
@@ -197,10 +197,13 @@ class AssetWriter {
       'ocr_text': draft.ocrText,
       'label_text': _computeLabelText(labels),
       'camera_text': foldForSearch(cameraWords),
-      'album_tokens': draft.albumIds.join(' '),
     };
 
     await _upsertOwnedColumns(columns);
+
+    for (final albumId in draft.albumIds) {
+      await addAlbumId(draft.checksum, albumId);
+    }
   }
 
   /// Records a successful S3 upload: the identity columns the upload just
@@ -213,9 +216,9 @@ class AssetWriter {
   /// column set (see `git show 442babfa:lib/infrastructure/repositories/backup.repository.dart`).
   ///
   /// Deliberately narrower than [upsertAsset]: a full [upsertAsset] call
-  /// would overwrite `ocr_text`/`camera_text`/`album_tokens`/scan bookkeeping
-  /// with [GalleryAssetDraft]'s defaults, silently erasing anything a
-  /// scan or local-discovery write already recorded for this checksum. Only
+  /// would overwrite `ocr_text`/`camera_text`/scan bookkeeping with
+  /// [GalleryAssetDraft]'s defaults, silently erasing anything a scan or
+  /// local-discovery write already recorded for this checksum. Only
   /// the columns actually passed on [draft] that this method lists are
   /// touched — same `_upsertOwnedColumns` helper [upsertAsset] uses, just
   /// with a smaller column set.
@@ -373,58 +376,38 @@ class AssetWriter {
     return keys;
   }
 
-  /// Removes [albumId] from [checksum]'s `album_tokens` — album membership
-  /// has no join table under this schema (see the design spec), just a
-  /// space-joined list of ids on the asset's own row, so "remove from
-  /// album" is a narrow read-recompute-write against that one row rather
-  /// than a join-table delete. Mirrors `setLabels`' shape. An unknown
-  /// checksum, or an [albumId] the row doesn't carry, is a no-op.
+  /// Removes the `gallery_album_asset` row for ([albumId], [checksum]) — a
+  /// plain single-row `DELETE` against the join table (see
+  /// `docs/superpowers/specs/2026-09-08-album-membership-join-table-design.md`
+  /// §2). A zero-row match — an unknown [checksum], or an [albumId] the
+  /// asset was never added to — is already a no-op with no branching needed.
   Future<void> removeAlbumId(String checksum, String albumId) async {
-    final rows = await _db
-        .customSelect(
-          'SELECT album_tokens FROM gallery_asset WHERE checksum = ?',
-          variables: [Variable.withString(checksum)],
-        )
-        .get();
-
-    if (rows.isEmpty) {
-      return;
-    }
-
-    final tokens = rows.first
-        .read<String>('album_tokens')
-        .split(' ')
-        .where((token) => token.isNotEmpty && token != albumId)
-        .join(' ');
-
-    await _db.customStatement('UPDATE gallery_asset SET album_tokens = ? WHERE checksum = ?', [tokens, checksum]);
+    await _db.customStatement('DELETE FROM gallery_album_asset WHERE album_id = ? AND checksum = ?', [
+      albumId,
+      checksum,
+    ]);
     _notifyChanged();
   }
 
-  /// Adds [albumId] to [checksum]'s `album_tokens` — the write-side
-  /// counterpart to [removeAlbumId], same read-recompute-write shape against
-  /// the one row rather than a join-table insert. A [albumId] already
-  /// present is deduplicated (the token set is a `Set`, not a list append);
-  /// an unknown checksum is a no-op, same as [removeAlbumId].
+  /// Adds a `gallery_album_asset` row for ([albumId], [checksum]) — the
+  /// write-side counterpart to [removeAlbumId]. `INSERT OR IGNORE` makes
+  /// re-adding an already-present id a no-op via the composite primary key.
+  ///
+  /// The `WHERE EXISTS` guards are deliberate, not the plain `INSERT OR
+  /// IGNORE ... VALUES (?, ?)` the design doc sketches: `OR IGNORE` only
+  /// suppresses a `UNIQUE`/PK conflict, not a foreign-key violation (verified
+  /// against this project's SQLite — `INSERT OR IGNORE` into a table with a
+  /// FK still raises `SQLITE_CONSTRAINT_FOREIGNKEY` for a parent row that
+  /// doesn't exist). Both `checksum` and `album_id` carry a cascading FK, so
+  /// without this guard an unknown [checksum] — the exact case this method
+  /// must no-op for — would throw instead.
   Future<void> addAlbumId(String checksum, String albumId) async {
-    final rows = await _db
-        .customSelect(
-          'SELECT album_tokens FROM gallery_asset WHERE checksum = ?',
-          variables: [Variable.withString(checksum)],
-        )
-        .get();
-
-    if (rows.isEmpty) {
-      return;
-    }
-
-    final tokens = rows.first.read<String>('album_tokens').split(' ').where((token) => token.isNotEmpty).toSet()
-      ..add(albumId);
-
-    await _db.customStatement('UPDATE gallery_asset SET album_tokens = ? WHERE checksum = ?', [
-      tokens.join(' '),
-      checksum,
-    ]);
+    await _db.customStatement(
+      'INSERT OR IGNORE INTO gallery_album_asset (album_id, checksum) '
+      'SELECT ?, ? WHERE EXISTS (SELECT 1 FROM gallery_asset WHERE checksum = ?) '
+      'AND EXISTS (SELECT 1 FROM album WHERE album_id = ?)',
+      [albumId, checksum, checksum, albumId],
+    );
     _notifyChanged();
   }
 

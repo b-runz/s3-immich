@@ -35,8 +35,21 @@ void main() {
   Future<GalleryAssetEntityData> rowFor(String checksum) =>
       (db.select(db.galleryAssetEntity)..where((t) => t.checksum.equals(checksum))).getSingle();
 
+  Future<bool> isAlbumMember(String albumId, String checksum) async {
+    final rows = await db
+        .customSelect(
+          'SELECT 1 FROM gallery_album_asset WHERE album_id = ? AND checksum = ?',
+          variables: [Variable.withString(albumId), Variable.withString(checksum)],
+        )
+        .get();
+    return rows.isNotEmpty;
+  }
+
   group('upsertAsset', () {
     test('populates every derived column on a fresh checksum', () async {
+      await db.into(db.albumEntity).insert(AlbumEntityCompanion.insert(albumId: 'album-b'));
+      await db.into(db.albumEntity).insert(AlbumEntityCompanion.insert(albumId: 'album-a'));
+
       await writer.upsertAsset(
         const GalleryAssetDraft(
           checksum: 'c1',
@@ -50,7 +63,8 @@ void main() {
       final row = await rowFor('c1');
       expect(row.nameNormalized, 'img 0001 jpg');
       expect(row.cameraText, 'canon eos r5');
-      expect(row.albumTokens, 'album-b album-a');
+      expect(await isAlbumMember('album-b', 'c1'), isTrue);
+      expect(await isAlbumMember('album-a', 'c1'), isTrue);
       expect(row.labelText, '', reason: 'no gallery_label rows exist yet for a brand-new asset');
     });
 
@@ -219,13 +233,15 @@ void main() {
   });
 
   group('removeAlbumId', () {
-    test('drops only the matching token and leaves the others', () async {
+    test('drops only the matching row and leaves the others', () async {
+      await db.into(db.albumEntity).insert(AlbumEntityCompanion.insert(albumId: 'album-a'));
+      await db.into(db.albumEntity).insert(AlbumEntityCompanion.insert(albumId: 'album-b'));
       await writer.upsertAsset(const GalleryAssetDraft(checksum: 'c8', albumIds: ['album-a', 'album-b']));
 
       await writer.removeAlbumId('c8', 'album-a');
 
-      final row = await rowFor('c8');
-      expect(row.albumTokens, 'album-b');
+      expect(await isAlbumMember('album-a', 'c8'), isFalse);
+      expect(await isAlbumMember('album-b', 'c8'), isTrue);
     });
 
     test('is a no-op for an unknown checksum', () async {
@@ -233,38 +249,46 @@ void main() {
       // No exception is the assertion; there is no row to inspect.
     });
 
-    test('is a no-op when the asset does not carry that album id', () async {
+    test('is a no-op when the asset was never added to that album', () async {
+      await db.into(db.albumEntity).insert(AlbumEntityCompanion.insert(albumId: 'album-a'));
       await writer.upsertAsset(const GalleryAssetDraft(checksum: 'c9', albumIds: ['album-a']));
 
       await writer.removeAlbumId('c9', 'album-z');
 
-      final row = await rowFor('c9');
-      expect(row.albumTokens, 'album-a');
+      expect(await isAlbumMember('album-a', 'c9'), isTrue);
     });
   });
 
   group('addAlbumId', () {
-    test('appends a new token alongside the existing ones', () async {
+    test('adds a new row alongside the existing ones', () async {
+      await db.into(db.albumEntity).insert(AlbumEntityCompanion.insert(albumId: 'album-a'));
+      await db.into(db.albumEntity).insert(AlbumEntityCompanion.insert(albumId: 'album-b'));
       await writer.upsertAsset(const GalleryAssetDraft(checksum: 'c10', albumIds: ['album-a']));
 
       await writer.addAlbumId('c10', 'album-b');
 
-      final row = await rowFor('c10');
-      expect(row.albumTokens, 'album-a album-b');
+      expect(await isAlbumMember('album-a', 'c10'), isTrue);
+      expect(await isAlbumMember('album-b', 'c10'), isTrue);
     });
 
-    test('adding an id already present does not duplicate it', () async {
+    test('adding an id already present is idempotent', () async {
+      await db.into(db.albumEntity).insert(AlbumEntityCompanion.insert(albumId: 'album-a'));
       await writer.upsertAsset(const GalleryAssetDraft(checksum: 'c11', albumIds: ['album-a']));
 
       await writer.addAlbumId('c11', 'album-a');
 
-      final row = await rowFor('c11');
-      expect(row.albumTokens, 'album-a');
+      final rows = await (db.select(
+        db.galleryAlbumAssetEntity,
+      )..where((t) => t.checksum.equals('c11') & t.albumId.equals('album-a'))).get();
+      expect(rows, hasLength(1));
     });
 
     test('is a no-op for an unknown checksum', () async {
+      await db.into(db.albumEntity).insert(AlbumEntityCompanion.insert(albumId: 'album-a'));
+
       await writer.addAlbumId('does-not-exist', 'album-a');
-      // No exception is the assertion; there is no row to inspect.
+
+      expect(await isAlbumMember('album-a', 'does-not-exist'), isFalse);
     });
   });
 
