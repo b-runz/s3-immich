@@ -55,7 +55,6 @@ GalleryAssetEntityData row({
   String ocrText = '',
   String labelText = '',
   String cameraText = '',
-  String albumTokens = '',
 }) {
   return GalleryAssetEntityData(
     checksum: checksum,
@@ -103,7 +102,6 @@ GalleryAssetEntityData row({
     ocrText: ocrText,
     labelText: labelText,
     cameraText: cameraText,
-    albumTokens: albumTokens,
   );
 }
 
