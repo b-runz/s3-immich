@@ -102,13 +102,16 @@ class GallerySyncService {
   /// `gallery_asset(checksum)` (`ON DELETE CASCADE`), so their rows must be
   /// inserted only after the asset rows they reference already exist
   /// locally — which the union guarantees by inserting `gallery_asset`
-  /// first.
+  /// first. Likewise `gallery_album_asset` carries foreign keys to both
+  /// `album(album_id)` and `gallery_asset(checksum)`, so it is listed after
+  /// both.
   static const _unionedTables = [
     'gallery_asset',
     'gallery_label',
     'gallery_face',
     'person',
     'album',
+    'gallery_album_asset',
     'label_embedding',
   ];
 

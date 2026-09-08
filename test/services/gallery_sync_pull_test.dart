@@ -47,7 +47,17 @@ void main() {
   /// Builds a real on-disk "remote" database at the real `gallery_asset`
   /// schema, via the same `AssetWriter` production code uses — so the
   /// fixture can never drift from what `pull()` actually has to read.
-  Future<String> seedRemote(Future<void> Function(AssetWriter writer) seed) async {
+  ///
+  /// [albumIds], if given, are inserted as bare `album` rows before [seed]
+  /// runs — needed because `AssetWriter.addAlbumId`/`upsertAsset`'s
+  /// `albumIds` both guard on the album already existing (a `WHERE EXISTS`
+  /// check, since `INSERT OR IGNORE` alone doesn't suppress a foreign-key
+  /// violation), so a fixture wanting a `gallery_album_asset` row needs its
+  /// `album` row seeded first.
+  Future<String> seedRemote(
+    Future<void> Function(AssetWriter writer) seed, {
+    List<String> albumIds = const [],
+  }) async {
     final path = p.join(tempDir.path, 'remote_fixture.db');
     final remote = Drift(DatabaseConnection(NativeDatabase(File(path))));
     // Forces schema creation even when [seed] is a no-op (an "empty remote"
@@ -55,6 +65,9 @@ void main() {
     // real statement, so a fixture that never queries would otherwise leave
     // the file schema-less.
     await remote.select(remote.galleryAssetEntity).get();
+    for (final albumId in albumIds) {
+      await remote.into(remote.albumEntity).insert(AlbumEntityCompanion.insert(albumId: albumId));
+    }
     await seed(AssetWriter(remote));
     await remote.close();
     return path;
@@ -135,6 +148,25 @@ void main() {
       reason: 'Task 3\'s AFTER INSERT trigger should fire for a row adopted via INSERT OR IGNORE ... SELECT, '
           'with no separate FTS rebuild step needed',
     );
+  });
+
+  test('gallery_album_asset membership rows are unioned into the local db', () async {
+    final fixture = await seedRemote((w) async {
+      await w.upsertAsset(const GalleryAssetDraft(checksum: 'r5', albumIds: ['remote-album']));
+    }, albumIds: ['remote-album']);
+    mockDownloadFrom(fixture);
+
+    final outcome = await service.pull();
+
+    expect(outcome, PullOutcome.unioned);
+    final rows = await localDb
+        .customSelect(
+          'SELECT album_id, checksum FROM gallery_album_asset WHERE checksum = ?',
+          variables: [Variable.withString('r5')],
+        )
+        .get();
+    expect(rows, hasLength(1));
+    expect(rows.single.read<String>('album_id'), 'remote-album');
   });
 
   test('a missing remote database yields noRemote and leaves the local db unchanged', () async {
