@@ -702,6 +702,7 @@ The job, in order:
 | `remote_album_entity.id` | `album.album_id` | carry across unchanged, same reason as person ids |
 | `remote_album_entity.name` | `album.name` | |
 | `remote_album_asset_entity(assetId, albumId)` | `gallery_album_asset(checksum, album_id)` | assetId resolved to checksum via the same asset-id-remapping join every other per-asset migration step uses; one source row → one destination row |
+| — | `month_day` | `'MM-DD'` of `sort_time_utc_ms`'s local calendar day, computed by the migration exactly as `AssetWriter._monthDayOf` computes it for every row going forward |
 
 `remote_album_entity.description`/`createdAt`/`updatedAt`/`thumbnailAssetId`/`isActivityEnabled`
 have no column on the new `album` table (confirmed absent — Task 12.4b found and reported the same
