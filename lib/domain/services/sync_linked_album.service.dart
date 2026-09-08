@@ -1,3 +1,4 @@
+import 'package:drift/drift.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:immich_mobile/domain/models/album/local_album.model.dart';
 import 'package:immich_mobile/domain/models/album/album.model.dart';
@@ -161,13 +162,25 @@ class SyncLinkedAlbumService {
 
   /// Local asset ids that are members of [localAlbumId], have already been
   /// uploaded (a `gallery_asset` row exists with a non-empty `remote_key`),
-  /// and are NOT already members of [remoteAlbumId] (`album_tokens` doesn't
-  /// carry it yet) — the same three-part filter the deleted
+  /// and are NOT already members of [remoteAlbumId] (no `gallery_album_asset`
+  /// row for that pair yet) — the same three-part filter the deleted
   /// `DriftRemoteAlbumRepository.getLinkedAssetIds` ran as one SQL join,
   /// rewritten as `NativeSyncApi` (device membership; see the field doc
   /// comment above) plus a per-id `AssetQueries.byLocalId` lookup, since
   /// there is no persisted local-album-membership table left to join
   /// against on this side.
+  ///
+  /// Not part of the album-membership-join-table plan's own task list
+  /// (`docs/superpowers/specs/2026-09-08-album-membership-join-table-design.md`
+  /// only names `remote_album.service.dart`'s two storage-touching spots) —
+  /// this was a third, missed `album_tokens` reader that stopped compiling
+  /// the moment Task 1 dropped the column, discovered only because Task 5's
+  /// test harness transitively imports this file
+  /// (`ForegroundUploadService` -> `platform.provider.dart` ->
+  /// `background_worker.service.dart` -> `auth.service.dart` ->
+  /// `background_sync.dart` -> `sync_linked_album.dart` -> here). Fixed
+  /// in-line rather than left broken since it sits on a real production path
+  /// (`syncLinkedAlbumServiceProvider`), not dead code.
   Future<List<String>> _getLinkedAssetIds(String localAlbumId, String remoteAlbumId) async {
     final localIds = await _nativeSyncApi.getAssetIdsForAlbum(localAlbumId);
 
@@ -178,8 +191,13 @@ class SyncLinkedAlbumService {
         continue;
       }
 
-      final albumTokens = row.albumTokens.split(' ');
-      if (albumTokens.contains(remoteAlbumId)) {
+      final existingMembership = await _drift
+          .customSelect(
+            'SELECT 1 FROM gallery_album_asset WHERE album_id = ? AND checksum = ? LIMIT 1',
+            variables: [Variable.withString(remoteAlbumId), Variable.withString(row.checksum)],
+          )
+          .getSingleOrNull();
+      if (existingMembership != null) {
         continue;
       }
 
