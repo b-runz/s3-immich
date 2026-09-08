@@ -502,6 +502,13 @@ void main() {
       expect(buildMatchExpression(name: 'IMG_4821.HEIC'), 'name_normalized : img 4821 heic');
     });
 
+    test('both criteria set are ANDed together', () {
+      expect(
+        buildMatchExpression(freeText: 'Café Beach', name: 'IMG_4821.HEIC'),
+        'cafe beach AND name_normalized : img 4821 heic',
+      );
+    });
+
     test('calling with no criteria throws rather than producing an ambiguous match-everything query', () {
       expect(() => buildMatchExpression(), throwsArgumentError);
     });
