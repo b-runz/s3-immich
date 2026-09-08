@@ -76,22 +76,40 @@ class AssetQueries {
     );
   }
 
-  /// Every member of one album — album membership has no join table under
-  /// this schema, just the space-joined `album_tokens` column on the asset's
-  /// own row (see `AssetWriter.addAlbumId`/`removeAlbumId`). This is a plain
-  /// substring match against that raw column, not an FTS `MATCH`:
-  /// [buildMatchExpression]'s `album_tokens : <id>` clause exists for
-  /// combining an album filter with a text search, and FTS5's `unicode61`
-  /// tokenizer would split a hyphenated UUID id into several tokens —
-  /// matching more loosely than a bare "give me every member" query should.
-  /// Padding both sides with spaces before the `LIKE` keeps the match
-  /// anchored to whole tokens, since `album_tokens` is never tokenised more
-  /// thoroughly than a plain space-join.
+  /// Every member of one album — a plain indexed join against
+  /// `gallery_album_asset` (see
+  /// `docs/superpowers/specs/2026-09-08-album-membership-join-table-design.md`
+  /// §3), not a token scan: `album_id` is the leading column of that table's
+  /// primary key, so this is an indexed seek, not a full scan. An `=`
+  /// comparison against a real column has none of the failure modes the old
+  /// `album_tokens` `LIKE` scan had to guard against (a hyphenated UUID
+  /// getting split by a tokenizer, or one id being a prefix of another) — an
+  /// asset is either a member or it isn't.
   Future<List<GalleryAssetEntityData>> byAlbumId(String albumId, {int limit = 200}) {
     return _rawQuery(
-      "SELECT a.* FROM gallery_asset a WHERE (' ' || a.album_tokens || ' ') LIKE ('% ' || ? || ' %') "
-      'ORDER BY a.sort_time_utc_ms DESC LIMIT ?',
+      'SELECT a.* FROM gallery_asset a JOIN gallery_album_asset m ON m.checksum = a.checksum '
+      'WHERE m.album_id = ? ORDER BY a.sort_time_utc_ms DESC LIMIT ?',
       [Variable.withString(albumId), Variable.withInt(limit)],
+    );
+  }
+
+  /// The intersection: an FTS match AND membership in the album, via a
+  /// `checksum IN (...)` subquery — the same shape [searchWithPerson] uses,
+  /// with `gallery_album_asset`/`album_id` in place of `gallery_face`/
+  /// `person_id`. `buildMatchExpression`'s retired `albumId` parameter used
+  /// to cover this case via `album_tokens`; this is its replacement for the
+  /// (currently unexercised) "search within this album" shape.
+  Future<List<GalleryAssetEntityData>> searchWithAlbum({
+    required String match,
+    required String albumId,
+    int limit = 200,
+  }) {
+    return _rawQuery(
+      'SELECT a.* FROM gallery_asset a JOIN gallery_fts f ON f.rowid = a.rowid '
+      'WHERE gallery_fts MATCH ? '
+      'AND a.checksum IN (SELECT checksum FROM gallery_album_asset WHERE album_id = ?) '
+      'ORDER BY a.sort_time_utc_ms DESC LIMIT ?',
+      [Variable.withString(match), Variable.withString(albumId), Variable.withInt(limit)],
     );
   }
 
@@ -270,16 +288,13 @@ class AssetQueries {
 ///
 /// - [freeText], if given, is folded via [foldForSearch] and used bare —
 ///   matches any FTS column.
-/// - [albumId], if given, is NOT folded (ids are opaque tokens, same
-///   reasoning as `album_tokens` in `AssetWriter`) and becomes
-///   `album_tokens : <id>`.
 /// - [name], if given, is folded and becomes `name_normalized : <folded>`.
 ///
 /// Calling this with nothing set throws an [ArgumentError] rather than
 /// returning some stand-in "match everything" expression: FTS5 has no
 /// syntax for an unconditional match, and a caller with nothing to search
 /// for should call [AssetQueries.timeline] instead of [AssetQueries.search].
-String buildMatchExpression({String? freeText, String? albumId, String? name}) {
+String buildMatchExpression({String? freeText, String? name}) {
   final clauses = <String>[];
 
   if (freeText != null && freeText.isNotEmpty) {
@@ -287,10 +302,6 @@ String buildMatchExpression({String? freeText, String? albumId, String? name}) {
     if (folded.isNotEmpty) {
       clauses.add(folded);
     }
-  }
-
-  if (albumId != null && albumId.isNotEmpty) {
-    clauses.add('album_tokens : $albumId');
   }
 
   if (name != null && name.isNotEmpty) {

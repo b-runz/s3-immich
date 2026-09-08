@@ -83,16 +83,6 @@ void main() {
       expect(checksums(rows), contains('searchable'));
       expect(checksums(rows), isNot(contains('hidden-one')));
     });
-
-    test('an albumId-scoped match restricts to members and excludes non-members', () async {
-      await writer.upsertAsset(const GalleryAssetDraft(checksum: 'in-album', albumIds: ['alb1']));
-      await writer.upsertAsset(const GalleryAssetDraft(checksum: 'other-album', albumIds: ['alb2']));
-
-      final rows = await queries.search(match: buildMatchExpression(albumId: 'alb1'));
-
-      expect(checksums(rows), contains('in-album'));
-      expect(checksums(rows), isNot(contains('other-album')));
-    });
   });
 
   group('byPerson', () {
@@ -182,6 +172,8 @@ void main() {
 
   group('byAlbumId', () {
     test('returns only members, newest first, and excludes a non-member', () async {
+      await db.into(db.albumEntity).insert(AlbumEntityCompanion.insert(albumId: 'alb1'));
+      await db.into(db.albumEntity).insert(AlbumEntityCompanion.insert(albumId: 'alb2'));
       await writer.upsertAsset(const GalleryAssetDraft(checksum: 'a1', sortTimeUtcMs: 10, albumIds: ['alb1']));
       await writer.upsertAsset(const GalleryAssetDraft(checksum: 'a2', sortTimeUtcMs: 20, albumIds: ['alb1']));
       await writer.upsertAsset(const GalleryAssetDraft(checksum: 'a3', sortTimeUtcMs: 30, albumIds: ['alb2']));
@@ -191,32 +183,54 @@ void main() {
       expect(checksums(rows), ['a2', 'a1']);
     });
 
-    test('a hyphenated UUID album id matches as a whole token, not a substring', () async {
-      // FTS5's unicode61 tokenizer would split a UUID on its hyphens; this plain
-      // column match must not — a token-boundary-padded LIKE, not FTS MATCH.
-      const albumA = '11111111-1111-1111-1111-111111111111';
-      const albumB = '22222222-2222-2222-2222-222222222222';
-      await writer.upsertAsset(const GalleryAssetDraft(checksum: 'u1', albumIds: [albumA]));
-      await writer.upsertAsset(const GalleryAssetDraft(checksum: 'u2', albumIds: [albumB]));
-
-      final rows = await queries.byAlbumId(albumA);
-
-      expect(checksums(rows), ['u1']);
-    });
-
-    test('an id that is a prefix of another id does not falsely match', () async {
-      await writer.upsertAsset(const GalleryAssetDraft(checksum: 's1', albumIds: ['alb1']));
-      await writer.upsertAsset(const GalleryAssetDraft(checksum: 's2', albumIds: ['alb10']));
-
-      final rows = await queries.byAlbumId('alb1');
-
-      expect(checksums(rows), ['s1']);
-    });
-
     test('an unknown album id returns an empty list', () async {
+      await db.into(db.albumEntity).insert(AlbumEntityCompanion.insert(albumId: 'alb1'));
       await writer.upsertAsset(const GalleryAssetDraft(checksum: 'z1', albumIds: ['alb1']));
 
       final rows = await queries.byAlbumId('does-not-exist');
+
+      expect(rows, isEmpty);
+    });
+  });
+
+  group('searchWithAlbum', () {
+    test('returns only the asset matching both the text and the album', () async {
+      await db.into(db.albumEntity).insert(AlbumEntityCompanion.insert(albumId: 'albX'));
+      await db.into(db.albumEntity).insert(AlbumEntityCompanion.insert(albumId: 'albY'));
+      await writer.upsertAsset(
+        const GalleryAssetDraft(checksum: 'both', ocrText: 'beach sunset', albumIds: ['albX']),
+      );
+      await writer.upsertAsset(
+        const GalleryAssetDraft(checksum: 'wrong-album', ocrText: 'beach sunset', albumIds: ['albY']),
+      );
+      await writer.upsertAsset(
+        const GalleryAssetDraft(checksum: 'right-album-wrong-text', ocrText: 'mountains', albumIds: ['albX']),
+      );
+
+      final rows = await queries.searchWithAlbum(match: buildMatchExpression(freeText: 'beach'), albumId: 'albX');
+
+      expect(checksums(rows), ['both']);
+    });
+
+    test('an album match with no text match returns nothing', () async {
+      await db.into(db.albumEntity).insert(AlbumEntityCompanion.insert(albumId: 'albX'));
+      await writer.upsertAsset(
+        const GalleryAssetDraft(checksum: 'member-no-text-match', ocrText: 'mountains', albumIds: ['albX']),
+      );
+
+      final rows = await queries.searchWithAlbum(match: buildMatchExpression(freeText: 'beach'), albumId: 'albX');
+
+      expect(rows, isEmpty);
+    });
+
+    test('an empty album returns nothing even when the text matches elsewhere', () async {
+      await db.into(db.albumEntity).insert(AlbumEntityCompanion.insert(albumId: 'empty-album'));
+      await writer.upsertAsset(const GalleryAssetDraft(checksum: 'not-a-member', ocrText: 'beach sunset'));
+
+      final rows = await queries.searchWithAlbum(
+        match: buildMatchExpression(freeText: 'beach'),
+        albumId: 'empty-album',
+      );
 
       expect(rows, isEmpty);
     });
@@ -484,19 +498,8 @@ void main() {
       expect(buildMatchExpression(freeText: 'Café Beach'), 'cafe beach');
     });
 
-    test('only albumId set produces an unfolded column-scoped clause', () {
-      expect(buildMatchExpression(albumId: 'Album-X'), 'album_tokens : Album-X');
-    });
-
     test('only name set produces a folded name_normalized clause', () {
       expect(buildMatchExpression(name: 'IMG_4821.HEIC'), 'name_normalized : img 4821 heic');
-    });
-
-    test('multiple criteria are ANDed together', () {
-      expect(
-        buildMatchExpression(freeText: 'beach', albumId: 'alb1', name: 'IMG'),
-        'beach AND album_tokens : alb1 AND name_normalized : img',
-      );
     });
 
     test('calling with no criteria throws rather than producing an ambiguous match-everything query', () {
