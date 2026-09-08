@@ -224,6 +224,27 @@ void main() {
       expect(row.hasLocation, true);
     });
 
+    test('a dateTimeOriginal edit rewrites month_day alongside sort_time_utc_ms', () async {
+      await writer.upsertAsset(
+        GalleryAssetDraft(
+          checksum: 'c11',
+          remoteKey: 'remote/c11.jpg',
+          sortTimeUtcMs: DateTime(2024, 3, 15, 12).toUtc().millisecondsSinceEpoch,
+        ),
+      );
+
+      final edited = DateTime(2021, 7, 4, 9, 30);
+      await handler.handle(
+        '/assets',
+        'PUT',
+        AssetBulkUpdateDto(ids: ['remote/c11.jpg'], dateTimeOriginal: edited.toIso8601String()),
+      );
+
+      final row = await rowFor('c11');
+      expect(row.sortTimeUtcMs, edited.toUtc().millisecondsSinceEpoch);
+      expect(row.monthDay, '07-04', reason: 'month_day must follow the edited date, not stay at the old 03-15');
+    });
+
     test('an unknown id in the update list is a no-op, not an error', () async {
       final response = await handler.handle(
         '/assets',

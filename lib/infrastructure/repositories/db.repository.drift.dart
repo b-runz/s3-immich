@@ -71,6 +71,7 @@ abstract class $Drift extends i0.GeneratedDatabase {
     i7.idxAssetLabelScan,
     i7.idxAssetLocal,
     i7.idxAssetRemote,
+    i7.idxAssetMonthDay,
     i7.idxFacePerson,
     i7.idxAlbumAssetChecksum,
   ];

@@ -7,7 +7,8 @@ import 'package:immich_mobile/infrastructure/db/text_folding.dart';
 /// Everything `AssetWriter.upsertAsset` needs, minus the columns it must
 /// never take as input: the three derived search-text columns
 /// (`name_normalized`, `label_text`, `camera_text` — computed by
-/// `upsertAsset` itself) and the scan-bookkeeping columns
+/// `upsertAsset` itself), the derived `month_day` column (also computed by
+/// `upsertAsset`, from [sortTimeUtcMs]), and the scan-bookkeeping columns
 /// (`face_scanned_at_ms`, `ocr_scanned_at_ms`, `label_scanned_at_ms`,
 /// `label_model`, `label_failures` — owned by the narrower scan-recording
 /// methods, none of which exist yet in this task).
@@ -421,15 +422,26 @@ class AssetWriter {
   /// edit only ever targets assets that already exist, so an unknown
   /// [checksum] is a no-op (zero rows match the `WHERE`) rather than
   /// inserting a sparse new row. An empty [fields] is also a no-op — no
-  /// statement is issued at all.
+  /// statement is issued at all. The one column this method derives rather
+  /// than copies is `month_day`: whenever [fields] carries a
+  /// `sort_time_utc_ms`, the matching `month_day` is recomputed and written
+  /// alongside it, keeping the two in lockstep exactly as [upsertAsset] does
+  /// (a date edit that left `month_day` stale would silently break
+  /// `AssetQueries.onThisDay` for that asset).
   Future<void> updateFields(String checksum, Map<String, Object?> fields) async {
     if (fields.isEmpty) {
       return;
     }
 
-    final setClause = fields.keys.map((name) => '$name = ?').join(', ');
+    final updates = Map<String, Object?>.of(fields);
+    final sortTimeUtcMs = updates['sort_time_utc_ms'];
+    if (sortTimeUtcMs is int) {
+      updates['month_day'] = _monthDayOf(sortTimeUtcMs);
+    }
+
+    final setClause = updates.keys.map((name) => '$name = ?').join(', ');
     await _db.customStatement('UPDATE gallery_asset SET $setClause WHERE checksum = ?', [
-      ...fields.values,
+      ...updates.values,
       checksum,
     ]);
     _notifyChanged();

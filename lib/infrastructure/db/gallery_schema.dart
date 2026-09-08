@@ -42,7 +42,6 @@ class GalleryAssetEntity extends Table {
   IntColumn get sortTimeUtcMs => integer().withDefault(const Constant(0))();
   IntColumn get addedAtUtcMs => integer().withDefault(const Constant(0))();
   IntColumn get fileModifiedUtcMs => integer().withDefault(const Constant(0))();
-  TextColumn get monthDay => text().withDefault(const Constant(''))();
 
   // geo
   RealColumn get latitude => real().withDefault(const Constant(0.0))();
@@ -84,6 +83,14 @@ class GalleryAssetEntity extends Table {
   TextColumn get ocrText => text().withDefault(const Constant(''))();
   TextColumn get labelText => text().withDefault(const Constant(''))();
   TextColumn get cameraText => text().withDefault(const Constant(''))();
+
+  // Declared last on purpose: a production database gets this column via
+  // `ALTER TABLE ... ADD COLUMN`, which SQLite always appends at the physical
+  // end of the table. `gallery_sync.service.dart`'s union merge is positional
+  // (`INSERT OR IGNORE INTO gallery_asset SELECT * FROM remote.gallery_asset`),
+  // so a fresh-created schema whose column order differs from a migrated one
+  // would silently shift every value on sync.
+  TextColumn get monthDay => text().withDefault(const Constant(''))();
 
   @override
   Set<Column> get primaryKey => {checksum};

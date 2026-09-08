@@ -248,6 +248,13 @@ class AssetQueries {
   /// calendar date it happens to run on. Only assets with a `remote_key` are
   /// eligible, mirroring the old repository's `INNER JOIN remoteAssetEntity`
   /// (memories only ever showed backed-up photos).
+  ///
+  /// One caveat on the index: SQLite only picks `idx_asset_month_day` once
+  /// `sqlite_stat1` exists — without stats the planner prefers
+  /// `idx_asset_sort`, which already satisfies the `ORDER BY` and so avoids a
+  /// temp b-tree. This app's `PRAGMA optimize=0x10002` at background-worker
+  /// teardown (`background_worker.service.dart`) is what supplies those stats
+  /// in practice.
   Future<List<GalleryAssetEntityData>> onThisDay({DateTime? today}) {
     final now = today ?? DateTime.now();
     final monthDay = '${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';

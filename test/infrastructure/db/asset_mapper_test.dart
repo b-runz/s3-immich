@@ -55,6 +55,7 @@ GalleryAssetEntityData row({
   String ocrText = '',
   String labelText = '',
   String cameraText = '',
+  String monthDay = '',
 }) {
   return GalleryAssetEntityData(
     checksum: checksum,
@@ -102,6 +103,7 @@ GalleryAssetEntityData row({
     ocrText: ocrText,
     labelText: labelText,
     cameraText: cameraText,
+    monthDay: monthDay,
   );
 }
 
