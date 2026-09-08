@@ -209,7 +209,7 @@ Embeddings are stored L2-normalised so cosine equals dot product at query time.
 - `Future<void> recordImportFailure(String localId, String reason)`
 
 No other code writes `gallery_asset`. Derived columns (`name_normalized`, `label_text`,
-`camera_text`, `album_tokens`) are computed here and nowhere else.
+`camera_text`) are computed here and nowhere else. Album membership lives in the `gallery_album_asset` join table.
 
 - [ ] Write failing tests: an upsert populates every derived column; `upsertLocal` on an existing
       checksum changes `local_id` and leaves `remote_key`, `backup_state` and `label_text`
@@ -537,10 +537,10 @@ in this file was already resolved in 12.3a), `domain/services/local_sync.service
 CRUD + membership surface the UI's album screens depend on), `providers/infrastructure/album.provider.dart`,
 `domain/services/sync_linked_album.service.dart`.
 
-- [ ] Album membership writes go through whatever `AssetWriter` exposes for `album_tokens` — check
-      `upsertAsset`'s `albumIds` field (Task 5); if album add/remove needs a narrower method than a
-      full `upsertAsset` call, that's a small addition to `AssetWriter` in this task, mirroring
-      `setLabels`'/`removeAlbumId`'s (12.3a) replace-and-recompute shape.
+- [ ] Album membership writes go through `AssetWriter` methods that add/remove rows in
+      `gallery_album_asset` — mirroring the `setLabels` pattern from Task 5, these are narrower
+      than `upsertAsset` and operate on the join table (not a single column). Check what methods
+      exist in AssetWriter and wire them into the CRUD operations here.
 - [ ] Commit: `feat: rewire remote album CRUD onto the unified model`
 
 ##### Task 12.4c: People (2 files)
@@ -701,7 +701,7 @@ The job, in order:
 | `local_asset_entity` | *nothing* | device-local; the phone rediscovers and matches by checksum |
 | `remote_album_entity.id` | `album.album_id` | carry across unchanged, same reason as person ids |
 | `remote_album_entity.name` | `album.name` | |
-| `remote_album_asset_entity` | folded into each member asset's `gallery_asset.album_tokens` | a space-joined list of album ids, **not a join table** — see the design's "Album and person membership" section |
+| `remote_album_asset_entity(assetId, albumId)` | `gallery_album_asset(checksum, album_id)` | assetId resolved to checksum via the same asset-id-remapping join every other per-asset migration step uses; one source row → one destination row |
 
 `remote_album_entity.description`/`createdAt`/`updatedAt`/`thumbnailAssetId`/`isActivityEnabled`
 have no column on the new `album` table (confirmed absent — Task 12.4b found and reported the same
@@ -717,14 +717,15 @@ not a new loss introduced by migration.
   "scanned, time unknown" sentinel. Same for `ocr_scanned_at_ms` and `face_scanned_at_ms`.
 - **Person ids must not be regenerated.** Minting new ids here would orphan every
   `faces/{person_id}.jpg` crop and defeat Task 11 before it ships.
-- **Album membership is a fold, not a row-for-row copy, and it is real user data.** Albums are
+- **Album membership is a row-for-row copy, not a fold, and it is real user data.** Albums are
   something a user deliberately created and curated — losing them silently is a worse failure than
-  any of the ML-pipeline gaps above, because there is no re-scan that gets them back. For each
-  asset, the job must collect every `remote_album_asset_entity.album_id` where
-  `assetId` matches, space-join them, and write the result to that asset's `album_tokens` — a
-  row-for-row `INSERT` (there is no `album_tokens` column to copy from on the source side) would
-  silently produce an empty membership for every asset and every album would come back looking
-  empty in the app, with no error anywhere to catch it.
+  any of the ML-pipeline gaps above, because there is no re-scan that gets them back. With the
+  `gallery_album_asset` join table, the migration is now a simple row-for-row copy: each
+  `remote_album_asset_entity` row becomes one `gallery_album_asset` row, with `assetId` resolved
+  to `checksum` via the same asset-id-remapping join every other per-asset migration step uses.
+  A *fold* would be wrong (there is no `album_tokens` column to fold into anymore) and would
+  silently produce an empty membership for every asset; the row-for-row approach ensures every
+  membership survives the migration with no error to catch a mistake.
 
 **Verification, before upload — abort on any failure**
 
@@ -735,9 +736,7 @@ not a new loss introduced by migration.
 - Non-zero `label_scanned_at_ms` count equals the `asset_scan_entity` label-row count.
 - Label and OCR row counts match.
 - Album count matches (`album` rows in equals `remote_album_entity` rows in).
-- Membership count matches: `SUM(LENGTH(album_tokens) - LENGTH(REPLACE(album_tokens, ' ', '')) + 1) FILTER (WHERE album_tokens != '')`
-  summed across `gallery_asset` equals the `remote_album_asset_entity` row count in the source —
-  a cheap token-count proxy for "every membership row survived the fold," not just "some did."
+- Membership count: `SELECT COUNT(*) FROM gallery_album_asset` equals the source's `remote_album_asset_entity` row count — simpler than a token count because it's a row-for-row copy now.
 - `PRAGMA integrity_check` returns `ok`.
 - Spot-print five random assets with their keys, exif and label text for eyeball comparison, plus
   one full album (name + every member's name) for the same kind of eyeball check.
@@ -800,3 +799,4 @@ Ordered by what would hurt most if wrong:
 - The new gzipped database size is measured in Task 14, against the real library. The spec assumes
   it lands far below the current 19.2 MB; tune the Task 9 debounce against that figure rather than
   the estimate.
+
