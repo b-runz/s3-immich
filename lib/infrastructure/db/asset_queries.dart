@@ -231,10 +231,16 @@ class AssetQueries {
   /// recreating them, so this is a live query rather than a read against a
   /// persisted memory table — the same compute-from-source-of-truth pattern
   /// Task 12.4a used for local album membership.
-  /// `WHERE remote_key != '' AND visibility = 0 AND
-  /// strftime('%m-%d', sort_time_utc_ms / 1000, 'unixepoch', 'localtime') =
-  /// ?monthDay AND strftime('%Y', sort_time_utc_ms / 1000, 'unixepoch',
-  /// 'localtime') != ?year ORDER BY sort_time_utc_ms DESC`. `'localtime'`
+  /// `WHERE remote_key != '' AND visibility = 0 AND month_day = ?monthDay AND
+  /// strftime('%Y', sort_time_utc_ms / 1000, 'unixepoch', 'localtime') !=
+  /// ?year ORDER BY sort_time_utc_ms DESC`. `month_day` is a precomputed,
+  /// indexed column (`idx_asset_month_day`) written by
+  /// `AssetWriter.upsertAsset` — see
+  /// `docs/superpowers/specs/2026-09-08-onthisday-month-day-column-design.md`
+  /// for why: wrapping `sort_time_utc_ms` in `strftime` at query time defeated
+  /// any index on it, forcing a full scan of every timeline-visible row on
+  /// every call. Only the year-exclusion check still uses `strftime`, and only
+  /// against the now-tiny row set sharing today's month/day. `'localtime'`
   /// matches [today] (which defaults to the device's local `DateTime.now()`)
   /// so "today" means the same calendar day for both sides of the
   /// comparison. [today] is a parameter — not always `DateTime.now()`
@@ -247,7 +253,7 @@ class AssetQueries {
     final monthDay = '${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
     return _rawQuery(
       "SELECT a.* FROM gallery_asset a WHERE a.remote_key != '' AND a.visibility = ? "
-      "AND strftime('%m-%d', a.sort_time_utc_ms / 1000, 'unixepoch', 'localtime') = ? "
+      'AND a.month_day = ? '
       "AND strftime('%Y', a.sort_time_utc_ms / 1000, 'unixepoch', 'localtime') != ? "
       'ORDER BY a.sort_time_utc_ms DESC',
       [
