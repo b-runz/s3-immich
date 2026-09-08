@@ -724,8 +724,9 @@ not a new loss introduced by migration.
   `remote_album_asset_entity` row becomes one `gallery_album_asset` row, with `assetId` resolved
   to `checksum` via the same asset-id-remapping join every other per-asset migration step uses.
   A *fold* would be wrong (there is no `album_tokens` column to fold into anymore) and would
-  silently produce an empty membership for every asset; the row-for-row approach ensures every
-  membership survives the migration with no error to catch a mistake.
+  silently produce an empty membership for every asset; the row-for-row approach is straightforward
+  (no string-building or transformation to get wrong), and the Verification section's row-count check
+  below catches any incomplete copy.
 
 **Verification, before upload — abort on any failure**
 
