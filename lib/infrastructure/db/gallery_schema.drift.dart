@@ -27,6 +27,7 @@ typedef $$GalleryAssetEntityTableCreateCompanionBuilder =
       i0.Value<int> sortTimeUtcMs,
       i0.Value<int> addedAtUtcMs,
       i0.Value<int> fileModifiedUtcMs,
+      i0.Value<String> monthDay,
       i0.Value<double> latitude,
       i0.Value<double> longitude,
       i0.Value<bool> hasLocation,
@@ -76,6 +77,7 @@ typedef $$GalleryAssetEntityTableUpdateCompanionBuilder =
       i0.Value<int> sortTimeUtcMs,
       i0.Value<int> addedAtUtcMs,
       i0.Value<int> fileModifiedUtcMs,
+      i0.Value<String> monthDay,
       i0.Value<double> latitude,
       i0.Value<double> longitude,
       i0.Value<bool> hasLocation,
@@ -332,6 +334,11 @@ class $$GalleryAssetEntityTableFilterComposer
 
   i0.ColumnFilters<int> get fileModifiedUtcMs => $composableBuilder(
     column: $table.fileModifiedUtcMs,
+    builder: (column) => i0.ColumnFilters(column),
+  );
+
+  i0.ColumnFilters<String> get monthDay => $composableBuilder(
+    column: $table.monthDay,
     builder: (column) => i0.ColumnFilters(column),
   );
 
@@ -665,6 +672,11 @@ class $$GalleryAssetEntityTableOrderingComposer
     builder: (column) => i0.ColumnOrderings(column),
   );
 
+  i0.ColumnOrderings<String> get monthDay => $composableBuilder(
+    column: $table.monthDay,
+    builder: (column) => i0.ColumnOrderings(column),
+  );
+
   i0.ColumnOrderings<double> get latitude => $composableBuilder(
     column: $table.latitude,
     builder: (column) => i0.ColumnOrderings(column),
@@ -883,6 +895,9 @@ class $$GalleryAssetEntityTableAnnotationComposer
     column: $table.fileModifiedUtcMs,
     builder: (column) => column,
   );
+
+  i0.GeneratedColumn<String> get monthDay =>
+      $composableBuilder(column: $table.monthDay, builder: (column) => column);
 
   i0.GeneratedColumn<double> get latitude =>
       $composableBuilder(column: $table.latitude, builder: (column) => column);
@@ -1165,6 +1180,7 @@ class $$GalleryAssetEntityTableTableManager
                 i0.Value<int> sortTimeUtcMs = const i0.Value.absent(),
                 i0.Value<int> addedAtUtcMs = const i0.Value.absent(),
                 i0.Value<int> fileModifiedUtcMs = const i0.Value.absent(),
+                i0.Value<String> monthDay = const i0.Value.absent(),
                 i0.Value<double> latitude = const i0.Value.absent(),
                 i0.Value<double> longitude = const i0.Value.absent(),
                 i0.Value<bool> hasLocation = const i0.Value.absent(),
@@ -1213,6 +1229,7 @@ class $$GalleryAssetEntityTableTableManager
                 sortTimeUtcMs: sortTimeUtcMs,
                 addedAtUtcMs: addedAtUtcMs,
                 fileModifiedUtcMs: fileModifiedUtcMs,
+                monthDay: monthDay,
                 latitude: latitude,
                 longitude: longitude,
                 hasLocation: hasLocation,
@@ -1262,6 +1279,7 @@ class $$GalleryAssetEntityTableTableManager
                 i0.Value<int> sortTimeUtcMs = const i0.Value.absent(),
                 i0.Value<int> addedAtUtcMs = const i0.Value.absent(),
                 i0.Value<int> fileModifiedUtcMs = const i0.Value.absent(),
+                i0.Value<String> monthDay = const i0.Value.absent(),
                 i0.Value<double> latitude = const i0.Value.absent(),
                 i0.Value<double> longitude = const i0.Value.absent(),
                 i0.Value<bool> hasLocation = const i0.Value.absent(),
@@ -1310,6 +1328,7 @@ class $$GalleryAssetEntityTableTableManager
                 sortTimeUtcMs: sortTimeUtcMs,
                 addedAtUtcMs: addedAtUtcMs,
                 fileModifiedUtcMs: fileModifiedUtcMs,
+                monthDay: monthDay,
                 latitude: latitude,
                 longitude: longitude,
                 hasLocation: hasLocation,
@@ -3883,6 +3902,18 @@ class $GalleryAssetEntityTable extends i3.GalleryAssetEntity
         requiredDuringInsert: false,
         defaultValue: const i4.Constant(0),
       );
+  static const i0.VerificationMeta _monthDayMeta = const i0.VerificationMeta(
+    'monthDay',
+  );
+  @override
+  late final i0.GeneratedColumn<String> monthDay = i0.GeneratedColumn<String>(
+    'month_day',
+    aliasedName,
+    false,
+    type: i0.DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const i4.Constant(''),
+  );
   static const i0.VerificationMeta _latitudeMeta = const i0.VerificationMeta(
     'latitude',
   );
@@ -4250,6 +4281,7 @@ class $GalleryAssetEntityTable extends i3.GalleryAssetEntity
     sortTimeUtcMs,
     addedAtUtcMs,
     fileModifiedUtcMs,
+    monthDay,
     latitude,
     longitude,
     hasLocation,
@@ -4401,6 +4433,12 @@ class $GalleryAssetEntityTable extends i3.GalleryAssetEntity
           data['file_modified_utc_ms']!,
           _fileModifiedUtcMsMeta,
         ),
+      );
+    }
+    if (data.containsKey('month_day')) {
+      context.handle(
+        _monthDayMeta,
+        monthDay.isAcceptableOrUnknown(data['month_day']!, _monthDayMeta),
       );
     }
     if (data.containsKey('latitude')) {
@@ -4691,6 +4729,10 @@ class $GalleryAssetEntityTable extends i3.GalleryAssetEntity
         i0.DriftSqlType.int,
         data['${effectivePrefix}file_modified_utc_ms'],
       )!,
+      monthDay: attachedDatabase.typeMapping.read(
+        i0.DriftSqlType.string,
+        data['${effectivePrefix}month_day'],
+      )!,
       latitude: attachedDatabase.typeMapping.read(
         i0.DriftSqlType.double,
         data['${effectivePrefix}latitude'],
@@ -4843,6 +4885,7 @@ class GalleryAssetEntityData extends i0.DataClass
   final int sortTimeUtcMs;
   final int addedAtUtcMs;
   final int fileModifiedUtcMs;
+  final String monthDay;
   final double latitude;
   final double longitude;
   final bool hasLocation;
@@ -4889,6 +4932,7 @@ class GalleryAssetEntityData extends i0.DataClass
     required this.sortTimeUtcMs,
     required this.addedAtUtcMs,
     required this.fileModifiedUtcMs,
+    required this.monthDay,
     required this.latitude,
     required this.longitude,
     required this.hasLocation,
@@ -4942,6 +4986,7 @@ class GalleryAssetEntityData extends i0.DataClass
     map['sort_time_utc_ms'] = i0.Variable<int>(sortTimeUtcMs);
     map['added_at_utc_ms'] = i0.Variable<int>(addedAtUtcMs);
     map['file_modified_utc_ms'] = i0.Variable<int>(fileModifiedUtcMs);
+    map['month_day'] = i0.Variable<String>(monthDay);
     map['latitude'] = i0.Variable<double>(latitude);
     map['longitude'] = i0.Variable<double>(longitude);
     map['has_location'] = i0.Variable<bool>(hasLocation);
@@ -5002,6 +5047,7 @@ class GalleryAssetEntityData extends i0.DataClass
       sortTimeUtcMs: serializer.fromJson<int>(json['sortTimeUtcMs']),
       addedAtUtcMs: serializer.fromJson<int>(json['addedAtUtcMs']),
       fileModifiedUtcMs: serializer.fromJson<int>(json['fileModifiedUtcMs']),
+      monthDay: serializer.fromJson<String>(json['monthDay']),
       latitude: serializer.fromJson<double>(json['latitude']),
       longitude: serializer.fromJson<double>(json['longitude']),
       hasLocation: serializer.fromJson<bool>(json['hasLocation']),
@@ -5057,6 +5103,7 @@ class GalleryAssetEntityData extends i0.DataClass
       'sortTimeUtcMs': serializer.toJson<int>(sortTimeUtcMs),
       'addedAtUtcMs': serializer.toJson<int>(addedAtUtcMs),
       'fileModifiedUtcMs': serializer.toJson<int>(fileModifiedUtcMs),
+      'monthDay': serializer.toJson<String>(monthDay),
       'latitude': serializer.toJson<double>(latitude),
       'longitude': serializer.toJson<double>(longitude),
       'hasLocation': serializer.toJson<bool>(hasLocation),
@@ -5108,6 +5155,7 @@ class GalleryAssetEntityData extends i0.DataClass
     int? sortTimeUtcMs,
     int? addedAtUtcMs,
     int? fileModifiedUtcMs,
+    String? monthDay,
     double? latitude,
     double? longitude,
     bool? hasLocation,
@@ -5154,6 +5202,7 @@ class GalleryAssetEntityData extends i0.DataClass
     sortTimeUtcMs: sortTimeUtcMs ?? this.sortTimeUtcMs,
     addedAtUtcMs: addedAtUtcMs ?? this.addedAtUtcMs,
     fileModifiedUtcMs: fileModifiedUtcMs ?? this.fileModifiedUtcMs,
+    monthDay: monthDay ?? this.monthDay,
     latitude: latitude ?? this.latitude,
     longitude: longitude ?? this.longitude,
     hasLocation: hasLocation ?? this.hasLocation,
@@ -5220,6 +5269,7 @@ class GalleryAssetEntityData extends i0.DataClass
       fileModifiedUtcMs: data.fileModifiedUtcMs.present
           ? data.fileModifiedUtcMs.value
           : this.fileModifiedUtcMs,
+      monthDay: data.monthDay.present ? data.monthDay.value : this.monthDay,
       latitude: data.latitude.present ? data.latitude.value : this.latitude,
       longitude: data.longitude.present ? data.longitude.value : this.longitude,
       hasLocation: data.hasLocation.present
@@ -5311,6 +5361,7 @@ class GalleryAssetEntityData extends i0.DataClass
           ..write('sortTimeUtcMs: $sortTimeUtcMs, ')
           ..write('addedAtUtcMs: $addedAtUtcMs, ')
           ..write('fileModifiedUtcMs: $fileModifiedUtcMs, ')
+          ..write('monthDay: $monthDay, ')
           ..write('latitude: $latitude, ')
           ..write('longitude: $longitude, ')
           ..write('hasLocation: $hasLocation, ')
@@ -5362,6 +5413,7 @@ class GalleryAssetEntityData extends i0.DataClass
     sortTimeUtcMs,
     addedAtUtcMs,
     fileModifiedUtcMs,
+    monthDay,
     latitude,
     longitude,
     hasLocation,
@@ -5412,6 +5464,7 @@ class GalleryAssetEntityData extends i0.DataClass
           other.sortTimeUtcMs == this.sortTimeUtcMs &&
           other.addedAtUtcMs == this.addedAtUtcMs &&
           other.fileModifiedUtcMs == this.fileModifiedUtcMs &&
+          other.monthDay == this.monthDay &&
           other.latitude == this.latitude &&
           other.longitude == this.longitude &&
           other.hasLocation == this.hasLocation &&
@@ -5461,6 +5514,7 @@ class GalleryAssetEntityCompanion
   final i0.Value<int> sortTimeUtcMs;
   final i0.Value<int> addedAtUtcMs;
   final i0.Value<int> fileModifiedUtcMs;
+  final i0.Value<String> monthDay;
   final i0.Value<double> latitude;
   final i0.Value<double> longitude;
   final i0.Value<bool> hasLocation;
@@ -5508,6 +5562,7 @@ class GalleryAssetEntityCompanion
     this.sortTimeUtcMs = const i0.Value.absent(),
     this.addedAtUtcMs = const i0.Value.absent(),
     this.fileModifiedUtcMs = const i0.Value.absent(),
+    this.monthDay = const i0.Value.absent(),
     this.latitude = const i0.Value.absent(),
     this.longitude = const i0.Value.absent(),
     this.hasLocation = const i0.Value.absent(),
@@ -5556,6 +5611,7 @@ class GalleryAssetEntityCompanion
     this.sortTimeUtcMs = const i0.Value.absent(),
     this.addedAtUtcMs = const i0.Value.absent(),
     this.fileModifiedUtcMs = const i0.Value.absent(),
+    this.monthDay = const i0.Value.absent(),
     this.latitude = const i0.Value.absent(),
     this.longitude = const i0.Value.absent(),
     this.hasLocation = const i0.Value.absent(),
@@ -5604,6 +5660,7 @@ class GalleryAssetEntityCompanion
     i0.Expression<int>? sortTimeUtcMs,
     i0.Expression<int>? addedAtUtcMs,
     i0.Expression<int>? fileModifiedUtcMs,
+    i0.Expression<String>? monthDay,
     i0.Expression<double>? latitude,
     i0.Expression<double>? longitude,
     i0.Expression<bool>? hasLocation,
@@ -5652,6 +5709,7 @@ class GalleryAssetEntityCompanion
       if (sortTimeUtcMs != null) 'sort_time_utc_ms': sortTimeUtcMs,
       if (addedAtUtcMs != null) 'added_at_utc_ms': addedAtUtcMs,
       if (fileModifiedUtcMs != null) 'file_modified_utc_ms': fileModifiedUtcMs,
+      if (monthDay != null) 'month_day': monthDay,
       if (latitude != null) 'latitude': latitude,
       if (longitude != null) 'longitude': longitude,
       if (hasLocation != null) 'has_location': hasLocation,
@@ -5702,6 +5760,7 @@ class GalleryAssetEntityCompanion
     i0.Value<int>? sortTimeUtcMs,
     i0.Value<int>? addedAtUtcMs,
     i0.Value<int>? fileModifiedUtcMs,
+    i0.Value<String>? monthDay,
     i0.Value<double>? latitude,
     i0.Value<double>? longitude,
     i0.Value<bool>? hasLocation,
@@ -5750,6 +5809,7 @@ class GalleryAssetEntityCompanion
       sortTimeUtcMs: sortTimeUtcMs ?? this.sortTimeUtcMs,
       addedAtUtcMs: addedAtUtcMs ?? this.addedAtUtcMs,
       fileModifiedUtcMs: fileModifiedUtcMs ?? this.fileModifiedUtcMs,
+      monthDay: monthDay ?? this.monthDay,
       latitude: latitude ?? this.latitude,
       longitude: longitude ?? this.longitude,
       hasLocation: hasLocation ?? this.hasLocation,
@@ -5835,6 +5895,9 @@ class GalleryAssetEntityCompanion
     }
     if (fileModifiedUtcMs.present) {
       map['file_modified_utc_ms'] = i0.Variable<int>(fileModifiedUtcMs.value);
+    }
+    if (monthDay.present) {
+      map['month_day'] = i0.Variable<String>(monthDay.value);
     }
     if (latitude.present) {
       map['latitude'] = i0.Variable<double>(latitude.value);
@@ -5952,6 +6015,7 @@ class GalleryAssetEntityCompanion
           ..write('sortTimeUtcMs: $sortTimeUtcMs, ')
           ..write('addedAtUtcMs: $addedAtUtcMs, ')
           ..write('fileModifiedUtcMs: $fileModifiedUtcMs, ')
+          ..write('monthDay: $monthDay, ')
           ..write('latitude: $latitude, ')
           ..write('longitude: $longitude, ')
           ..write('hasLocation: $hasLocation, ')
@@ -6002,6 +6066,10 @@ i0.Index get idxAssetLocal => i0.Index(
 i0.Index get idxAssetRemote => i0.Index(
   'idx_asset_remote',
   'CREATE INDEX IF NOT EXISTS idx_asset_remote ON gallery_asset (remote_key)',
+);
+i0.Index get idxAssetMonthDay => i0.Index(
+  'idx_asset_month_day',
+  'CREATE INDEX IF NOT EXISTS idx_asset_month_day ON gallery_asset (visibility, month_day)',
 );
 
 class $GalleryLabelEntityTable extends i3.GalleryLabelEntity

@@ -173,6 +173,7 @@ class AssetWriter {
       'sort_time_utc_ms': draft.sortTimeUtcMs,
       'added_at_utc_ms': draft.addedAtUtcMs,
       'file_modified_utc_ms': draft.fileModifiedUtcMs,
+      'month_day': _monthDayOf(draft.sortTimeUtcMs),
       'latitude': draft.latitude,
       'longitude': draft.longitude,
       'has_location': draft.hasLocation,
@@ -487,6 +488,15 @@ class AssetWriter {
     }
 
     return folded.join(' ');
+  }
+
+  /// `'MM-DD'` of the local calendar day [utcMs] falls on — the same value
+  /// `AssetQueries.onThisDay`'s `strftime('%m-%d', ..., 'localtime')` used to
+  /// recompute on every call. Computed once here, at write time, so the query
+  /// can match it with a plain `=` against an indexed column instead.
+  String _monthDayOf(int utcMs) {
+    final local = DateTime.fromMillisecondsSinceEpoch(utcMs, isUtc: true).toLocal();
+    return '${local.month.toString().padLeft(2, '0')}-${local.day.toString().padLeft(2, '0')}';
   }
 
   Future<void> _upsertOwnedColumns(Map<String, Object?> columns) async {

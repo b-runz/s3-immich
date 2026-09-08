@@ -12,6 +12,7 @@ import 'package:immich_mobile/domain/models/asset/base_asset.model.dart';
 )
 @TableIndex.sql('CREATE INDEX IF NOT EXISTS idx_asset_local ON gallery_asset (local_id)')
 @TableIndex.sql('CREATE INDEX IF NOT EXISTS idx_asset_remote ON gallery_asset (remote_key)')
+@TableIndex.sql('CREATE INDEX IF NOT EXISTS idx_asset_month_day ON gallery_asset (visibility, month_day)')
 class GalleryAssetEntity extends Table {
   const GalleryAssetEntity();
 
@@ -41,6 +42,7 @@ class GalleryAssetEntity extends Table {
   IntColumn get sortTimeUtcMs => integer().withDefault(const Constant(0))();
   IntColumn get addedAtUtcMs => integer().withDefault(const Constant(0))();
   IntColumn get fileModifiedUtcMs => integer().withDefault(const Constant(0))();
+  TextColumn get monthDay => text().withDefault(const Constant(''))();
 
   // geo
   RealColumn get latitude => real().withDefault(const Constant(0.0))();

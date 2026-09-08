@@ -74,6 +74,14 @@ void main() {
       final row = await rowFor('c1b');
       expect(row.cameraText, 'pixel 9');
     });
+
+    test('computes month_day from sort_time_utc_ms as the local calendar day', () async {
+      final utcMs = DateTime(2024, 3, 15, 12).toUtc().millisecondsSinceEpoch;
+      await writer.upsertAsset(GalleryAssetDraft(checksum: 'c1c', sortTimeUtcMs: utcMs));
+
+      final row = await rowFor('c1c');
+      expect(row.monthDay, '03-15');
+    });
   });
 
   group('upsertLocal', () {
