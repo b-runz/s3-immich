@@ -68,11 +68,12 @@ class AlbumAssetCandidates {
 ///   owner is always [kLocalUser] and `isShared` is always `false` — see
 ///   the multi-user sharing methods' own doc comments below.
 ///
-/// **Membership.** `album_tokens` on `gallery_asset` (no join table), same
-/// as `ActionService.removeFromAlbum`'s pattern
+/// **Membership.** `gallery_album_asset`, a join table (see
+/// `docs/superpowers/specs/2026-09-08-album-membership-join-table-design.md`),
+/// same as `ActionService.removeFromAlbum`'s pattern
 /// (`lib/services/action.service.dart`): call the (fake, in-process) "API"
 /// first, then use [AssetWriter.addAlbumId]/[AssetWriter.removeAlbumId] —
-/// narrow, single-row read-recompute-write ops — to reflect the change
+/// narrow, single-row insert/delete statements — to reflect the change
 /// locally. Unlike `ActionService`'s doc comment for `setAlbumCover` (which
 /// defers its write entirely to the local server's future `AlbumHandler`,
 /// since a second write there would race the same row), album *metadata*
@@ -409,18 +410,13 @@ class RemoteAlbumService {
     return result.added.length;
   }
 
-  /// Deletes the album's metadata row and, since there is no FK cascade to
-  /// do it for us (`album_tokens` is a plain text column, not a join table
-  /// with `onDelete: cascade`), strips [albumId] out of every member asset's
-  /// `album_tokens` first — same effect a cascading delete would have had
-  /// under the pre-rewrite schema.
+  /// Deletes the album's metadata row. `gallery_album_asset.album_id` carries
+  /// an `onDelete: cascade` FK back to `album` (Task 1 of
+  /// `docs/superpowers/specs/2026-09-08-album-membership-join-table-design.md`),
+  /// so the delete below already drops every membership row for [albumId] —
+  /// no manual per-member cleanup loop needed.
   Future<void> deleteAlbum(String albumId) async {
     await _albumApiRepository.deleteAlbum(albumId);
-
-    final members = await _queries.byAlbumId(albumId, limit: _kFetchAllLimit);
-    for (final row in members) {
-      await _writer.removeAlbumId(row.checksum, albumId);
-    }
 
     await _drift.albumEntity.deleteWhere((t) => t.albumId.equals(albumId));
   }
@@ -444,16 +440,29 @@ class RemoteAlbumService {
     return _drift.managers.albumEntity.count();
   }
 
+  /// Not part of this task's Step 3/4 (`_allMembersByAlbum`/`deleteAlbum`),
+  /// but a third `album_tokens`-backed read in this same file the design
+  /// doc's "no call-site changes" note didn't account for — left as-is it
+  /// wouldn't compile (`GalleryAssetEntityData` has no `albumTokens` getter
+  /// since Task 1 dropped the column), so it's fixed here too, against
+  /// `gallery_album_asset` directly since `AssetQueries` has no
+  /// "albums for checksum" query to call instead.
   Future<List<RemoteAlbum>> getAlbumsContainingAsset(String assetId) async {
     final row = await _queries.byRemoteKey(assetId);
     if (row == null) {
       return [];
     }
 
-    final albumIds = row.albumTokens.split(' ').where((token) => token.isNotEmpty);
+    final albumIdRows = await _drift
+        .customSelect(
+          'SELECT album_id FROM gallery_album_asset WHERE checksum = ?',
+          variables: [Variable.withString(row.checksum)],
+        )
+        .get();
+
     final albums = <RemoteAlbum>[];
-    for (final albumId in albumIds) {
-      final album = await get(albumId);
+    for (final albumIdRow in albumIdRows) {
+      final album = await get(albumIdRow.read<String>('album_id'));
       if (album != null) {
         albums.add(album);
       }
@@ -523,18 +532,20 @@ class RemoteAlbumService {
     return rows.map((r) => _AlbumMember(remoteKey: r.remoteKey, sortTimeUtcMs: r.sortTimeUtcMs)).toList();
   }
 
-  /// One scan of every album-tagged asset (`WHERE album_tokens != ''`),
-  /// bucketed by album id in Dart — the batched alternative to calling
-  /// [AssetQueries.byAlbumId] once per album. Each row's `album_tokens` can
-  /// name more than one album, so a single row can land in more than one
-  /// bucket. Ordered `sort_time_utc_ms DESC` up front so each bucket comes
-  /// out newest-first without a separate per-album sort, matching
-  /// `byAlbumId`'s own ordering.
+  /// One indexed join across every membership row, bucketed by album id in
+  /// Dart — the batched alternative to calling [AssetQueries.byAlbumId] once
+  /// per album. Unlike the `album_tokens` era this replaces, each row now
+  /// belongs to exactly one `album_id` (a `gallery_album_asset` row is a
+  /// single membership, not a space-joined list), so a single asset can
+  /// still land in more than one bucket, just via more than one row rather
+  /// than one row naming more than one album. Ordered `sort_time_utc_ms DESC`
+  /// up front so each bucket comes out newest-first without a separate
+  /// per-album sort, matching `byAlbumId`'s own ordering.
   Future<Map<String, List<_AlbumMember>>> _allMembersByAlbum() async {
     final rows = await _drift
         .customSelect(
-          "SELECT remote_key, sort_time_utc_ms, album_tokens FROM gallery_asset "
-          "WHERE album_tokens != '' ORDER BY sort_time_utc_ms DESC",
+          'SELECT m.album_id, a.remote_key, a.sort_time_utc_ms FROM gallery_album_asset m '
+          'JOIN gallery_asset a ON a.checksum = m.checksum ORDER BY a.sort_time_utc_ms DESC',
         )
         .get();
 
@@ -544,12 +555,7 @@ class RemoteAlbumService {
         remoteKey: row.read<String>('remote_key'),
         sortTimeUtcMs: row.read<int>('sort_time_utc_ms'),
       );
-      for (final albumId in row.read<String>('album_tokens').split(' ')) {
-        if (albumId.isEmpty) {
-          continue;
-        }
-        (byAlbum[albumId] ??= []).add(member);
-      }
+      (byAlbum[row.read<String>('album_id')] ??= []).add(member);
     }
     return byAlbum;
   }
