@@ -105,14 +105,6 @@ drop one column each.
 read-recompute-write:
 
 ```dart
-Future<void> addAlbumId(String checksum, String albumId) async {
-  await _db.customStatement(
-    'INSERT OR IGNORE INTO gallery_album_asset (album_id, checksum) VALUES (?, ?)',
-    [albumId, checksum],
-  );
-  _notifyChanged();
-}
-
 Future<void> removeAlbumId(String checksum, String albumId) async {
   await _db.customStatement(
     'DELETE FROM gallery_album_asset WHERE album_id = ? AND checksum = ?',
@@ -120,12 +112,35 @@ Future<void> removeAlbumId(String checksum, String albumId) async {
   );
   _notifyChanged();
 }
+
+Future<void> addAlbumId(String checksum, String albumId) async {
+  await _db.customStatement(
+    'INSERT OR IGNORE INTO gallery_album_asset (album_id, checksum) '
+    'SELECT ?, ? WHERE EXISTS (SELECT 1 FROM gallery_asset WHERE checksum = ?) '
+    'AND EXISTS (SELECT 1 FROM album WHERE album_id = ?)',
+    [albumId, checksum, checksum, albumId],
+  );
+  _notifyChanged();
+}
 ```
 
-Both go from "read the row, no-op if missing, branch on present-vs-absent in
-Dart, write the whole row back" to a single statement whose own conflict/
-no-match semantics (`OR IGNORE`, a zero-row `DELETE`) already do the right
-thing for an unknown checksum or an already-present/absent id.
+`removeAlbumId` is exactly as simple as it looks: a zero-row `DELETE` is
+already a no-op with no branching needed. `addAlbumId` is **not** the plain
+`INSERT OR IGNORE ... VALUES (?, ?)` an earlier draft of this doc sketched —
+that form throws instead of no-op'ing. SQLite's `OR IGNORE` conflict
+resolution only suppresses a `UNIQUE`/`PRIMARY KEY`/`NOT NULL`/`CHECK`
+violation; foreign key constraint violations are enforced independently of
+the statement's own conflict-resolution clause and are **not** suppressed by
+`OR IGNORE` (verified directly against this project's SQLite during
+implementation — confirmed both by an isolated repro and by the "unknown
+checksum" test case, which the literal form fails). Both `checksum` and
+`album_id` carry a cascading FK on this table, so a plain `INSERT OR IGNORE`
+against an unknown checksum — the exact case this method must no-op for —
+raises `SQLITE_CONSTRAINT_FOREIGNKEY` instead. The `WHERE EXISTS` guards
+check both parents exist before attempting the insert at all, so an unknown
+checksum or album id no-ops cleanly, and the `OR IGNORE` still covers the
+ordinary case of re-adding an already-present id (a primary-key conflict,
+which `OR IGNORE` does suppress).
 
 `upsertAsset`'s `draft.albumIds` no longer folds into a column value — it
 becomes a batch of `INSERT OR IGNORE` rows after the asset row itself is
