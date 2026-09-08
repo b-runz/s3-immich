@@ -294,11 +294,13 @@ No code changes — this is the gate before considering the join-table redesign 
 
 ---
 
-### Task 9: One-off production migration — album entries only, in the S3 db
+### Task 9: One-off production migration — album entries, plus `month_day` backfill, in the S3 db
+
+**Bundled with:** `docs/superpowers/plans/2026-09-08-onthisday-month-day-column.md` (a separate, independently-authored plan adding a precomputed, indexed `month_day` column so `AssetQueries.onThisDay` stops doing a full-table `strftime` scan). That plan's own three tasks are app-side code only and carry no production-migration task of their own. Rather than wipe the phone and transform the S3 db twice, this task performs **both** schema fixes' production-side data migration in the same pass: the app-side code for both must be merged first (this plan's Tasks 1–6, and the onthisday plan's Tasks 1–2) before this step runs.
 
 **Files:** A new one-off script, outside both repos — same convention as the master plan's Task 13 (`C:\Users\bru\spare-source\s3-schema-migration\`, alongside its existing `migrate.py`/README, not folded into it). Do not add this logic to `takeout-importer/` (see the "no one-off scripts" project convention) or to the app repo.
 
-**Why this is narrower than Task 13:** Task 13 built the *entire* unified schema from the old pre-unified schema, and it already ran. Production's `.meta/s3immich.db.gz` is already `gallery_asset`/`gallery_label`/`gallery_face`/`person`/`album` shaped — the only thing wrong with it is that album membership is still a folded `album_tokens` string instead of `gallery_album_asset` rows. This migration only has to touch that one piece, on a database that is *already* in the target family of schemas, not translate from an unrelated old schema.
+**Why this is narrower than Task 13:** Task 13 built the *entire* unified schema from the old pre-unified schema, and it already ran. Production's `.meta/s3immich.db.gz` is already `gallery_asset`/`gallery_label`/`gallery_face`/`person`/`album` shaped — what's wrong with it is (a) album membership is still a folded `album_tokens` string instead of `gallery_album_asset` rows, and (b) every existing row has no `month_day` value (that column doesn't exist yet in the shipped schema, and `AssetWriter.upsertAsset` only computes it going forward, on a write — it has no way to backfill rows that already exist). This migration touches both pieces on a database that is *already* in the target family of schemas, not translate from an unrelated old schema.
 
 The job, in order:
 
@@ -318,9 +320,13 @@ The job, in order:
 
   Drop the `album_tokens` column from `gallery_asset` (SQLite's `ALTER TABLE ... DROP COLUMN`, available since 3.35). Rebuild the `gallery_fts` virtual table and its three triggers to the four-column shape from Task 1/design doc §1 (drop and recreate is simplest — FTS5 content is derived from `gallery_asset`, so a `INSERT INTO gallery_fts(gallery_fts) VALUES ('rebuild')` after recreating the table with the new column list repopulates it from the content table).
 
+- [ ] **Step 4a: Add and backfill `month_day`**
+
+  Per `docs/superpowers/plans/2026-09-08-onthisday-month-day-column.md` Task 1: `ALTER TABLE gallery_asset ADD COLUMN month_day TEXT NOT NULL DEFAULT ''` and create `idx_asset_month_day` on `(visibility, month_day)`. Then, for every row, compute `month_day` from `sort_time_utc_ms` using the exact same rule `AssetWriter._monthDayOf` uses (local calendar day of the UTC timestamp, `'MM-DD'`) and `UPDATE gallery_asset SET month_day = ? WHERE checksum = ?` — SQLite has no timezone-aware `strftime('localtime')` equivalent that's guaranteed to match Dart's `DateTime.toLocal()` on the migration host, so compute the value in the migration script's own host language (Python `datetime`, converting from UTC to local same as the app does), not in SQL. Verify: `SELECT COUNT(*) FROM gallery_asset WHERE month_day = ''` is 0 afterward.
+
 - [ ] **Step 5: Verify, then upload**
 
-  Row-count check from Step 3. `PRAGMA integrity_check` returns `ok`. Spot-check: pick one album with known members, confirm `gallery_album_asset` lists exactly those members' checksums. Confirm `SELECT * FROM gallery_asset LIMIT 1` no longer has an `album_tokens` column. Only then gzip and upload to `.meta/s3immich.db.gz`, and update `.meta/db-status.json`.
+  Row-count check from Step 3. `SELECT COUNT(*) FROM gallery_asset WHERE month_day = ''` is 0 (Step 4a). `PRAGMA integrity_check` returns `ok`. Spot-check: pick one album with known members, confirm `gallery_album_asset` lists exactly those members' checksums; pick one asset with a known date, confirm its `month_day` matches. Confirm `SELECT * FROM gallery_asset LIMIT 1` no longer has an `album_tokens` column and does have `month_day`. Only then gzip and upload to `.meta/s3immich.db.gz`, and update `.meta/db-status.json`.
 
 - [ ] **Step 6: Run `--dry-run` first, same as Task 13's convention**
 
@@ -332,11 +338,11 @@ The job, in order:
 
 **Files:** none — manual verification, mirroring the master plan's Task 14 pattern.
 
-This step exists because there is no in-app Drift migration path from the phone's current on-disk schema (still `album_tokens`-shaped, from the Task 13/14 rollout) to the code from Tasks 1–6 (which expects `gallery_album_asset` and no `album_tokens` column) — that mismatch would otherwise surface as `no such table: gallery_album_asset` the first time the new code runs against the old on-disk file. Wiping and reimporting sidesteps writing and testing a real `ALTER TABLE`/backfill migration step for a single-device fork, consistent with how this repo already handled the equivalent situation in `docs/superpowers/plans/2026-08-21-scope-local-sync-to-selected-albums.md`'s Task 7.
+This step exists because there is no in-app Drift migration path from the phone's current on-disk schema (still `album_tokens`-shaped and without `month_day`, from the Task 13/14 rollout) to the code from Tasks 1–6 plus the onthisday plan's Tasks 1–2 (which expects `gallery_album_asset`/`month_day` and no `album_tokens` column) — that mismatch would otherwise surface as `no such table: gallery_album_asset` the first time the new code runs against the old on-disk file. Wiping and reimporting sidesteps writing and testing a real `ALTER TABLE`/backfill migration step for a single-device fork, consistent with how this repo already handled the equivalent situation in `docs/superpowers/plans/2026-08-21-scope-local-sync-to-selected-albums.md`'s Task 7.
 
-- [ ] **Step 1: Confirm Task 9's upload succeeded** — re-download `.meta/s3immich.db.gz` and spot-check it has `gallery_album_asset` populated and no `album_tokens` column, independent of what the phone will do.
-- [ ] **Step 2: Build and install** the app with Tasks 1–6's changes.
-- [ ] **Step 3: Wipe app data** so the phone starts from an empty on-disk database — Drift's `onCreate` then builds the *current* entity set (with `gallery_album_asset`, without `album_tokens`) fresh, with nothing to migrate in place.
+- [ ] **Step 1: Confirm Task 9's upload succeeded** — re-download `.meta/s3immich.db.gz` and spot-check it has `gallery_album_asset` populated, `month_day` populated on every row, and no `album_tokens` column, independent of what the phone will do.
+- [ ] **Step 2: Build and install** the app with Tasks 1–6's changes AND `docs/superpowers/plans/2026-09-08-onthisday-month-day-column.md`'s Tasks 1–2 — both must be merged into the same build; installing only one half against the Task 9-migrated db (which now has both schema changes) would leave the app's code out of sync with the data it's reading.
+- [ ] **Step 3: Wipe app data** so the phone starts from an empty on-disk database — Drift's `onCreate` then builds the *current* entity set (with `gallery_album_asset`/`month_day`, without `album_tokens`) fresh, with nothing to migrate in place.
 - [ ] **Step 4: Launch. Confirm the first `pull()` unions in the Task 9-migrated database** — timeline populates, and at least one album opens and shows its correct members.
 - [ ] **Step 5: Confirm local re-sync reattaches device-local state** — the checks Task 14 already established (thumbnails load, an album opens, a person opens, taking a new photo uploads and re-triggers `push()`) still hold; nothing here should re-trigger paid ML re-scanning (same "scan queue not churning" check as Task 14).
 - [ ] **Step 6: Only after all of the above**, consider this plan complete.
