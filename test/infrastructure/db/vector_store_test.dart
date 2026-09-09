@@ -43,6 +43,18 @@ void main() {
         );
   }
 
+  Future<void> insertAssetWithKey(String checksum, {required String faceSidecarKey, int sortTimeUtcMs = 0}) async {
+    await db
+        .into(db.galleryAssetEntity)
+        .insert(
+          GalleryAssetEntityCompanion.insert(
+            checksum: Value(checksum),
+            faceSidecarKey: Value(faceSidecarKey),
+            sortTimeUtcMs: Value(sortTimeUtcMs),
+          ),
+        );
+  }
+
   group('face embeddings', () {
     test('a stored face embedding round-trips', () async {
       final embedding = Float32List.fromList([0.1, 0.2, 0.3, -0.4]);
@@ -98,6 +110,48 @@ void main() {
       expect(missing, contains('face-missing'));
       expect(missing, isNot(contains('face-unflagged')));
       expect(missing, isNot(contains('face-complete')));
+    });
+  });
+
+  group('assetsMissingVectors', () {
+    test('returns one (checksum, face_sidecar_key) pair per asset with an embedded face lacking a vector', () async {
+      await insertAssetWithKey('c-missing', faceSidecarKey: '.faces/a.json.gz');
+      await insertFace(faceId: 'f1', checksum: 'c-missing', hasEmbedding: true);
+      await insertFace(faceId: 'f2', checksum: 'c-missing', hasEmbedding: true);
+
+      await insertAssetWithKey('c-complete', faceSidecarKey: '.faces/b.json.gz');
+      await insertFace(faceId: 'f3', checksum: 'c-complete', hasEmbedding: true);
+      await store.putFaceEmbedding('f3', Float32List.fromList([1, 2, 3]));
+
+      await insertAssetWithKey('c-unflagged', faceSidecarKey: '.faces/c.json.gz');
+      await insertFace(faceId: 'f4', checksum: 'c-unflagged', hasEmbedding: false);
+
+      final rows = await store.assetsMissingVectors(10);
+
+      // Two missing faces on one asset still yield exactly one row for it.
+      expect(rows, [('c-missing', '.faces/a.json.gz')]);
+    });
+
+    test('orders newest sort_time_utc_ms first and honours the limit', () async {
+      await insertAssetWithKey('old', faceSidecarKey: '.faces/old.json.gz', sortTimeUtcMs: 1000);
+      await insertFace(faceId: 'f-old', checksum: 'old', hasEmbedding: true);
+      await insertAssetWithKey('mid', faceSidecarKey: '.faces/mid.json.gz', sortTimeUtcMs: 2000);
+      await insertFace(faceId: 'f-mid', checksum: 'mid', hasEmbedding: true);
+      await insertAssetWithKey('new', faceSidecarKey: '.faces/new.json.gz', sortTimeUtcMs: 3000);
+      await insertFace(faceId: 'f-new', checksum: 'new', hasEmbedding: true);
+
+      final rows = await store.assetsMissingVectors(2);
+
+      expect(rows.map((r) => r.$1).toList(), ['new', 'mid']);
+    });
+
+    test('an asset with an empty face_sidecar_key is still returned — the caller decides what to do with it', () async {
+      await insertAssetWithKey('no-key', faceSidecarKey: '');
+      await insertFace(faceId: 'f-nokey', checksum: 'no-key', hasEmbedding: true);
+
+      final rows = await store.assetsMissingVectors(10);
+
+      expect(rows, [('no-key', '')]);
     });
   });
 
