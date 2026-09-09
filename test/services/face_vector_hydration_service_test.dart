@@ -1,0 +1,248 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+import 'dart:typed_data';
+
+import 'package:drift/drift.dart' hide isNotNull, isNull;
+import 'package:drift/native.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:logging/logging.dart';
+import 'package:mocktail/mocktail.dart';
+import 'package:immich_mobile/infrastructure/db/asset_writer.dart';
+import 'package:immich_mobile/infrastructure/db/gallery_fts.dart';
+import 'package:immich_mobile/infrastructure/db/gallery_schema.drift.dart';
+import 'package:immich_mobile/infrastructure/db/vector_store.dart';
+import 'package:immich_mobile/infrastructure/ml/person_clustering.dart';
+import 'package:immich_mobile/infrastructure/repositories/db.repository.dart';
+import 'package:immich_mobile/services/face_vector_hydration.service.dart';
+import 'package:immich_mobile/services/gallery_sync.service.dart';
+import 'package:immich_mobile/services/s3/s3_service.dart';
+
+class MockS3Service extends Mock implements S3Service {}
+
+class MockGallerySyncService extends Mock implements GallerySyncService {}
+
+/// Records every `recomputeCentroid` call and then performs it for real, so
+/// the batch tests can count recomputes without losing the centroid itself.
+class SpyPersonClustering extends PersonClustering {
+  final List<String> recomputed = [];
+
+  SpyPersonClustering(super.db);
+
+  @override
+  Future<void> recomputeCentroid(String personId) {
+    recomputed.add(personId);
+    return super.recomputeCentroid(personId);
+  }
+}
+
+/// L2-normalises into a unit-length [Float32List] — same helper shape as
+/// `person_clustering_test.dart`.
+Float32List _unit(List<double> values) {
+  final norm = sqrt(values.fold<double>(0, (sum, v) => sum + v * v));
+  return Float32List.fromList(values.map((v) => v / norm).toList());
+}
+
+/// Builds a sidecar exactly the way `MlWorkerService._uploadFaceSidecar`
+/// does: gzipped JSON `[{"faceId": ..., "embedding": [floats]}]`.
+List<int> _sidecar(Map<String, Float32List> faces) {
+  final json = faces.entries.map((e) => {'faceId': e.key, 'embedding': e.value.toList()}).toList();
+  return gzip.encode(utf8.encode(jsonEncode(json)));
+}
+
+void main() {
+  late Drift db;
+  late VectorStore vectors;
+  late SpyPersonClustering clustering;
+  late MockS3Service s3;
+  late MockGallerySyncService sync;
+  late FaceVectorHydrationService sut;
+  late List<LogRecord> records;
+  StreamSubscription<LogRecord>? logSub;
+
+  setUp(() async {
+    db = Drift(DatabaseConnection(NativeDatabase.memory(), closeStreamsSynchronously: true));
+    await ensureFts(db);
+    await db.customStatement('PRAGMA foreign_keys = ON');
+    vectors = VectorStore(db);
+    await vectors.attachVectors();
+    clustering = SpyPersonClustering(db);
+    s3 = MockS3Service();
+    sync = MockGallerySyncService();
+    when(() => sync.markDirty()).thenAnswer((_) async {});
+    GallerySyncService.instance = sync;
+    sut = FaceVectorHydrationService(db, s3, clustering: clustering);
+
+    records = [];
+    logSub = Logger('FaceVectorHydrationService').onRecord.listen(records.add);
+  });
+
+  tearDown(() async {
+    sut.stop();
+    await sut.awaitIdle();
+    GallerySyncService.instance = null;
+    await logSub?.cancel();
+    await db.close();
+  });
+
+  Future<void> insertAsset(String checksum, {String sidecarKey = '', int sortTime = 0}) => AssetWriter(
+    db,
+  ).upsertAsset(GalleryAssetDraft(checksum: checksum, faceSidecarKey: sidecarKey, sortTimeUtcMs: sortTime));
+
+  Future<void> insertPerson(String personId) => db.customStatement(
+    "INSERT INTO person (person_id, name, cover_face_id, is_confirmed) VALUES (?, '', '', 0)",
+    [personId],
+  );
+
+  Future<void> insertFace(String faceId, String checksum, {String personId = '', bool hasEmbedding = true}) => db
+      .into(db.galleryFaceEntity)
+      .insert(
+        GalleryFaceEntityCompanion.insert(
+          faceId: faceId,
+          checksum: checksum,
+          personId: Value(personId),
+          hasEmbedding: Value(hasEmbedding),
+        ),
+      );
+
+  Future<void> run() async {
+    sut.kick();
+    await sut.awaitIdle();
+  }
+
+  group('happy path', () {
+    test('vectors land for every embedded face across assets, byte-equal to the sidecar', () async {
+      final v1 = _unit([1, 0, 0, 0]);
+      final v2 = _unit([0, 1, 0, 0]);
+      final v3 = _unit([0, 0, 1, 0]);
+      await insertPerson('p1');
+      await insertAsset('a', sidecarKey: '.faces/a.json.gz', sortTime: 2);
+      await insertAsset('b', sidecarKey: '.faces/b.json.gz', sortTime: 1);
+      await insertFace('f1', 'a', personId: 'p1');
+      await insertFace('f2', 'a', personId: 'p1');
+      await insertFace('f3', 'b', personId: 'p1');
+      when(() => s3.tryGetObject('.faces/a.json.gz')).thenAnswer((_) async => _sidecar({'f1': v1, 'f2': v2}));
+      when(() => s3.tryGetObject('.faces/b.json.gz')).thenAnswer((_) async => _sidecar({'f3': v3}));
+
+      await run();
+
+      expect(await vectors.faceEmbedding('f1'), equals(v1));
+      expect(await vectors.faceEmbedding('f2'), equals(v2));
+      expect(await vectors.faceEmbedding('f3'), equals(v3));
+      expect(await vectors.assetsMissingVectors(10), isEmpty);
+      expect(sut.isRunning, isFalse);
+    });
+
+    test('centroid is the normalised mean of the hydrated members', () async {
+      await insertPerson('p1');
+      await insertAsset('a', sidecarKey: '.faces/a.json.gz');
+      await insertAsset('b', sidecarKey: '.faces/b.json.gz');
+      await insertFace('f1', 'a', personId: 'p1');
+      await insertFace('f2', 'b', personId: 'p1');
+      when(() => s3.tryGetObject('.faces/a.json.gz')).thenAnswer((_) async => _sidecar({'f1': _unit([1, 0, 0, 0])}));
+      when(() => s3.tryGetObject('.faces/b.json.gz')).thenAnswer((_) async => _sidecar({'f2': _unit([0, 1, 0, 0])}));
+
+      await run();
+
+      final centroid = await vectors.clusterCentroid('p1');
+      final expected = _unit([0.5, 0.5, 0, 0]);
+      expect(centroid.length, 4);
+      for (var i = 0; i < 4; i++) {
+        expect(centroid[i], closeTo(expected[i], 1e-6));
+      }
+    });
+
+    test('a person with one hydrated and one still-missing member gets the mean of the one that landed', () async {
+      await insertPerson('p1');
+      await insertAsset('a', sidecarKey: '.faces/a.json.gz');
+      await insertAsset('b', sidecarKey: '.faces/b.json.gz');
+      await insertFace('f1', 'a', personId: 'p1');
+      await insertFace('f2', 'b', personId: 'p1');
+      final v1 = _unit([1, 0, 0, 0]);
+      when(() => s3.tryGetObject('.faces/a.json.gz')).thenAnswer((_) async => _sidecar({'f1': v1}));
+      // b's sidecar omits f2: f2 stays missing (and b goes to the skip set — Task 4).
+      when(() => s3.tryGetObject('.faces/b.json.gz')).thenAnswer((_) async => _sidecar({}));
+
+      await run();
+
+      expect(await vectors.clusterCentroid('p1'), equals(v1));
+    });
+
+    test('with nothing missing, kick() makes no S3 call and finishes', () async {
+      await insertAsset('a', sidecarKey: '.faces/a.json.gz');
+      await insertFace('f1', 'a');
+      await vectors.putFaceEmbedding('f1', _unit([1, 0, 0, 0]));
+
+      await run();
+
+      verifyNever(() => s3.tryGetObject(any()));
+      expect(sut.isRunning, isFalse);
+    });
+
+    test('kick() while a drain is running is a no-op, and stop() ends the drain', () async {
+      await insertPerson('p1');
+      var fetches = 0;
+      for (var i = 0; i < 5; i++) {
+        await insertAsset('a$i', sidecarKey: '.faces/a$i.json.gz', sortTime: i);
+        await insertFace('f$i', 'a$i', personId: 'p1');
+        when(() => s3.tryGetObject('.faces/a$i.json.gz')).thenAnswer((_) async {
+          fetches++;
+          return _sidecar({'f$i': _unit([1, 0, 0, 0])});
+        });
+      }
+
+      sut.kick();
+      expect(sut.isRunning, isTrue);
+      sut.kick(); // second kick must not start a second drain
+      sut.stop();
+      await sut.awaitIdle();
+
+      // At most the item in flight completed after stop(): far fewer than all five.
+      final landed = <String>[];
+      for (var i = 0; i < 5; i++) {
+        if ((await vectors.faceEmbedding('f$i')).isNotEmpty) {
+          landed.add('f$i');
+        }
+      }
+      expect(landed.length, lessThan(5));
+      // A counter, not verify(...).called(lessThan(5)): mocktail's verify fails
+      // outright on zero matching calls, and zero is the expected outcome here.
+      expect(fetches, lessThan(5));
+    });
+  });
+
+  group('batching', () {
+    test('60 assets: one GET in flight at a time, one recompute per touched person per batch, all land', () async {
+      await insertPerson('p1');
+      await insertPerson('p2');
+      var inFlight = 0;
+      var maxInFlight = 0;
+      for (var i = 0; i < 60; i++) {
+        final checksum = 'c$i';
+        final key = '.faces/c$i.json.gz';
+        final personId = i.isEven ? 'p1' : 'p2';
+        await insertAsset(checksum, sidecarKey: key, sortTime: i);
+        await insertFace('f$i', checksum, personId: personId);
+        when(() => s3.tryGetObject(key)).thenAnswer((_) async {
+          inFlight++;
+          maxInFlight = max(maxInFlight, inFlight);
+          await Future<void>.delayed(const Duration(milliseconds: 2));
+          inFlight--;
+          return _sidecar({'f$i': _unit([1, 0, 0, 0])});
+        });
+      }
+
+      await run();
+
+      expect(maxInFlight, 1);
+      expect(await vectors.assetsMissingVectors(100), isEmpty);
+      // 60 assets / batchSize 25 = 3 batches (25, 25, 10); each batch touches both
+      // people once → 6 recomputes, not 60.
+      expect(FaceVectorHydrationService.batchSize, 25);
+      expect(clustering.recomputed.length, 6);
+      expect(clustering.recomputed.where((p) => p == 'p1').length, 3);
+      expect(clustering.recomputed.where((p) => p == 'p2').length, 3);
+    }, timeout: const Timeout(Duration(seconds: 60)));
+  });
+}
