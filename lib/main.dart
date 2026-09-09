@@ -48,6 +48,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:immich_mobile/services/local_user.dart';
 import 'package:immich_mobile/services/deep_link.service.dart';
+import 'package:immich_mobile/services/face_vector_hydration.service.dart';
 import 'package:immich_mobile/services/s3/s3_service.dart';
 import 'package:immich_mobile/services/thumbnail_cache.service.dart';
 import 'package:immich_mobile/theme/dynamic_theme.dart';
@@ -101,6 +102,7 @@ void main() async {
 
     await ensureFts(drift);
     await VectorStore(drift).attachVectors(path: p.join(documentsDir.path, 'face_vectors.sqlite'));
+    FaceVectorHydrationService.instance = FaceVectorHydrationService(drift, s3Service);
 
     final gallerySyncService = GallerySyncService(
       drift,
@@ -112,6 +114,10 @@ void main() async {
 
     print('[main] S3 configured=${s3Service.isConfigured}, documentsPath=${documentsDir.path}');
     if (s3Service.isConfigured) {
+      // Resume any sweep a previous app kill interrupted without waiting for
+      // the pull's network round-trip; a unioned pull kicks again (no-op if
+      // this drain is still running).
+      FaceVectorHydrationService.instance!.kick();
       unawaited(_startupPull(gallerySyncService));
     } else {
       print('[main] S3 not configured - skipping pull');

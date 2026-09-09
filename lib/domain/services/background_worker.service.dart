@@ -9,6 +9,7 @@ import 'package:immich_mobile/constants/constants.dart';
 import 'package:immich_mobile/domain/services/log.service.dart';
 import 'package:immich_mobile/entities/store.entity.dart';
 import 'package:immich_mobile/extensions/platform_extensions.dart';
+import 'package:immich_mobile/infrastructure/db/vector_store.dart';
 import 'package:immich_mobile/infrastructure/ml/local_photo_watcher.service.dart';
 import 'package:immich_mobile/infrastructure/ml/ml_worker.service.dart';
 import 'package:immich_mobile/infrastructure/repositories/asset_label.repository.dart';
@@ -25,6 +26,7 @@ import 'package:immich_mobile/providers/infrastructure/ml_worker.provider.dart';
 import 'package:immich_mobile/providers/infrastructure/platform.provider.dart' show nativeSyncApiProvider;
 import 'package:immich_mobile/providers/user.provider.dart';
 import 'package:immich_mobile/services/auth.service.dart';
+import 'package:immich_mobile/services/face_vector_hydration.service.dart';
 import 'package:immich_mobile/services/foreground_upload.service.dart';
 import 'package:immich_mobile/services/gallery_sync.service.dart';
 import 'package:immich_mobile/services/s3/s3_service.dart';
@@ -147,6 +149,11 @@ class BackgroundWorkerBgService extends BackgroundWorkerFlutterApi {
     }
   }
 
+  /// Waits for both background sweeps — the ML queue drain and the
+  /// face-vector hydration drain — bounded by what is left of the backup
+  /// phase's budget. On timeout both are told to stop; each exits after the
+  /// item it has in flight, and hydration resumes on the next cycle's kick
+  /// from whatever is still missing.
   Future<void> _awaitMlDrain({required Duration? backupTimeout, required Duration cycleElapsed}) async {
     if (_isCleanedUp || backupTimeout == null) {
       return;
@@ -155,20 +162,26 @@ class BackgroundWorkerBgService extends BackgroundWorkerFlutterApi {
     if (remaining <= Duration.zero) {
       return;
     }
-    if (!(_ref?.exists(mlWorkerServiceProvider) ?? false)) {
+    final mlWorker = (_ref?.exists(mlWorkerServiceProvider) ?? false) ? _ref!.read(mlWorkerServiceProvider) : null;
+    final hydration = FaceVectorHydrationService.instance;
+    if (mlWorker == null && hydration == null) {
       return;
     }
-    final mlWorker = _ref!.read(mlWorkerServiceProvider);
     final waitSw = Stopwatch()..start();
     var timedOut = false;
     await Future.any([
-      mlWorker.awaitIdle(),
+      Future.wait([
+        if (mlWorker != null) mlWorker.awaitIdle(),
+        if (hydration != null) hydration.awaitIdle(),
+      ]),
       _cancellationToken.future,
     ]).timeout(remaining, onTimeout: () => timedOut = true);
     if (timedOut) {
-      await mlWorker.stop();
+      await mlWorker?.stop();
+      hydration?.stop();
       _logger.warning(
-        'ML drain wait timed out after ${waitSw.elapsed.inSeconds}s (${mlWorker.queueLength} still queued)',
+        'ML drain wait timed out after ${waitSw.elapsed.inSeconds}s '
+        '(${mlWorker?.queueLength ?? 0} still queued, hydration running: ${hydration?.isRunning ?? false})',
       );
     }
   }
@@ -216,6 +229,13 @@ class BackgroundWorkerBgService extends BackgroundWorkerFlutterApi {
 
       await _flushGallerySync();
 
+      // flush()'s pull already kicks on a unioned outcome; this covers a
+      // sweep left unfinished by an earlier cycle when this cycle's pull
+      // had nothing new. No-op if a drain is already running.
+      if (!_isCleanedUp) {
+        FaceVectorHydrationService.instance?.kick();
+      }
+
       await _awaitMlDrain(backupTimeout: backupTimeout, cycleElapsed: sw.elapsed);
     } catch (error, stack) {
       _logger.severe("Failed to complete $debugLabel", error, stack);
@@ -260,6 +280,9 @@ class BackgroundWorkerBgService extends BackgroundWorkerFlutterApi {
       final nativeSyncApi = _ref?.read(nativeSyncApiProvider);
 
       _logger.info("Cleaning up background worker");
+      // Alongside the ML worker's stop in _awaitMlDrain: the drain exits after
+      // the item in flight, before _drift.close() below pulls the connection.
+      FaceVectorHydrationService.instance?.stop();
       if (!_cancellationToken.isCompleted) {
         _cancellationToken.complete();
       }
@@ -423,6 +446,13 @@ Future<void> backgroundSyncNativeEntrypoint() async {
   // skips the db.gz push. Mirrors main.dart's construction exactly (same
   // documents-directory-relative localDbPath).
   final documentsDir = await getApplicationDocumentsDirectory();
+  // Same face_vectors.sqlite main.dart attaches. Without this, every
+  // `PersonClustering.assignFace` in this isolate failed on a missing
+  // `vectors.cluster_centroids` table and was swallowed by the "Face
+  // detection failed" catch — no face scanned in the background ever stored
+  // its vector — and hydration could not run here either.
+  await VectorStore(drift).attachVectors(path: p.join(documentsDir.path, 'face_vectors.sqlite'));
+  FaceVectorHydrationService.instance = FaceVectorHydrationService(drift, s3Service);
   GallerySyncService.instance = GallerySyncService(
     drift,
     s3Service,
