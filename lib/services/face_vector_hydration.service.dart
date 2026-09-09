@@ -41,6 +41,13 @@ class FaceVectorHydrationService {
   @visibleForTesting
   static const Duration yieldInterval = Duration(milliseconds: 50);
 
+  /// Circuit breaker. A run of proven-absent sidecars this long means the
+  /// bucket or the credentials are more likely wrong than the library is, so
+  /// the drain ends rather than clearing `has_embedding` across thousands of
+  /// assets and pushing that snapshot to S3.
+  @visibleForTesting
+  static const int maxConsecutiveAbsences = 10;
+
   final DatabaseConnectionUser _db;
   final S3Service _s3;
   final VectorStore _vectors;
@@ -55,6 +62,10 @@ class FaceVectorHydrationService {
   /// and correct if the bucket has been repaired since. Nothing is written
   /// to the database for them.
   final Set<String> _skipped = {};
+
+  /// Absences in a row within the current drain, reset by every sidecar that
+  /// decodes. Drives [maxConsecutiveAbsences].
+  int _consecutiveAbsences = 0;
 
   FaceVectorHydrationService(this._db, this._s3, {PersonClustering? clustering})
     : _vectors = VectorStore(_db),
@@ -90,6 +101,7 @@ class FaceVectorHydrationService {
   Future<void> _drain() async {
     try {
       _log.info('Face vector hydration: drain started');
+      _consecutiveAbsences = 0;
       var batches = 0;
       while (_running) {
         final batch = await _selectBatch();
@@ -118,8 +130,9 @@ class FaceVectorHydrationService {
     return rows.where((r) => !_skipped.contains(r.$1)).take(batchSize).toList();
   }
 
-  /// Returns `false` when the drain must end (a non-absence S3 failure or a
-  /// [stop] mid-batch). Centroids for every person touched so far in this
+  /// Returns `false` when the drain must end (a non-absence S3 failure, a
+  /// [stop] mid-batch, or [maxConsecutiveAbsences] absences in a row).
+  /// Centroids for every person touched so far in this
   /// batch are recomputed on every exit path, so a sweep cut short still
   /// leaves a better match target than none.
   Future<bool> _processBatch(List<(String checksum, String faceSidecarKey)> batch) async {
@@ -135,6 +148,19 @@ class FaceVectorHydrationService {
         if (outcome == _AssetOutcome.endDrain) {
           keepGoing = false;
           break;
+        }
+        if (outcome == _AssetOutcome.absent) {
+          _consecutiveAbsences++;
+          if (_consecutiveAbsences >= maxConsecutiveAbsences) {
+            _log.severe(
+              'Face vector hydration: $maxConsecutiveAbsences consecutive absent sidecars; '
+              'ending this drain in case the bucket or credentials are wrong',
+            );
+            keepGoing = false;
+            break;
+          }
+        } else if (outcome == _AssetOutcome.next) {
+          _consecutiveAbsences = 0;
         }
         await Future<void>.delayed(yieldInterval);
       }
@@ -157,12 +183,9 @@ class FaceVectorHydrationService {
 
     List<int>? bytes;
     try {
-      bytes = await _s3.tryGetObject(sidecarKey);
+      bytes = await _s3.getObject(sidecarKey);
     } on MinioS3Error catch (e, st) {
-      // tryGetObject already maps the 404 family to null; 403 is the one
-      // extra code that counts as proven absence here, matching
-      // GallerySyncService.handleFetchFailure's contract.
-      if (e.response?.statusCode == 403) {
+      if (_isObjectAbsent(e)) {
         bytes = null;
       } else {
         _log.warning('Face vector hydration: fetching $sidecarKey failed; ending this drain', e, st);
@@ -175,7 +198,7 @@ class FaceVectorHydrationService {
 
     if (bytes == null) {
       await _markAbsent(checksum, sidecarKey);
-      return _AssetOutcome.next;
+      return _AssetOutcome.absent;
     }
 
     Map<String, Float32List> sidecar;
@@ -223,6 +246,21 @@ class FaceVectorHydrationService {
     await GallerySyncService.instance?.markDirty();
   }
 
+  /// Only a bare 404 or `NoSuchKey` proves *this object* is absent. `NoSuchBucket`
+  /// and every 403 (`AccessDenied`, `InvalidAccessKeyId`, `SignatureDoesNotMatch`)
+  /// describe the bucket or the credentials, not the object — treating them as
+  /// absence would clear `has_embedding` across the whole library on a stale key
+  /// and push that snapshot to S3. Deliberately narrower than
+  /// `S3Service.tryGetObject` and `GallerySyncService.handleFetchFailure`.
+  static bool _isObjectAbsent(MinioS3Error e) {
+    final status = e.response?.statusCode;
+    final code = e.error?.code;
+    if (code == 'NoSuchBucket') {
+      return false;
+    }
+    return status == 404 || code == 'NoSuchKey';
+  }
+
   void _skip(String checksum, String reason) {
     if (_skipped.add(checksum)) {
       _log.warning('Face vector hydration: skipping $checksum for this process: $reason');
@@ -253,4 +291,4 @@ class FaceVectorHydrationService {
   }
 }
 
-enum _AssetOutcome { next, endDrain }
+enum _AssetOutcome { next, absent, endDrain }
