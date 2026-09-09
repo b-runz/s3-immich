@@ -35,7 +35,7 @@ def resolve(conn, labels: list[str]) -> None:
         # this asset's labels.
         try:
             existing = conn.execute(
-                "SELECT 1 FROM label_embedding_entity WHERE label = ?", (label,)
+                "SELECT 1 FROM label_embedding WHERE label = ?", (label,)
             ).fetchone()
             if existing:
                 continue
@@ -52,7 +52,7 @@ def resolve(conn, labels: list[str]) -> None:
             values = resp.json()["embedding"]["values"]
             blob = struct.pack(f"<{len(values)}f", *values)
             conn.execute(
-                "INSERT OR IGNORE INTO label_embedding_entity (label, embedding, model, resolved_at) VALUES (?, ?, ?, ?)",
+                "INSERT OR IGNORE INTO label_embedding (label, embedding, model, resolved_at_utc_ms) VALUES (?, ?, ?, ?)",
                 (label, blob, MODEL, int(time.time() * 1000)),
             )
         except Exception:

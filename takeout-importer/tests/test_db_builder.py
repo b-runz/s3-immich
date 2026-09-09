@@ -10,6 +10,14 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from db_builder import SCHEMA_VERSION, UNIONED_TABLES, DbBuilder, status_payload
 
+import tempfile
+from datetime import datetime, timezone
+
+from PIL import Image
+
+from scanner import TakeoutPhoto
+from sidecar import TakeoutSidecar
+
 # lib/infrastructure/db/gallery_schema.dart in the same checkout, when present.
 _DART_SCHEMA = Path(__file__).resolve().parents[2] / "lib" / "infrastructure" / "db" / "gallery_schema.dart"
 
@@ -120,6 +128,238 @@ class StatusPayloadTest(unittest.TestCase):
         after = int(time.time() * 1000)
         self.assertGreaterEqual(payload["lastModified"], before)
         self.assertLessEqual(payload["lastModified"], after)
+
+
+class _BBox:
+    def __init__(self, left, top, right, bottom):
+        self.left, self.top, self.right, self.bottom = left, top, right, bottom
+
+
+def _jpeg(path: str, make="Canon", model="EOS R5", orientation=6) -> None:
+    img = Image.new("RGB", (40, 30))
+    exif = Image.Exif()
+    exif[0x010F] = make
+    exif[0x0110] = model
+    exif[0x0112] = orientation
+    img.save(path, format="JPEG", exif=exif.tobytes())
+
+
+def _photo(path: str, favorited=False, with_sidecar=True) -> TakeoutPhoto:
+    sidecar = None
+    if with_sidecar:
+        sidecar = TakeoutSidecar(
+            title="a.jpg",
+            photo_taken_at=datetime(2021, 6, 5, 12, 0, tzinfo=timezone.utc),
+            latitude=55.6761, longitude=12.5683, altitude=None,
+            description=None, favorited=favorited,
+        )
+    return TakeoutPhoto(local_path=path, filename="Été Photo(1).JPG", extension="jpg",
+                        is_video=False, sidecar=sidecar)
+
+
+_TAKEN_MS = int(datetime(2021, 6, 5, 12, 0, tzinfo=timezone.utc).timestamp() * 1000)
+_NOW_MS = 1700000000000
+
+
+class InsertAssetTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.path = os.path.join(self.dir, "a.jpg")
+        _jpeg(self.path)
+        self.db = DbBuilder(":memory:")
+
+    def tearDown(self):
+        self.db.close()
+
+    def _row(self, checksum="sum1"):
+        return self.db.conn().execute("SELECT * FROM gallery_asset WHERE checksum = ?", (checksum,)).fetchone()
+
+    def test_writes_identity_keys_and_derived_text(self):
+        self.db.insert_asset("2021/06/05/a.jpg", "sum1", _photo(self.path), _NOW_MS)
+        row = self._row()
+        self.assertEqual(row["type"], 1)
+        self.assertEqual(row["name"], "Été Photo(1).JPG")
+        self.assertEqual(row["name_normalized"], "ete photo 1 jpg")
+        self.assertEqual(row["local_id"], "")
+        self.assertEqual(row["remote_key"], "2021/06/05/a.jpg")
+        self.assertEqual(row["thumb_key"], ".thumbs/2021/06/05/a.jpg")
+        self.assertEqual(row["live_photo_key"], "")
+        self.assertEqual(row["face_sidecar_key"], "")
+        self.assertEqual(row["mime_type"], "image/jpeg")
+        self.assertEqual(row["file_size_bytes"], os.path.getsize(self.path))
+
+    def test_writes_times_and_month_day(self):
+        self.db.insert_asset("k", "sum1", _photo(self.path), _NOW_MS)
+        row = self._row()
+        self.assertEqual(row["sort_time_utc_ms"], _TAKEN_MS)
+        self.assertEqual(row["added_at_utc_ms"], _NOW_MS)
+        self.assertEqual(row["file_modified_utc_ms"], int(os.path.getmtime(self.path) * 1000))
+        self.assertEqual(row["month_day"], "06-05")
+
+    def test_falls_back_to_file_mtime_without_sidecar(self):
+        self.db.insert_asset("k", "sum1", _photo(self.path, with_sidecar=False), _NOW_MS)
+        row = self._row()
+        self.assertEqual(row["sort_time_utc_ms"], int(os.path.getmtime(self.path) * 1000))
+        self.assertEqual(row["has_location"], 0)
+        self.assertEqual(row["latitude"], 0.0)
+
+    def test_writes_geo_favorite_and_backup_state(self):
+        self.db.insert_asset("k", "sum1", _photo(self.path, favorited=True), _NOW_MS)
+        row = self._row()
+        self.assertEqual(row["has_location"], 1)
+        self.assertAlmostEqual(row["latitude"], 55.6761)
+        self.assertAlmostEqual(row["longitude"], 12.5683)
+        self.assertEqual(row["is_favorite"], 1)
+        self.assertEqual(row["visibility"], 0)
+        self.assertEqual(row["backup_state"], 1)
+        self.assertEqual(row["backed_up_at_utc_ms"], _NOW_MS)
+
+    def test_writes_image_header_fields_and_camera_text(self):
+        self.db.insert_asset("k", "sum1", _photo(self.path), _NOW_MS)
+        row = self._row()
+        self.assertEqual((row["width"], row["height"], row["orientation"]), (40, 30, 6))
+        self.assertEqual(row["camera_make"], "Canon")
+        self.assertEqual(row["camera_model"], "EOS R5")
+        self.assertEqual(row["camera_text"], "canon eos r5")
+
+    def test_scan_timestamps_start_at_zero(self):
+        self.db.insert_asset("k", "sum1", _photo(self.path), _NOW_MS)
+        row = self._row()
+        self.assertEqual((row["face_scanned_at_ms"], row["ocr_scanned_at_ms"], row["label_scanned_at_ms"]), (0, 0, 0))
+
+    def test_video_type_and_no_image_probe(self):
+        vid = os.path.join(self.dir, "v.mp4")
+        with open(vid, "wb") as f:
+            f.write(b"\x00" * 16)
+        photo = TakeoutPhoto(local_path=vid, filename="v.mp4", extension="mp4", is_video=True, sidecar=None)
+        self.db.insert_asset("k", "sum1", photo, _NOW_MS)
+        row = self._row()
+        self.assertEqual(row["type"], 2)
+        self.assertEqual(row["mime_type"], "video/mp4")
+        self.assertEqual((row["width"], row["height"], row["duration_ms"]), (0, 0, 0))
+
+    def test_duplicate_checksum_is_ignored_and_lookups_work(self):
+        self.db.insert_asset("first", "sum1", _photo(self.path), _NOW_MS)
+        self.db.insert_asset("second", "sum1", _photo(self.path), _NOW_MS)
+        self.assertTrue(self.db.has_checksum("sum1"))
+        self.assertFalse(self.db.has_checksum("nope"))
+        self.assertEqual(self.db.remote_key_for("sum1"), "first")
+        self.assertIsNone(self.db.remote_key_for("nope"))
+        count = self.db.conn().execute("SELECT COUNT(*) FROM gallery_asset").fetchone()[0]
+        self.assertEqual(count, 1)
+
+    def test_rejects_non_int_now_ms(self):
+        with self.assertRaises(AssertionError):
+            self.db.insert_asset("k", "sum1", _photo(self.path), "1700000000000")
+
+
+class _WithAsset(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.path = os.path.join(self.dir, "a.jpg")
+        _jpeg(self.path)
+        self.db = DbBuilder(":memory:")
+        self.db.insert_asset("k", "sum1", _photo(self.path), _NOW_MS)
+
+    def tearDown(self):
+        self.db.close()
+
+    def asset(self, column: str):
+        return self.db.conn().execute(f"SELECT {column} FROM gallery_asset WHERE checksum = 'sum1'").fetchone()[0]
+
+
+class LabelsAndOcrTest(_WithAsset):
+    def test_set_labels_writes_rows_and_label_text(self):
+        self.db.set_labels("sum1", [("Dog", 0.5), ("Cat", 0.9)])
+        rows = self.db.conn().execute(
+            "SELECT label, confidence FROM gallery_label WHERE checksum = 'sum1' ORDER BY label"
+        ).fetchall()
+        self.assertEqual([(r["label"], r["confidence"]) for r in rows], [("Cat", 0.9), ("Dog", 0.5)])
+        self.assertEqual(self.asset("label_text"), "cat dog")
+
+    def test_set_labels_dedupes_by_max_confidence(self):
+        self.db.set_labels("sum1", [("cat", 0.3), ("cat", 0.8)])
+        rows = self.db.conn().execute("SELECT confidence FROM gallery_label WHERE checksum = 'sum1'").fetchall()
+        self.assertEqual([r["confidence"] for r in rows], [0.8])
+
+    def test_set_labels_replaces_earlier_rows(self):
+        self.db.set_labels("sum1", [("cat", 0.9)])
+        self.db.set_labels("sum1", [("dog", 0.9)])
+        rows = self.db.conn().execute("SELECT label FROM gallery_label WHERE checksum = 'sum1'").fetchall()
+        self.assertEqual([r["label"] for r in rows], ["dog"])
+        self.assertEqual(self.asset("label_text"), "dog")
+
+    def test_set_labels_with_empty_list_clears(self):
+        self.db.set_labels("sum1", [("cat", 0.9)])
+        self.db.set_labels("sum1", [])
+        self.assertEqual(self.asset("label_text"), "")
+        self.assertEqual(self.db.conn().execute("SELECT COUNT(*) FROM gallery_label").fetchone()[0], 0)
+
+    def test_set_ocr_stores_text_unfolded(self):
+        self.db.set_ocr("sum1", "Café  Menu, 2021")
+        self.assertEqual(self.asset("ocr_text"), "Café  Menu, 2021")
+
+
+class MarkScannedTest(_WithAsset):
+    def test_stamps_non_zero_timestamp_per_kind_independently(self):
+        # A scan that found nothing must still be distinguishable from one
+        # that never ran: zero here means the phone re-runs paid labelling.
+        self.db.mark_scanned("sum1", "label", _NOW_MS)
+        self.assertEqual(self.asset("label_scanned_at_ms"), _NOW_MS)
+        self.assertEqual(self.asset("face_scanned_at_ms"), 0)
+        self.assertEqual(self.asset("ocr_scanned_at_ms"), 0)
+        self.db.mark_scanned("sum1", "face", _NOW_MS + 1)
+        self.db.mark_scanned("sum1", "ocr", _NOW_MS + 2)
+        self.assertEqual(self.asset("face_scanned_at_ms"), _NOW_MS + 1)
+        self.assertEqual(self.asset("ocr_scanned_at_ms"), _NOW_MS + 2)
+
+    def test_rejects_unknown_kind_and_zero_timestamp(self):
+        with self.assertRaises(ValueError):
+            self.db.mark_scanned("sum1", "labels", _NOW_MS)
+        with self.assertRaises(AssertionError):
+            self.db.mark_scanned("sum1", "label", 0)
+
+
+class FacesTest(_WithAsset):
+    def test_insert_person_and_face_defaults(self):
+        self.db.insert_person("p1")
+        self.db.insert_face("f1", "sum1", "p1", _BBox(0.1, 0.2, 0.5, 0.6))
+        person = self.db.conn().execute("SELECT * FROM person WHERE person_id = 'p1'").fetchone()
+        self.assertEqual((person["name"], person["cover_face_id"], person["is_confirmed"]), ("", "", 0))
+        face = self.db.conn().execute("SELECT * FROM gallery_face WHERE face_id = 'f1'").fetchone()
+        self.assertEqual(face["checksum"], "sum1")
+        self.assertEqual(face["person_id"], "p1")
+        self.assertEqual((face["image_width"], face["image_height"]), (10000, 10000))
+        self.assertEqual(
+            (face["bounding_box_x1"], face["bounding_box_y1"], face["bounding_box_x2"], face["bounding_box_y2"]),
+            (1000, 2000, 5000, 6000),
+        )
+        self.assertEqual(face["has_embedding"], 0)
+
+    def test_insert_person_is_idempotent(self):
+        self.db.insert_person("p1")
+        self.db.insert_person("p1")
+        self.assertEqual(self.db.conn().execute("SELECT COUNT(*) FROM person").fetchone()[0], 1)
+
+    def test_set_face_sidecar_key(self):
+        self.db.set_face_sidecar_key("sum1", ".faces/k.json.gz")
+        self.assertEqual(self.asset("face_sidecar_key"), ".faces/k.json.gz")
+
+
+class AlbumsTest(_WithAsset):
+    def test_album_and_membership_rows(self):
+        self.db.insert_album("alb-1", "Vacation")
+        self.db.link_asset_album("sum1", "alb-1")
+        self.db.link_asset_album("sum1", "alb-1")  # duplicate file in the same folder: idempotent
+        album = self.db.conn().execute("SELECT * FROM album WHERE album_id = 'alb-1'").fetchone()
+        self.assertEqual(album["name"], "Vacation")
+        rows = self.db.conn().execute("SELECT album_id, checksum FROM gallery_album_asset").fetchall()
+        self.assertEqual([tuple(r) for r in rows], [("alb-1", "sum1")])
+
+    def test_insert_album_is_idempotent(self):
+        self.db.insert_album("alb-1", "Vacation")
+        self.db.insert_album("alb-1", "Vacation")
+        self.assertEqual(self.db.conn().execute("SELECT COUNT(*) FROM album").fetchone()[0], 1)
 
 
 if __name__ == "__main__":
