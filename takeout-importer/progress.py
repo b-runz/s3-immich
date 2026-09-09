@@ -90,6 +90,10 @@ class ProgressTracker:
         with self._lock:
             return self._data["files"].get(local_path, {}).get("asset_id")
 
+    def get_checksum(self, local_path: str) -> str | None:
+        with self._lock:
+            return self._data["files"].get(local_path, {}).get("checksum")
+
     def register_file(self, local_path: str, asset_id: str, checksum: str):
         with self._lock:
             self._data["files"][local_path] = {
