@@ -1,6 +1,6 @@
 # Face-vector hydration from `.faces/*.json.gz`
 
-**Status:** design, not yet implemented
+**Status:** implemented 2026-09-09 (plan: `docs/superpowers/plans/2026-09-09-face-vector-hydration.md`)
 **Date:** 2026-09-09
 **Depends on:** `2026-09-03-unified-asset-model-design.md` ("Person ids are stable", "Faces:
 `.faces/*.json.gz` in the bucket"), `2026-09-08-takeout-importer-unified-model-design.md` (section 5),
