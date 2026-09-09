@@ -7,6 +7,7 @@ formats or corrupt files.
 """
 
 import struct
+from dataclasses import dataclass
 
 
 def probe_duration_ms(path: str) -> int | None:
@@ -91,3 +92,56 @@ def _read_mvhd(f) -> int | None:
     if timescale == 0:
         return None
     return int(duration * 1000 // timescale)
+
+
+# ── Image header probe ───────────────────────────────────────────────────────
+
+_EXIF_MAKE = 0x010F
+_EXIF_MODEL = 0x0110
+_EXIF_ORIENTATION = 0x0112
+
+
+@dataclass(frozen=True)
+class ImageInfo:
+    """What one Pillow header read yields for gallery_asset. Zero/empty means
+    unknown — the same sentinels the schema uses."""
+    width: int = 0
+    height: int = 0
+    orientation: int = 0
+    camera_make: str = ""
+    camera_model: str = ""
+
+
+def _exif_str(value) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, bytes):
+        value = value.decode("ascii", "ignore")
+    return str(value).replace("\x00", "").strip()
+
+
+def _exif_int(value) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return 0
+
+
+def probe_image(path: str) -> ImageInfo:
+    """Header-only read (Image.open is lazy; no pixel decode). Never raises:
+    an undecodable file (HEIC without libheif, corrupt data, missing file)
+    yields ImageInfo() so one bad file cannot abort an import."""
+    try:
+        from PIL import Image
+        with Image.open(path) as img:
+            width, height = img.size
+            exif = img.getexif()
+            return ImageInfo(
+                width=int(width),
+                height=int(height),
+                orientation=_exif_int(exif.get(_EXIF_ORIENTATION)),
+                camera_make=_exif_str(exif.get(_EXIF_MAKE)),
+                camera_model=_exif_str(exif.get(_EXIF_MODEL)),
+            )
+    except Exception:
+        return ImageInfo()
