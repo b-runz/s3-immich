@@ -193,23 +193,22 @@ class FaceVectorHydrationService {
         )
         .get();
 
-    final missing = <String>[];
+    // Check the whole asset before writing any of it: if the sidecar omits a
+    // face the row claims is embedded, the two writers disagree and the asset
+    // is left exactly as it was — no vector, no centroid, no flag change.
+    final missing = claimed.map((r) => r.read<String>('face_id')).where((id) => !sidecar.containsKey(id)).toList();
+    if (missing.isNotEmpty) {
+      _skip(checksum, 'sidecar $sidecarKey omits ${missing.length} face id(s) the row claims are embedded');
+      return _AssetOutcome.next;
+    }
+
     for (final row in claimed) {
       final faceId = row.read<String>('face_id');
-      final embedding = sidecar[faceId];
-      if (embedding == null) {
-        missing.add(faceId);
-        continue;
-      }
-      await _vectors.putFaceEmbedding(faceId, embedding);
+      await _vectors.putFaceEmbedding(faceId, sidecar[faceId]!);
       final personId = row.read<String>('person_id');
       if (personId.isNotEmpty) {
         touchedPersons.add(personId);
       }
-    }
-
-    if (missing.isNotEmpty) {
-      _skip(checksum, 'sidecar $sidecarKey omits ${missing.length} face id(s) the row claims are embedded');
     }
     return _AssetOutcome.next;
   }

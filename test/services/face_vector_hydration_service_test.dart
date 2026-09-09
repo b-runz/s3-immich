@@ -8,6 +8,8 @@ import 'package:drift/drift.dart' hide isNotNull, isNull;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:logging/logging.dart';
+import 'package:minio_new/minio.dart';
+import 'package:minio_new/src/minio_client.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:immich_mobile/infrastructure/db/asset_writer.dart';
 import 'package:immich_mobile/infrastructure/db/gallery_fts.dart';
@@ -110,6 +112,15 @@ void main() {
     sut.kick();
     await sut.awaitIdle();
   }
+
+  Future<bool> hasEmbeddingFlag(String faceId) async {
+    final rows = await db
+        .customSelect('SELECT has_embedding FROM gallery_face WHERE face_id = ?', variables: [Variable.withString(faceId)])
+        .get();
+    return rows.single.read<bool>('has_embedding');
+  }
+
+  List<String> warnings() => records.where((r) => r.level == Level.WARNING).map((r) => r.message).toList();
 
   group('happy path', () {
     test('vectors land for every embedded face across assets, byte-equal to the sidecar', () async {
@@ -244,5 +255,157 @@ void main() {
       expect(clustering.recomputed.where((p) => p == 'p1').length, 3);
       expect(clustering.recomputed.where((p) => p == 'p2').length, 3);
     }, timeout: const Timeout(Duration(seconds: 60)));
+  });
+
+  group('failure semantics', () {
+    test('404 clears has_embedding for that asset, marks dirty, and the other asset still hydrates', () async {
+      await insertPerson('p1');
+      await insertAsset('gone', sidecarKey: '.faces/gone.json.gz', sortTime: 2);
+      await insertAsset('ok', sidecarKey: '.faces/ok.json.gz', sortTime: 1);
+      await insertFace('f-gone-1', 'gone', personId: 'p1');
+      await insertFace('f-gone-2', 'gone', personId: 'p1');
+      await insertFace('f-ok', 'ok', personId: 'p1');
+      when(() => s3.tryGetObject('.faces/gone.json.gz')).thenAnswer((_) async => null);
+      when(() => s3.tryGetObject('.faces/ok.json.gz')).thenAnswer((_) async => _sidecar({'f-ok': _unit([1, 0, 0, 0])}));
+
+      await run();
+
+      expect(await hasEmbeddingFlag('f-gone-1'), isFalse);
+      expect(await hasEmbeddingFlag('f-gone-2'), isFalse);
+      expect(await hasEmbeddingFlag('f-ok'), isTrue);
+      expect(await vectors.faceEmbedding('f-ok'), isNotEmpty);
+      verify(() => sync.markDirty()).called(1);
+      expect(await vectors.assetsMissingVectors(10), isEmpty);
+
+      // A second kick has nothing to select: no further S3 traffic.
+      clearInteractions(s3);
+      await run();
+      verifyNever(() => s3.tryGetObject(any()));
+    });
+
+    test('403 is treated exactly like 404', () async {
+      await insertAsset('forbidden', sidecarKey: '.faces/forbidden.json.gz');
+      await insertFace('f-forbidden', 'forbidden');
+      when(
+        () => s3.tryGetObject('.faces/forbidden.json.gz'),
+      ).thenThrow(MinioS3Error('Forbidden', null, MinioResponse.bytes(Uint8List(0), 403)));
+
+      await run();
+
+      expect(await hasEmbeddingFlag('f-forbidden'), isFalse);
+      verify(() => sync.markDirty()).called(1);
+    });
+
+    test('a non-absence S3 error leaves state untouched, ends the drain, and a later kick resumes', () async {
+      await insertPerson('p1');
+      await insertAsset('first', sidecarKey: '.faces/first.json.gz', sortTime: 2);
+      await insertAsset('second', sidecarKey: '.faces/second.json.gz', sortTime: 1);
+      await insertFace('f-first', 'first', personId: 'p1');
+      await insertFace('f-second', 'second', personId: 'p1');
+      when(
+        () => s3.tryGetObject('.faces/first.json.gz'),
+      ).thenThrow(MinioS3Error('Service Unavailable', null, MinioResponse.bytes(Uint8List(0), 503)));
+      when(() => s3.tryGetObject('.faces/second.json.gz')).thenAnswer((_) async => _sidecar({'f-second': _unit([0, 1, 0, 0])}));
+
+      await run();
+
+      expect(await vectors.faceEmbedding('f-first'), isEmpty);
+      expect(await vectors.faceEmbedding('f-second'), isEmpty, reason: 'the drain ends before the second asset');
+      expect(await hasEmbeddingFlag('f-first'), isTrue);
+      verifyNever(() => sync.markDirty());
+      verifyNever(() => s3.tryGetObject('.faces/second.json.gz'));
+      expect(warnings().any((m) => m.contains('ending this drain')), isTrue);
+
+      // S3 recovers.
+      when(() => s3.tryGetObject('.faces/first.json.gz')).thenAnswer((_) async => _sidecar({'f-first': _unit([1, 0, 0, 0])}));
+      await run();
+
+      expect(await vectors.faceEmbedding('f-first'), isNotEmpty);
+      expect(await vectors.faceEmbedding('f-second'), isNotEmpty);
+    });
+
+    test('a plain network exception (no HTTP status) also ends the drain without touching rows', () async {
+      await insertAsset('net', sidecarKey: '.faces/net.json.gz');
+      await insertFace('f-net', 'net');
+      when(() => s3.tryGetObject('.faces/net.json.gz')).thenThrow(const SocketException('offline'));
+
+      await run();
+
+      expect(await vectors.faceEmbedding('f-net'), isEmpty);
+      expect(await hasEmbeddingFlag('f-net'), isTrue);
+      verifyNever(() => sync.markDirty());
+      expect(sut.isRunning, isFalse);
+    });
+  });
+
+  group('skip set', () {
+    test('an asset with an empty face_sidecar_key is logged once and never fetched or re-selected', () async {
+      await insertAsset('nokey', sidecarKey: '');
+      await insertFace('f-nokey', 'nokey');
+
+      await run();
+      await run();
+
+      verifyNever(() => s3.tryGetObject(any()));
+      expect(await hasEmbeddingFlag('f-nokey'), isTrue);
+      expect(warnings().where((m) => m.contains('skipping nokey')).length, 1);
+    });
+
+    test('a sidecar omitting a claimed face id is fetched once, nothing is written for that asset, and it is not re-selected', () async {
+      await insertPerson('p1');
+      await insertAsset('partial', sidecarKey: '.faces/partial.json.gz');
+      await insertFace('f-present', 'partial', personId: 'p1');
+      await insertFace('f-absent', 'partial', personId: 'p1');
+      final v = _unit([1, 0, 0, 0]);
+      when(() => s3.tryGetObject('.faces/partial.json.gz')).thenAnswer((_) async => _sidecar({'f-present': v}));
+
+      await run();
+      await run();
+
+      verify(() => s3.tryGetObject('.faces/partial.json.gz')).called(1);
+      // The two writers disagree about this asset, so the whole asset is left
+      // alone — the face the sidecar does carry is not written either (spec §2:
+      // "Nothing is written to the database for them").
+      expect(await vectors.faceEmbedding('f-present'), isEmpty);
+      expect(await vectors.faceEmbedding('f-absent'), isEmpty);
+      expect(await hasEmbeddingFlag('f-present'), isTrue);
+      expect(await hasEmbeddingFlag('f-absent'), isTrue, reason: 'rows are left alone for a human to look at');
+      expect(await vectors.clusterCentroid('p1'), isEmpty, reason: 'no vector landed, so no centroid was touched');
+      verifyNever(() => sync.markDirty());
+      expect(clustering.recomputed, isEmpty);
+      expect(warnings().where((m) => m.contains('skipping partial')).length, 1);
+    });
+
+    test('a sidecar that is not valid gzip is skipped and the drain continues to the next asset', () async {
+      await insertPerson('p1');
+      await insertAsset('bad', sidecarKey: '.faces/bad.json.gz', sortTime: 2);
+      await insertAsset('good', sidecarKey: '.faces/good.json.gz', sortTime: 1);
+      await insertFace('f-bad', 'bad', personId: 'p1');
+      await insertFace('f-good', 'good', personId: 'p1');
+      when(() => s3.tryGetObject('.faces/bad.json.gz')).thenAnswer((_) async => [1, 2, 3, 4]);
+      when(() => s3.tryGetObject('.faces/good.json.gz')).thenAnswer((_) async => _sidecar({'f-good': _unit([1, 0, 0, 0])}));
+
+      await run();
+
+      expect(await vectors.faceEmbedding('f-bad'), isEmpty);
+      expect(await vectors.faceEmbedding('f-good'), isNotEmpty);
+      expect(await hasEmbeddingFlag('f-bad'), isTrue);
+      expect(warnings().where((m) => m.contains('skipping bad')).length, 1);
+    });
+
+    test('a sidecar face id gallery_face does not know is ignored', () async {
+      await insertPerson('p1');
+      await insertAsset('extra', sidecarKey: '.faces/extra.json.gz');
+      await insertFace('f-known', 'extra', personId: 'p1');
+      when(() => s3.tryGetObject('.faces/extra.json.gz')).thenAnswer(
+        (_) async => _sidecar({'f-known': _unit([1, 0, 0, 0]), 'f-unknown': _unit([0, 1, 0, 0])}),
+      );
+
+      await run();
+
+      expect(await vectors.faceEmbedding('f-known'), isNotEmpty);
+      expect(await vectors.faceEmbedding('f-unknown'), isEmpty);
+      expect(warnings(), isEmpty);
+    });
   });
 }
