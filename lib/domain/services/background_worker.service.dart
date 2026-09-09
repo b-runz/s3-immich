@@ -347,10 +347,15 @@ class BackgroundWorkerBgService extends BackgroundWorkerFlutterApi {
   /// The bundled upload point: "one upload after a backup batch drains" (see
   /// the unified-asset-model spec's "Upload cadence — bundled" section).
   /// [GallerySyncService.flush] only uploads if [GallerySyncService.markDirty]
-  /// was called during this cycle's backup — see
-  /// `foreground_upload.service.dart`'s upload-success call site — so a
-  /// cycle with nothing new to back up costs a pull, not a wasted upload of
-  /// the ~19 MB gzipped database.
+  /// was called since the last successful push — by this or an earlier
+  /// cycle's backup, a foreground upload, or an ML pass; the flag is
+  /// persisted in `Store` — *and* at least [GallerySyncService.pushInterval]
+  /// (six hours) has passed since that push. With the hourly cycle that means
+  /// at most four database uploads a day, and a cycle with nothing new costs
+  /// a pull, not a wasted upload of the ~19 MB gzipped database. This runs
+  /// before `_awaitMlDrain` on purpose: the drain may use up the rest of the
+  /// cycle's time budget, and the ML results it writes are picked up by the
+  /// next due flush through the persisted dirty flag.
   Future<void> _flushGallerySync() async {
     if (_isCleanedUp) {
       return;
@@ -422,6 +427,7 @@ Future<void> backgroundSyncNativeEntrypoint() async {
     drift,
     s3Service,
     localDbPath: p.join(documentsDir.path, 'immich.sqlite'),
+    schedule: const StorePushScheduleStore(),
   );
   await BackgroundWorkerBgService(drift: drift, driftLogger: logDB, s3Service: s3Service).init();
 }

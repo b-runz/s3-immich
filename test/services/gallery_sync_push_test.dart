@@ -114,10 +114,10 @@ void main() {
   test('many markDirty calls then one flush produce exactly one upload', () async {
     await mockPullUnioned();
 
-    service.markDirty();
-    service.markDirty();
-    service.markDirty();
-    service.markDirty();
+    await service.markDirty();
+    await service.markDirty();
+    await service.markDirty();
+    await service.markDirty();
 
     await service.flush();
 
@@ -132,11 +132,107 @@ void main() {
     verifyNever(() => s3.uploadFileGzipped(any(), any()));
   });
 
+  group('push schedule — four uploads a day', () {
+    late InMemoryPushScheduleStore schedule;
+    late DateTime clock;
+
+    GallerySyncService build() => GallerySyncService(
+      localDb,
+      s3,
+      localDbPath: localDbPath,
+      tempDbPath: remoteTempPath,
+      schedule: schedule,
+      now: () => clock,
+    );
+
+    setUp(() {
+      schedule = InMemoryPushScheduleStore();
+      clock = DateTime.utc(2026, 9, 9, 6);
+      service = build();
+    });
+
+    test('pushInterval is six hours, i.e. four uploads a day', () {
+      expect(GallerySyncService.pushInterval, const Duration(hours: 6));
+      expect(const Duration(days: 1).inMinutes ~/ GallerySyncService.pushInterval.inMinutes, 4);
+    });
+
+    test('a store that has never pushed is due immediately', () async {
+      await mockPullUnioned();
+      await service.markDirty();
+
+      await service.flush();
+
+      verify(() => s3.uploadFileGzipped(_remoteDbKey, localDbPath)).called(1);
+      expect(schedule.dirty, isFalse);
+      expect(schedule.lastPushUtcMs, clock.millisecondsSinceEpoch);
+    });
+
+    test('a dirty flush inside pushInterval of the last push does not upload', () async {
+      await mockPullUnioned();
+      await service.markDirty();
+      await service.flush();
+      clearInteractions(s3);
+
+      clock = clock.add(const Duration(hours: 5, minutes: 59));
+      await service.markDirty();
+      await service.flush();
+
+      verifyNever(() => s3.uploadFileGzipped(any(), any()));
+      expect(schedule.dirty, isTrue, reason: 'the pending mutation must still be remembered for the next due flush');
+    });
+
+    test('a dirty flush once pushInterval has elapsed uploads', () async {
+      await mockPullUnioned();
+      await service.markDirty();
+      await service.flush();
+      clearInteractions(s3);
+
+      clock = clock.add(GallerySyncService.pushInterval);
+      await service.markDirty();
+      await service.flush();
+
+      verify(() => s3.uploadFileGzipped(_remoteDbKey, localDbPath)).called(1);
+    });
+
+    test('a due flush with nothing dirty still does not upload', () async {
+      await mockPullUnioned();
+      await service.markDirty();
+      await service.flush();
+      clearInteractions(s3);
+
+      clock = clock.add(const Duration(days: 2));
+      await service.flush();
+
+      verifyNever(() => s3.uploadFileGzipped(any(), any()));
+    });
+
+    test('dirty and last-push time survive a fresh service instance on the same store', () async {
+      // The background isolate is torn down after every cycle, so the service
+      // that marked dirty in one cycle is never the one that flushes in the
+      // next. Only what the schedule store remembers carries across.
+      await mockPullUnioned();
+      await service.markDirty();
+      await service.flush();
+      clearInteractions(s3);
+
+      clock = clock.add(const Duration(hours: 1));
+      await build().markDirty();
+
+      clock = clock.add(const Duration(hours: 2));
+      await build().flush();
+      verifyNever(() => s3.uploadFileGzipped(any(), any()));
+
+      clock = clock.add(const Duration(hours: 3));
+      await build().flush();
+      verify(() => s3.uploadFileGzipped(_remoteDbKey, localDbPath)).called(1);
+    });
+  });
+
   test('an upload failure leaves the dirty flag set so a later flush retries', () async {
     await mockPullUnioned();
     await service.pull();
 
-    service.markDirty();
+    await service.markDirty();
     when(() => s3.uploadFileGzipped(any(), any())).thenThrow(Exception('S3 unavailable'));
 
     // First push attempt: expected to fail. push() itself doesn't consult

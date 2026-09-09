@@ -91,8 +91,9 @@ class LocalSyncService {
       _log.fine("Delta deleted: ${delta.deletes.length}");
 
       final selectedAlbumIds = delta.updates.isEmpty ? const <String>{} : await _selectedAlbumIds();
+      final assetAlbums = _assetAlbumsOf(delta);
       final backedUpUpdates = delta.updates
-          .where((asset) => (delta.assetAlbums[asset.id] ?? const []).any(selectedAlbumIds.contains))
+          .where((asset) => (assetAlbums[asset.id] ?? const []).any(selectedAlbumIds.contains))
           .toList();
       await _hashAndRecord(backedUpUpdates);
       await _forgetDeleted(delta.deletes);
@@ -141,6 +142,32 @@ class LocalSyncService {
       stopwatch.stop();
       _log.info("Full device sync took - ${stopwatch.elapsedMilliseconds}ms");
     }
+  }
+
+  /// Reads `SyncDelta.assetAlbums` the way the Pigeon codec actually delivers it.
+  ///
+  /// The generated `SyncDelta.decode` does not build a `Map<String, List<String>>`: it wraps
+  /// the codec's `Map<Object?, Object?>` — whose values are `List<Object?>` — in a lazy
+  /// `.cast<String, List<String>>()`. Every `[]`/`entries` access on that wrapper then runs
+  /// `value as List<String>` and throws a `List<Object?>`-is-not-a-`List<String>` TypeError
+  /// (the exact text the device logged). Indexing `delta.assetAlbums` directly therefore failed on every real
+  /// device delta (only a hand-built `SyncDelta(...)` literal, as in tests, ever worked), which
+  /// made [sync] log "Error performing device sync" on every background cycle, never reach
+  /// `checkpointSync`, and never record a freshly taken photo — so it never uploaded either.
+  ///
+  /// Re-casting to `Map<String, Object?>` goes back to the wrapper's underlying source map
+  /// (Dart's `CastMap.cast` re-wraps the source, it does not nest), so the values come out as
+  /// whatever list the codec built and each element is cast individually via `List.cast`,
+  /// which is element-wise and safe for a `List<Object?>` of strings.
+  static Map<String, List<String>> _assetAlbumsOf(SyncDelta delta) {
+    final raw = delta.assetAlbums.cast<String, Object?>();
+    return {
+      for (final entry in raw.entries)
+        entry.key: switch (entry.value) {
+          final List<Object?> albums => albums.cast<String>(),
+          _ => const <String>[],
+        },
+    };
   }
 
   /// The set of device album ids the user has selected for backup — [sync]'s delta path uses

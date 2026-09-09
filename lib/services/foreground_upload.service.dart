@@ -130,7 +130,13 @@ class ForegroundUploadService {
     _logger.info('Network capabilities: $networkCapabilities, hasWifi/isUnmetered: $hasWifi');
 
     if (useSequentialUpload) {
-      await _uploadSequentially(items: candidates, cancelToken: cancelToken, hasWifi: hasWifi, callbacks: callbacks, ownerId: userId);
+      await _uploadSequentially(
+        items: candidates,
+        cancelToken: cancelToken,
+        hasWifi: hasWifi,
+        callbacks: callbacks,
+        ownerId: userId,
+      );
     } else {
       await _executeWithWorkerPool<LocalAsset>(
         items: candidates,
@@ -366,12 +372,17 @@ class ForegroundUploadService {
         return;
       }
 
-      // Upload live photo video if available
+      // Upload live photo video if available. `uploadedLivePhotoKey` stays ''
+      // (GalleryAssetDraft's own default) unless the upload actually
+      // succeeds — see recordBackup's doc comment on why a key must never be
+      // stamped onto the row for an object that was never written to S3.
+      var uploadedLivePhotoKey = '';
       if (entity.isLivePhoto && livePhotoFile != null) {
         final livePhotoTitle = p.setExtension(originalFileName, p.extension(livePhotoFile.path));
         final videoS3Key = _s3Service.currentConfig!.s3KeyFor(livePhotoTitle, asset.createdAt);
         try {
           await _s3Service.putFile(videoS3Key, livePhotoFile.path);
+          uploadedLivePhotoKey = videoS3Key;
         } catch (e) {
           _logger.warning('Live photo video upload failed for ${asset.localId}: $e');
         }
@@ -380,10 +391,13 @@ class ForegroundUploadService {
       final s3Key = _s3Service.currentConfig!.s3KeyFor(originalFileName, asset.createdAt);
       await _s3Service.putFile(s3Key, file.path);
 
+      var uploadedThumbKey = '';
       try {
         final thumb = await entity.thumbnailDataWithSize(const ThumbnailSize(256, 256));
         if (thumb != null) {
-          await _s3Service.putObject('.thumbs/$s3Key', thumb, contentType: 'image/jpeg');
+          final thumbKey = '.thumbs/$s3Key';
+          await _s3Service.putObject(thumbKey, thumb, contentType: 'image/jpeg');
+          uploadedThumbKey = thumbKey;
         }
       } catch (e) {
         _logger.warning('Thumbnail upload failed for ${asset.localId}: $e');
@@ -410,6 +424,8 @@ class ForegroundUploadService {
             name: uploadedAsset.name,
             localId: uploadedAsset.id,
             remoteKey: s3Key,
+            thumbKey: uploadedThumbKey,
+            livePhotoKey: uploadedLivePhotoKey,
             width: uploadedAsset.width ?? 0,
             height: uploadedAsset.height ?? 0,
             durationMs: uploadedAsset.durationMs ?? 0,
@@ -424,7 +440,7 @@ class ForegroundUploadService {
         // Bundled, not per-photo: GallerySyncService's own periodic flush
         // (see `background_worker.service.dart`'s `_backgroundLoop`) is what
         // actually uploads the database, once the whole backup batch drains.
-        GallerySyncService.instance?.markDirty();
+        await GallerySyncService.instance?.markDirty();
       }
       if (uploadedAsset.latitude != null && uploadedAsset.longitude != null) {
         EventStream.shared.emit(const MapMarkerReloadEvent());

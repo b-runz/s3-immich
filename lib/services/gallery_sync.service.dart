@@ -5,6 +5,8 @@ import 'package:minio_new/minio.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:immich_mobile/domain/models/events.model.dart';
+import 'package:immich_mobile/domain/models/store.model.dart';
+import 'package:immich_mobile/entities/store.entity.dart';
 import 'package:immich_mobile/domain/utils/event_stream.dart';
 import 'package:immich_mobile/infrastructure/db/asset_queries.dart';
 import 'package:immich_mobile/infrastructure/db/asset_writer.dart';
@@ -25,6 +27,57 @@ enum PullOutcome {
   /// reason: network error, decompression failure, a corrupt or
   /// schema-mismatched remote file. The local database is left unchanged.
   failed,
+}
+
+/// The two facts [GallerySyncService]'s push schedule needs to remember
+/// across isolate lifetimes: whether a local mutation is still waiting to be
+/// uploaded, and when the last successful `.meta/s3immich.db.gz` upload
+/// happened. An abstraction rather than a direct `Store` dependency so the
+/// service's tests can run without a `StoreService` (see
+/// [InMemoryPushScheduleStore]).
+abstract interface class PushScheduleStore {
+  bool get dirty;
+  int? get lastPushUtcMs;
+  Future<void> setDirty(bool value);
+  Future<void> setLastPushUtcMs(int value);
+}
+
+/// Process-local schedule state. Used by tests, and the default when a
+/// [GallerySyncService] is constructed without a store. Not suitable for
+/// production: the background isolate that uploads the database is torn
+/// down after every cycle, so anything remembered here is lost with it.
+class InMemoryPushScheduleStore implements PushScheduleStore {
+  @override
+  bool dirty = false;
+  @override
+  int? lastPushUtcMs;
+
+  @override
+  Future<void> setDirty(bool value) async => dirty = value;
+
+  @override
+  Future<void> setLastPushUtcMs(int value) async => lastPushUtcMs = value;
+}
+
+/// The production [PushScheduleStore], backed by `Store`
+/// (`StoreKey.dbPushDirty` / `StoreKey.dbLastPushUtcMs`), which both the UI
+/// isolate and the background isolate initialise via `Bootstrap.initDomain`.
+/// This is what lets a photo uploaded from the foreground be remembered as
+/// "database not yet pushed" by the background cycle that runs hours later.
+class StorePushScheduleStore implements PushScheduleStore {
+  const StorePushScheduleStore();
+
+  @override
+  bool get dirty => Store.tryGet(StoreKey.dbPushDirty) ?? false;
+
+  @override
+  int? get lastPushUtcMs => Store.tryGet(StoreKey.dbLastPushUtcMs);
+
+  @override
+  Future<void> setDirty(bool value) => Store.put(StoreKey.dbPushDirty, value);
+
+  @override
+  Future<void> setLastPushUtcMs(int value) => Store.put(StoreKey.dbLastPushUtcMs, value);
 }
 
 /// The pull half of sync. See
@@ -82,19 +135,42 @@ class GallerySyncService {
   /// [PullOutcome.failed]), so the gate always reflects the truth.
   PullOutcome? _lastPullOutcome;
 
-  /// Set by [markDirty], cleared on a successful [push]. Left set when an
-  /// upload throws, so a later [flush]/[push] retries.
-  bool _dirty = false;
+  /// Where the dirty flag ([markDirty]) and the last successful push time
+  /// live — see [PushScheduleStore]. The dirty flag is cleared on a
+  /// successful [push] and left set when an upload throws, so a later
+  /// [flush]/[push] retries.
+  final PushScheduleStore _schedule;
+
+  /// Injectable clock for [flush]'s due check; production uses the wall clock.
+  final DateTime Function() _now;
+
+  /// How often [flush] is allowed to upload the database: every six hours,
+  /// i.e. four `.meta/s3immich.db.gz` snapshots a day at most. The hourly
+  /// background cycle still runs its photo backup and ML pass every time;
+  /// only the ~19 MB database upload is rationed, and only when something
+  /// actually changed ([markDirty]).
+  static const pushInterval = Duration(hours: 6);
 
   /// [localDbPath] is the on-disk path of the local database itself — what
   /// [push] gzips and uploads. [tempDbPath] is the file [_s3]'s download is
   /// written to before `ATTACH`. [tempDbPath] is injectable so tests never
   /// touch the platform's real temp directory (`path_provider` requires
   /// plugin bindings tests do not set up); production call sites can omit
-  /// it and get a real temp path via `path_provider`.
-  GallerySyncService(this._db, this._s3, {required String localDbPath, String? tempDbPath})
-    : _localDbPath = localDbPath,
-      _tempDbPath = tempDbPath;
+  /// it and get a real temp path via `path_provider`. [schedule] defaults to
+  /// an [InMemoryPushScheduleStore]; production call sites (`main.dart`, the
+  /// background entrypoint) must pass a [StorePushScheduleStore] so the
+  /// schedule survives isolate teardown.
+  GallerySyncService(
+    this._db,
+    this._s3, {
+    required String localDbPath,
+    String? tempDbPath,
+    PushScheduleStore? schedule,
+    DateTime Function() now = DateTime.now,
+  }) : _localDbPath = localDbPath,
+       _tempDbPath = tempDbPath,
+       _schedule = schedule ?? InMemoryPushScheduleStore(),
+       _now = now;
 
   static const _remoteDbKey = '.meta/s3immich.db.gz';
 
@@ -165,9 +241,21 @@ class GallerySyncService {
 
   /// Records that a mutation happened locally. Idempotent — repeated calls
   /// before the next successful [push] still produce exactly one upload,
-  /// which is the whole point of bundling: see [flush].
-  void markDirty() {
-    _dirty = true;
+  /// which is the whole point of bundling: see [flush]. Persisted through
+  /// [_schedule], so a mutation made in one isolate (a foreground upload, an
+  /// ML pass) is still remembered by whichever later background cycle is
+  /// the one that becomes due.
+  Future<void> markDirty() => _schedule.setDirty(true);
+
+  /// Whether [pushInterval] has elapsed since the last successful [push]. A
+  /// store that has never pushed is due immediately.
+  bool get _isPushDue {
+    final last = _schedule.lastPushUtcMs;
+    if (last == null) {
+      return true;
+    }
+    final lastPush = DateTime.fromMillisecondsSinceEpoch(last, isUtc: true);
+    return _now().toUtc().difference(lastPush) >= pushInterval;
   }
 
   /// The gated, immediate upload. Uploads the local database's own file
@@ -187,9 +275,10 @@ class GallerySyncService {
   /// A refusal is a normal, expected outcome — not an error — so this
   /// returns silently rather than throwing.
   ///
-  /// On success, clears the dirty flag set by [markDirty]. If the upload
-  /// itself throws, the exception propagates and the dirty flag is left
-  /// set, so a later [push]/[flush] retries.
+  /// On success, clears the dirty flag set by [markDirty] and records the
+  /// push time [flush]'s schedule is measured from. If the upload itself
+  /// throws, the exception propagates and both are left untouched, so a
+  /// later [push]/[flush] retries.
   Future<void> push() async {
     final gate = _lastPullOutcome;
     if (gate != PullOutcome.unioned && gate != PullOutcome.noRemote) {
@@ -198,16 +287,21 @@ class GallerySyncService {
 
     await _checkpointQuietly();
     await _s3.uploadFileGzipped(_remoteDbKey, _localDbPath);
-    _dirty = false;
+    await _schedule.setDirty(false);
+    await _schedule.setLastPushUtcMs(_now().toUtc().millisecondsSinceEpoch);
   }
 
   /// Pulls, then uploads if a mutation happened since the last successful
-  /// push — this is the "bundled" cadence: many [markDirty] calls between
-  /// flushes still produce one upload. [pull] always runs regardless of
-  /// dirty state, since it also refreshes the gate [push] checks.
+  /// push *and* that push is at least [pushInterval] ago — this is the
+  /// "bundled" cadence: many [markDirty] calls between flushes still produce
+  /// one upload, and the hourly background cycle produces at most four
+  /// database uploads a day. A mutation that arrives inside the interval is
+  /// not lost: the dirty flag stays set in [_schedule] until the next due
+  /// flush. [pull] always runs regardless, since it also refreshes the gate
+  /// [push] checks.
   Future<void> flush() async {
     await pull();
-    if (_dirty) {
+    if (_schedule.dirty && _isPushDue) {
       await push();
     }
   }

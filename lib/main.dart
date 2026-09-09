@@ -63,7 +63,6 @@ import 'package:intl/date_symbol_data_local.dart';
 import 'package:logging/logging.dart';
 import 'package:timezone/data/latest.dart';
 
-
 void main() async {
   try {
     ImmichWidgetsBinding();
@@ -79,13 +78,11 @@ void main() async {
     await Store.put(StoreKey.currentUser, kLocalUser);
 
     // Satisfy the FK constraint on remote_asset_entity.owner_id → user_entity.id
-    await drift.into(drift.userEntity).insertOnConflictUpdate(
-      UserEntityCompanion.insert(
-        id: kLocalUserId,
-        name: kLocalUser.name,
-        email: kLocalUser.email,
-      ),
-    );
+    await drift
+        .into(drift.userEntity)
+        .insertOnConflictUpdate(
+          UserEntityCompanion.insert(id: kLocalUserId, name: kLocalUser.name, email: kLocalUser.email),
+        );
 
     await initApp();
     // Warm-up isolate pool for worker manager
@@ -109,6 +106,7 @@ void main() async {
       drift,
       s3Service,
       localDbPath: p.join(documentsDir.path, 'immich.sqlite'),
+      schedule: const StorePushScheduleStore(),
     );
     GallerySyncService.instance = gallerySyncService;
 
@@ -119,13 +117,12 @@ void main() async {
       print('[main] S3 not configured - skipping pull');
     }
 
-    runApp(ProviderScope(
-      overrides: [
-        driftProvider.overrideWith(driftOverride(drift)),
-        s3ServiceProvider.overrideWithValue(s3Service),
-      ],
-      child: const MainWidget(),
-    ));
+    runApp(
+      ProviderScope(
+        overrides: [driftProvider.overrideWith(driftOverride(drift)), s3ServiceProvider.overrideWithValue(s3Service)],
+        child: const MainWidget(),
+      ),
+    );
   } catch (error, stack) {
     runApp(BootstrapErrorWidget(error: error.toString(), stack: stack.toString()));
   }

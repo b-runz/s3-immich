@@ -25,6 +25,12 @@ enum StoreKey<T> {
   // see that file's doc comment for why these two fields need durable storage even though
   // local-album membership itself is never persisted under the unified schema.
   localAlbumPrefsJson<String>._(2003),
+  // `GallerySyncService`'s push schedule (see `StorePushScheduleStore`): whether a local
+  // mutation is still waiting to be uploaded in `.meta/s3immich.db.gz`, and when the last
+  // successful upload happened. Persisted — not in-memory — because the background isolate
+  // that does the uploading is torn down at the end of every cycle.
+  dbPushDirty<bool>._(2004),
+  dbLastPushUtcMs<int>._(2005),
 
   // Legacy keys that have been migrated to the new metadata store
   legacyBackupRequireCharging<bool>._(7),

@@ -75,6 +75,38 @@ void main() {
     return rows.isEmpty ? null : rows.single;
   }
 
+  group('sync — Pigeon-decoded delta', () {
+    test('records an asset whose assetAlbums arrive as the Pigeon codec actually delivers them', () async {
+      // `NativeSyncApi.getMediaChanges()` never hands back a literal
+      // `Map<String, List<String>>`: the generated `SyncDelta.decode` wraps the
+      // codec's `Map<Object?, Object?>` — whose values are `List<Object?>` — in a
+      // lazy `.cast<String, List<String>>()`. Indexing that map throws
+      // `type 'List<Object?>' is not a subtype of type 'List<String>'` on
+      // every lookup, which is exactly what the background worker logged on
+      // every cycle ("Error performing device sync") and why a freshly taken
+      // photo never got a gallery_asset row, and so never uploaded.
+      final decoded = SyncDelta.decode(<Object?>[
+        true,
+        <Object?>[platformAsset('local-pigeon')],
+        <Object?>[],
+        <Object?, Object?>{
+          'local-pigeon': <Object?>['album-1'],
+        },
+      ]);
+      when(() => nativeSyncApi.getMediaChanges()).thenAnswer((_) async => decoded);
+      when(
+        () => nativeSyncApi.hashAssets(any(), allowNetworkAccess: any(named: 'allowNetworkAccess')),
+      ).thenAnswer((_) async => [HashResult(assetId: 'local-pigeon', hash: 'checksum-pigeon')]);
+
+      await sut.sync();
+
+      final row = await assetByLocalId('local-pigeon');
+      expect(row, isNotNull, reason: 'the delta path must survive the lazily-cast map the codec hands back');
+      expect(row!.read<String>('checksum'), 'checksum-pigeon');
+      verify(() => nativeSyncApi.checkpointSync()).called(1);
+    });
+  });
+
   group('sync — checksum during discovery', () {
     test('a successfully hashed new asset gets a minimal gallery_asset row via upsertLocal', () async {
       when(() => nativeSyncApi.getMediaChanges()).thenAnswer(
@@ -82,7 +114,9 @@ void main() {
           hasChanges: true,
           updates: [platformAsset('local-1')],
           deletes: [],
-          assetAlbums: {'local-1': ['album-1']},
+          assetAlbums: {
+            'local-1': ['album-1'],
+          },
         ),
       );
       when(
@@ -107,12 +141,14 @@ void main() {
           hasChanges: true,
           updates: [platformAsset('local-2')],
           deletes: [],
-          assetAlbums: {'local-2': ['album-1']},
+          assetAlbums: {
+            'local-2': ['album-1'],
+          },
         ),
       );
-      when(() => nativeSyncApi.hashAssets(['local-2'], allowNetworkAccess: true)).thenAnswer(
-        (_) async => [HashResult(assetId: 'local-2', error: 'permission denied')],
-      );
+      when(
+        () => nativeSyncApi.hashAssets(['local-2'], allowNetworkAccess: true),
+      ).thenAnswer((_) async => [HashResult(assetId: 'local-2', error: 'permission denied')]);
 
       await sut.sync();
 
@@ -130,7 +166,9 @@ void main() {
           hasChanges: true,
           updates: [platformAsset('local-3')],
           deletes: [],
-          assetAlbums: {'local-3': ['album-1']},
+          assetAlbums: {
+            'local-3': ['album-1'],
+          },
         ),
       );
       when(
@@ -195,9 +233,9 @@ void main() {
       when(
         () => nativeSyncApi.getAssetsForAlbum('album-1'),
       ).thenAnswer((_) async => [platformAsset('local-6'), platformAsset('local-7')]);
-      when(
-        () => nativeSyncApi.hashAssets(['local-6', 'local-7'], allowNetworkAccess: true),
-      ).thenAnswer((_) async => [HashResult(assetId: 'local-6', hash: 'cs-6'), HashResult(assetId: 'local-7', hash: 'cs-7')]);
+      when(() => nativeSyncApi.hashAssets(['local-6', 'local-7'], allowNetworkAccess: true)).thenAnswer(
+        (_) async => [HashResult(assetId: 'local-6', hash: 'cs-6'), HashResult(assetId: 'local-7', hash: 'cs-7')],
+      );
 
       await sut.fullSync();
 
@@ -227,7 +265,9 @@ void main() {
           updates: [platformAsset('local-whatsapp')],
           deletes: [],
           // 'album-99' (e.g. WhatsApp Images) is not in getBackupAlbums()'s result.
-          assetAlbums: {'local-whatsapp': ['album-99']},
+          assetAlbums: {
+            'local-whatsapp': ['album-99'],
+          },
         ),
       );
 
@@ -245,9 +285,9 @@ void main() {
       when(
         () => nativeSyncApi.getAssetsForAlbum('album-1'),
       ).thenAnswer((_) async => [platformAsset('local-8'), platformAsset('local-9')]);
-      when(
-        () => nativeSyncApi.hashAssets(['local-8', 'local-9'], allowNetworkAccess: true),
-      ).thenAnswer((_) async => [HashResult(assetId: 'local-8', hash: 'cs-8'), HashResult(assetId: 'local-9', hash: 'cs-9')]);
+      when(() => nativeSyncApi.hashAssets(['local-8', 'local-9'], allowNetworkAccess: true)).thenAnswer(
+        (_) async => [HashResult(assetId: 'local-8', hash: 'cs-8'), HashResult(assetId: 'local-9', hash: 'cs-9')],
+      );
 
       await sut.addAlbum(album);
 
@@ -261,9 +301,7 @@ void main() {
       );
       final album = backupAlbum('album-2').copyWith(assetCount: 1);
 
-      when(
-        () => nativeSyncApi.getAssetsForAlbum('album-2'),
-      ).thenAnswer((_) async => [platformAsset('local-10')]);
+      when(() => nativeSyncApi.getAssetsForAlbum('album-2')).thenAnswer((_) async => [platformAsset('local-10')]);
 
       await sut.addAlbum(album);
 
@@ -271,12 +309,7 @@ void main() {
     });
 
     test('addAlbum does nothing for an album that is not selected for backup', () async {
-      final album = LocalAlbum(
-        id: 'album-13',
-        name: 'WhatsApp Images',
-        updatedAt: DateTime.timestamp(),
-        assetCount: 5,
-      );
+      final album = LocalAlbum(id: 'album-13', name: 'WhatsApp Images', updatedAt: DateTime.timestamp(), assetCount: 5);
 
       await sut.addAlbum(album);
 
@@ -306,9 +339,7 @@ void main() {
       final dbAlbum = LocalAlbum(id: 'album-5', name: 'E', updatedAt: DateTime.timestamp(), assetCount: 1);
       final deviceAlbum = dbAlbum.copyWith(assetCount: 2);
 
-      when(
-        () => nativeSyncApi.getAssetsForAlbum('album-5'),
-      ).thenAnswer((_) async => [platformAsset('local-11')]);
+      when(() => nativeSyncApi.getAssetsForAlbum('album-5')).thenAnswer((_) async => [platformAsset('local-11')]);
       when(
         () => nativeSyncApi.hashAssets(['local-11'], allowNetworkAccess: true),
       ).thenAnswer((_) async => [HashResult(assetId: 'local-11', hash: 'cs-11')]);
@@ -333,9 +364,7 @@ void main() {
       final dbAlbum = LocalAlbum(id: 'album-7', name: 'G', updatedAt: DateTime.timestamp(), assetCount: 1);
       final deviceAlbum = dbAlbum.copyWith(assetCount: 1);
 
-      when(
-        () => nativeSyncApi.getAssetsForAlbum('album-7'),
-      ).thenAnswer((_) async => [platformAsset('local-12')]);
+      when(() => nativeSyncApi.getAssetsForAlbum('album-7')).thenAnswer((_) async => [platformAsset('local-12')]);
       when(
         () => nativeSyncApi.hashAssets(['local-12'], allowNetworkAccess: true),
       ).thenAnswer((_) async => [HashResult(assetId: 'local-12', hash: 'cs-12')]);

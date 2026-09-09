@@ -10,6 +10,7 @@ import 'package:image/image.dart' as img;
 import 'package:logging/logging.dart';
 import 'package:immich_mobile/infrastructure/db/asset_queries.dart';
 import 'package:immich_mobile/infrastructure/db/asset_writer.dart';
+import 'package:immich_mobile/services/gallery_sync.service.dart';
 import 'package:immich_mobile/infrastructure/db/gallery_schema.drift.dart';
 import 'package:immich_mobile/infrastructure/ml/document_classifier.dart';
 import 'package:immich_mobile/infrastructure/ml/face_detector.dart';
@@ -140,6 +141,10 @@ class MlWorkerService {
         _log.info('ML drain: processing $assetId (${queue.length} left in queue)');
         int facesFound = 0, labelsFound = 0, ocrChars = 0;
         String? freshOcrText;
+        // Set by any of the three scan actions below that actually ran, so
+        // the database push schedule learns this asset's row changed — see
+        // the markDirty call after the scans.
+        var wroteScan = false;
 
         // Resolved once per asset and reused by the face/OCR/label blocks
         // below: the row this checksum's scan writes are keyed by, and the
@@ -177,6 +182,7 @@ class MlWorkerService {
         // than forced into a shared body — only the gate/skip shape is shared.
         try {
           await _runIfUnscanned('face', row, (r) async {
+            wroteScan = true;
             final faces = await _faceDetector.detect(imageFile);
             await _embedder.ensureReady();
             for (final bbox in faces) {
@@ -197,6 +203,7 @@ class MlWorkerService {
 
         try {
           await _runIfUnscanned('ocr', row, (r) async {
+            wroteScan = true;
             freshOcrText = await _textRecognizer.recognize(imageFile);
             await _writer.setOcr(r.checksum, freshOcrText!);
             await _writer.markScanned(r.checksum, 'ocr');
@@ -208,6 +215,7 @@ class MlWorkerService {
 
         try {
           await _runIfUnscanned('label', row, (r) async {
+            wroteScan = true;
             final mlLabels = await _imageLabeler.label(imageFile);
             final ocrText = freshOcrText ?? r.ocrText;
             final docLabels = DocumentClassifier.classify(ocrText);
@@ -221,6 +229,13 @@ class MlWorkerService {
           _log.warning('Image labeling failed for $assetId', e, st);
         }
 
+        if (wroteScan) {
+          // Faces, OCR text and labels live only in the database, so they
+          // reach S3 solely through the next `.meta/s3immich.db.gz` push.
+          // Same bundled cadence as the upload service's own call: the
+          // background worker's scheduled flush does the actual upload.
+          await GallerySyncService.instance?.markDirty();
+        }
         _progressController.add(
           MlProgress(assetId: assetId, facesFound: facesFound, labelsFound: labelsFound, ocrChars: ocrChars),
         );
@@ -286,9 +301,10 @@ class MlWorkerService {
     // becomes its own brand-new, unclustered person — mirrors the
     // pre-rewrite `createPersonForFace` fallback.
     final personId = const Uuid().v4();
-    await _db.customStatement("INSERT INTO person (person_id, name, cover_face_id, is_confirmed) VALUES (?, '', '', 0)", [
-      personId,
-    ]);
+    await _db.customStatement(
+      "INSERT INTO person (person_id, name, cover_face_id, is_confirmed) VALUES (?, '', '', 0)",
+      [personId],
+    );
     await _db.customStatement('UPDATE gallery_face SET person_id = ? WHERE face_id = ?', [personId, faceId]);
     if (cropBytes != null) {
       await _uploadFaceThumbnail(personId, cropBytes);
@@ -312,6 +328,13 @@ class MlWorkerService {
   /// pre-rewrite `AssetFaceMlRepository.getEmbeddingsForSidecar` query,
   /// re-keyed by `checksum` (the new FK on `gallery_face`) instead of
   /// `asset_id`.
+  ///
+  /// Stamps `face_sidecar_key` onto the row via [AssetWriter.updateFields]
+  /// once the upload actually succeeds — `AssetWriter.deleteAsset` only ever
+  /// deletes the S3 keys it finds already stored on the row, so an object
+  /// this uploads but never records here would outlive the asset it belongs
+  /// to, orphaned in the bucket forever with nothing left that knows to
+  /// clean it up.
   Future<void> _uploadFaceSidecar(GalleryAssetEntityData row) async {
     try {
       final rows = await _db
@@ -332,7 +355,9 @@ class MlWorkerService {
         return {'faceId': r.data['face_id'] as String, 'embedding': floats.toList()};
       }).toList();
       final gzipped = gzip.encode(utf8.encode(jsonEncode(sidecarFaces)));
-      await _s3.putObject('.faces/${row.remoteKey}.json.gz', gzipped, contentType: 'application/json');
+      final sidecarKey = '.faces/${row.remoteKey}.json.gz';
+      await _s3.putObject(sidecarKey, gzipped, contentType: 'application/json');
+      await _writer.updateFields(row.checksum, {'face_sidecar_key': sidecarKey});
     } catch (e) {
       _log.warning('Face sidecar upload failed for ${row.remoteKey}', e);
     }
