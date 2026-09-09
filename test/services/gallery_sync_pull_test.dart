@@ -11,10 +11,13 @@ import 'package:immich_mobile/infrastructure/db/asset_writer.dart';
 import 'package:immich_mobile/infrastructure/db/gallery_fts.dart';
 import 'package:immich_mobile/infrastructure/db/gallery_schema.drift.dart';
 import 'package:immich_mobile/infrastructure/repositories/db.repository.dart';
+import 'package:immich_mobile/services/face_vector_hydration.service.dart';
 import 'package:immich_mobile/services/gallery_sync.service.dart';
 import 'package:immich_mobile/services/s3/s3_service.dart';
 
 class MockS3Service extends Mock implements S3Service {}
+
+class MockFaceVectorHydrationService extends Mock implements FaceVectorHydrationService {}
 
 const _remoteDbKey = '.meta/s3immich.db.gz';
 
@@ -23,6 +26,7 @@ void main() {
   late String tempDbPath;
   late Drift localDb;
   late MockS3Service s3;
+  late MockFaceVectorHydrationService hydration;
   late GallerySyncService service;
 
   setUp(() async {
@@ -34,12 +38,16 @@ void main() {
     await localDb.customStatement('PRAGMA foreign_keys = ON');
 
     s3 = MockS3Service();
+    hydration = MockFaceVectorHydrationService();
+    when(() => hydration.kick()).thenReturn(null);
+    FaceVectorHydrationService.instance = hydration;
     // These tests only exercise pull(), which never touches localDbPath (that's
     // push()'s file to upload) — a placeholder is fine here.
     service = GallerySyncService(localDb, s3, localDbPath: p.join(tempDir.path, 'unused_local.db'), tempDbPath: tempDbPath);
   });
 
   tearDown(() async {
+    FaceVectorHydrationService.instance = null;
     await localDb.close();
     await tempDir.delete(recursive: true);
   });
@@ -211,5 +219,34 @@ void main() {
     expect(outcome, PullOutcome.failed);
     final databases = await localDb.customSelect('PRAGMA database_list').get();
     expect(databases.map((r) => r.read<String>('name')), isNot(contains('remote')));
+  });
+
+  test('a unioned pull kicks face-vector hydration exactly once', () async {
+    final fixture = await seedRemote((w) => w.upsertAsset(const GalleryAssetDraft(checksum: 'h1')));
+    mockDownloadFrom(fixture);
+
+    final outcome = await service.pull();
+
+    expect(outcome, PullOutcome.unioned);
+    verify(() => hydration.kick()).called(1);
+  });
+
+  test('a noRemote pull does not kick hydration', () async {
+    final response = MinioResponse.bytes(Uint8List(0), 404);
+    when(() => s3.downloadAndDecompress(_remoteDbKey, any())).thenThrow(MinioS3Error('Not Found', null, response));
+
+    final outcome = await service.pull();
+
+    expect(outcome, PullOutcome.noRemote);
+    verifyNever(() => hydration.kick());
+  });
+
+  test('a failed pull does not kick hydration', () async {
+    when(() => s3.downloadAndDecompress(_remoteDbKey, any())).thenThrow(const SocketException('network blip'));
+
+    final outcome = await service.pull();
+
+    expect(outcome, PullOutcome.failed);
+    verifyNever(() => hydration.kick());
   });
 }

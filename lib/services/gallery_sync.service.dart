@@ -10,6 +10,7 @@ import 'package:immich_mobile/entities/store.entity.dart';
 import 'package:immich_mobile/domain/utils/event_stream.dart';
 import 'package:immich_mobile/infrastructure/db/asset_queries.dart';
 import 'package:immich_mobile/infrastructure/db/asset_writer.dart';
+import 'package:immich_mobile/services/face_vector_hydration.service.dart';
 import 'package:immich_mobile/services/s3/s3_service.dart';
 
 /// Outcome of [GallerySyncService.pull].
@@ -226,6 +227,12 @@ class GallerySyncService {
         }
 
         EventStream.shared.emit(const GalleryDataChangedEvent());
+        // The union may have adopted `gallery_face` rows flagged embedded
+        // whose vectors live only in `.faces/*.json.gz`. Hydration is a
+        // separate, paced sweep — non-blocking, idempotent — so pull()'s
+        // contract stays "download, union, return". Not kicked on noRemote
+        // (nothing to hydrate) or failed.
+        FaceVectorHydrationService.instance?.kick();
         return PullOutcome.unioned;
       } catch (_) {
         return PullOutcome.failed;
