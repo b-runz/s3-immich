@@ -490,10 +490,14 @@ void main() {
 
     test('kick() while a drain is running is a no-op, and stop() ends the drain', () async {
       await insertPerson('p1');
+      var fetches = 0;
       for (var i = 0; i < 5; i++) {
         await insertAsset('a$i', sidecarKey: '.faces/a$i.json.gz', sortTime: i);
         await insertFace('f$i', 'a$i', personId: 'p1');
-        when(() => s3.tryGetObject('.faces/a$i.json.gz')).thenAnswer((_) async => _sidecar({'f$i': _unit([1, 0, 0, 0])}));
+        when(() => s3.tryGetObject('.faces/a$i.json.gz')).thenAnswer((_) async {
+          fetches++;
+          return _sidecar({'f$i': _unit([1, 0, 0, 0])});
+        });
       }
 
       sut.kick();
@@ -510,7 +514,9 @@ void main() {
         }
       }
       expect(landed.length, lessThan(5));
-      verify(() => s3.tryGetObject(any())).called(lessThan(5));
+      // A counter, not verify(...).called(lessThan(5)): mocktail's verify fails
+      // outright on zero matching calls, and zero is the expected outcome here.
+      expect(fetches, lessThan(5));
     });
   });
 
