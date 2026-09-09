@@ -210,20 +210,33 @@ class AssetWriter {
 
   /// Records a successful S3 upload: the identity columns the upload just
   /// confirmed (`local_id`, `name`/`name_normalized`, `type`, `width`,
-  /// `height`, `duration_ms`, `is_favorite`, location), the object key
-  /// (`remote_key`), and backup bookkeeping (`backup_state`,
-  /// `backed_up_at_utc_ms`) — nothing else. Mirrors the pre-rewrite
-  /// `DriftBackupRepository.markAsBackedUp`, which only ever wrote a
-  /// `remote_asset_entity`/`remote_exif_entity` row with this same narrow
-  /// column set (see `git show 442babfa:lib/infrastructure/repositories/backup.repository.dart`).
+  /// `height`, `duration_ms`, `is_favorite`, location), every object key the
+  /// upload actually wrote (`remote_key`, `thumb_key`, `live_photo_key`), and
+  /// backup bookkeeping (`backup_state`, `backed_up_at_utc_ms`) — nothing
+  /// else. Mirrors the pre-rewrite `DriftBackupRepository.markAsBackedUp`,
+  /// which only ever wrote a `remote_asset_entity`/`remote_exif_entity` row
+  /// with this same narrow column set (see `git show 442babfa:lib/infrastructure/repositories/backup.repository.dart`).
+  ///
+  /// **`thumb_key`/`live_photo_key` must be recorded here, not left at their
+  /// empty default:** `AssetWriter.deleteAsset` only ever deletes the S3 keys
+  /// it finds already stored on the row — a key the upload wrote to S3 but
+  /// never stamped back onto `gallery_asset` is invisible to delete and
+  /// leaks forever. [draft] should carry `''` for either field only when
+  /// that particular upload genuinely never happened (no thumbnail data, not
+  /// a live photo), never merely because the caller forgot to pass it.
   ///
   /// Deliberately narrower than [upsertAsset]: a full [upsertAsset] call
-  /// would overwrite `ocr_text`/`camera_text`/scan bookkeeping with
-  /// [GalleryAssetDraft]'s defaults, silently erasing anything a scan or
-  /// local-discovery write already recorded for this checksum. Only
-  /// the columns actually passed on [draft] that this method lists are
-  /// touched — same `_upsertOwnedColumns` helper [upsertAsset] uses, just
-  /// with a smaller column set.
+  /// would overwrite `ocr_text`/`camera_text`/`face_sidecar_key`/scan
+  /// bookkeeping with [GalleryAssetDraft]'s defaults, silently erasing
+  /// anything a scan or local-discovery write already recorded for this
+  /// checksum. `face_sidecar_key` is deliberately absent from this method's
+  /// own column set for the same reason: the face sidecar is uploaded later,
+  /// by the ML pipeline once faces are known (see
+  /// `MlWorkerService._uploadFaceSidecar`, which records it via
+  /// [updateFields] instead), not at initial backup time. Only the columns
+  /// actually passed on [draft] that this method lists are touched — same
+  /// `_upsertOwnedColumns` helper [upsertAsset] uses, just with a smaller
+  /// column set.
   Future<void> recordBackup(GalleryAssetDraft draft) async {
     final columns = <String, Object?>{
       'checksum': draft.checksum,
@@ -232,6 +245,8 @@ class AssetWriter {
       'name_normalized': foldForSearch(draft.name),
       'type': draft.type.index,
       'remote_key': draft.remoteKey,
+      'thumb_key': draft.thumbKey,
+      'live_photo_key': draft.livePhotoKey,
       'width': draft.width,
       'height': draft.height,
       'duration_ms': draft.durationMs,

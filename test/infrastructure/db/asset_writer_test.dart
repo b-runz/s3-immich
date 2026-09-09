@@ -198,6 +198,56 @@ void main() {
     });
   });
 
+  group('recordBackup', () {
+    test('records thumb_key and live_photo_key so a later delete can find them', () async {
+      await writer.recordBackup(
+        const GalleryAssetDraft(
+          checksum: 'c-backup',
+          name: 'IMG_backup.jpg',
+          remoteKey: 'remote-backup',
+          thumbKey: '.thumbs/remote-backup',
+          livePhotoKey: 'remote-backup.mov',
+        ),
+      );
+
+      final row = await rowFor('c-backup');
+      expect(row.remoteKey, 'remote-backup');
+      expect(row.thumbKey, '.thumbs/remote-backup');
+      expect(row.livePhotoKey, 'remote-backup.mov');
+
+      final keys = await writer.deleteAsset('c-backup');
+      expect(
+        keys,
+        {'remote-backup', '.thumbs/remote-backup', 'remote-backup.mov'},
+        reason: 'a key recordBackup never stamps onto the row is invisible to deleteAsset and leaks in S3 forever',
+      );
+    });
+
+    test('an empty thumbKey/livePhotoKey (no thumbnail, not a live photo) leaves those columns empty', () async {
+      await writer.recordBackup(const GalleryAssetDraft(checksum: 'c-backup-2', remoteKey: 'remote-backup-2'));
+
+      final row = await rowFor('c-backup-2');
+      expect(row.thumbKey, '');
+      expect(row.livePhotoKey, '');
+    });
+
+    test('does not touch face_sidecar_key set by an earlier write', () async {
+      await writer.upsertAsset(
+        const GalleryAssetDraft(checksum: 'c-backup-3', faceSidecarKey: '.faces/remote-backup-3.json.gz'),
+      );
+
+      await writer.recordBackup(const GalleryAssetDraft(checksum: 'c-backup-3', remoteKey: 'remote-backup-3'));
+
+      final row = await rowFor('c-backup-3');
+      expect(
+        row.faceSidecarKey,
+        '.faces/remote-backup-3.json.gz',
+        reason: 'recordBackup is deliberately narrower than upsertAsset — the face sidecar is recorded later, by '
+            'the ML pipeline, not at initial backup time',
+      );
+    });
+  });
+
   group('deleteAsset', () {
     test('returns exactly the non-empty S3 keys and removes children and the FTS entry', () async {
       await writer.upsertAsset(
