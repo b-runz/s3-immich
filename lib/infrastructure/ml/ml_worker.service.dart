@@ -21,6 +21,7 @@ import 'package:immich_mobile/infrastructure/ml/label_embedder.dart';
 import 'package:immich_mobile/infrastructure/ml/person_clustering.dart';
 import 'package:immich_mobile/infrastructure/ml/text_recognizer.dart';
 import 'package:immich_mobile/infrastructure/repositories/db.repository.dart';
+import 'package:immich_mobile/services/face_vector_hydration.service.dart';
 import 'package:immich_mobile/services/s3/s3_service.dart';
 import 'package:uuid/uuid.dart';
 
@@ -180,25 +181,34 @@ class MlWorkerService {
         // is a lot more involved than OCR/label's (crop upload, person
         // matching, sidecar upload), so it's kept as its own closure rather
         // than forced into a shared body — only the gate/skip shape is shared.
-        try {
-          await _runIfUnscanned('face', row, (r) async {
-            wroteScan = true;
-            final faces = await _faceDetector.detect(imageFile);
-            await _embedder.ensureReady();
-            for (final bbox in faces) {
-              await _detectAndAssignFace(r, bbox, imageFile);
-            }
-            if (_embedder.isAvailable && faces.isNotEmpty) {
-              await _uploadFaceSidecar(r);
-            }
-            await _writer.markScanned(r.checksum, 'face');
-            facesFound = faces.length;
-          });
-          // If row/remote_key is missing the photo isn't uploaded yet —
-          // _runIfUnscanned skips entirely, so no scan row is recorded and
-          // the upload service re-enqueues it after backup completes.
-        } catch (e, st) {
-          _log.warning('Face detection failed for $assetId', e, st);
+        // While face-vector hydration is refilling `vectors` after a restore,
+        // `assignFace` would compare against an incomplete centroid set and
+        // could mint a permanent duplicate person. Defer the face kind only:
+        // `face_scanned_at_ms` stays 0, so the unscanned sweep re-enqueues
+        // this asset once hydration is done. OCR and labels proceed.
+        if (FaceVectorHydrationService.instance?.isRunning ?? false) {
+          _log.info('ML drain: deferring face scan for $assetId while face vectors hydrate');
+        } else {
+          try {
+            await _runIfUnscanned('face', row, (r) async {
+              wroteScan = true;
+              final faces = await _faceDetector.detect(imageFile);
+              await _embedder.ensureReady();
+              for (final bbox in faces) {
+                await _detectAndAssignFace(r, bbox, imageFile);
+              }
+              if (_embedder.isAvailable && faces.isNotEmpty) {
+                await _uploadFaceSidecar(r);
+              }
+              await _writer.markScanned(r.checksum, 'face');
+              facesFound = faces.length;
+            });
+            // If row/remote_key is missing the photo isn't uploaded yet —
+            // _runIfUnscanned skips entirely, so no scan row is recorded and
+            // the upload service re-enqueues it after backup completes.
+          } catch (e, st) {
+            _log.warning('Face detection failed for $assetId', e, st);
+          }
         }
 
         try {
