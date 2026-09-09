@@ -956,7 +956,7 @@ Add a new group to `test/services/face_vector_hydration_service_test.dart`, afte
       expect(warnings().where((m) => m.contains('skipping nokey')).length, 1);
     });
 
-    test('a sidecar omitting a claimed face id is fetched once, its present faces written, and not re-selected', () async {
+    test('a sidecar omitting a claimed face id is fetched once, nothing is written for that asset, and it is not re-selected', () async {
       await insertPerson('p1');
       await insertAsset('partial', sidecarKey: '.faces/partial.json.gz');
       await insertFace('f-present', 'partial', personId: 'p1');
@@ -968,10 +968,16 @@ Add a new group to `test/services/face_vector_hydration_service_test.dart`, afte
       await run();
 
       verify(() => s3.tryGetObject('.faces/partial.json.gz')).called(1);
-      expect(await vectors.faceEmbedding('f-present'), equals(v));
+      // The two writers disagree about this asset, so the whole asset is left
+      // alone — the face the sidecar does carry is not written either (spec §2:
+      // "Nothing is written to the database for them").
+      expect(await vectors.faceEmbedding('f-present'), isEmpty);
       expect(await vectors.faceEmbedding('f-absent'), isEmpty);
+      expect(await hasEmbeddingFlag('f-present'), isTrue);
       expect(await hasEmbeddingFlag('f-absent'), isTrue, reason: 'rows are left alone for a human to look at');
+      expect(await vectors.clusterCentroid('p1'), isEmpty, reason: 'no vector landed, so no centroid was touched');
       verifyNever(() => sync.markDirty());
+      expect(clustering.recomputed, isEmpty);
       expect(warnings().where((m) => m.contains('skipping partial')).length, 1);
     });
 
@@ -1009,16 +1015,53 @@ Add a new group to `test/services/face_vector_hydration_service_test.dart`, afte
   });
 ```
 
-- [ ] **Step 2: Run the tests**
+- [ ] **Step 2: Run the tests to verify which fail**
 
 Run: `flutter test test/services/face_vector_hydration_service_test.dart`
-Expected: PASS. The Task 3 code already implements these branches. If any test fails, fix the branch in `_hydrateAsset` / `_markAbsent` / `_skip` so the test's stated behaviour holds; do not weaken the test.
+Expected: the "sidecar omitting a claimed face id" test FAILS — Task 3's `_hydrateAsset` writes the faces the sidecar does contain before noticing one is missing. Every other new test PASSES against Task 3's code.
 
-- [ ] **Step 3: Commit**
+- [ ] **Step 3: Make the partial-sidecar path write nothing**
+
+In `lib/services/face_vector_hydration.service.dart`, replace the block in `_hydrateAsset` that runs from `final claimed = await _db` to the method's final `return _AssetOutcome.next;` with:
+
+```dart
+    final claimed = await _db
+        .customSelect(
+          'SELECT face_id, person_id FROM gallery_face WHERE checksum = ? AND has_embedding = 1',
+          variables: [Variable.withString(checksum)],
+        )
+        .get();
+
+    // Check the whole asset before writing any of it: if the sidecar omits a
+    // face the row claims is embedded, the two writers disagree and the asset
+    // is left exactly as it was — no vector, no centroid, no flag change.
+    final missing = claimed.map((r) => r.read<String>('face_id')).where((id) => !sidecar.containsKey(id)).toList();
+    if (missing.isNotEmpty) {
+      _skip(checksum, 'sidecar $sidecarKey omits ${missing.length} face id(s) the row claims are embedded');
+      return _AssetOutcome.next;
+    }
+
+    for (final row in claimed) {
+      final faceId = row.read<String>('face_id');
+      await _vectors.putFaceEmbedding(faceId, sidecar[faceId]!);
+      final personId = row.read<String>('person_id');
+      if (personId.isNotEmpty) {
+        touchedPersons.add(personId);
+      }
+    }
+    return _AssetOutcome.next;
+```
+
+- [ ] **Step 4: Run the tests to verify they pass**
+
+Run: `flutter test test/services/face_vector_hydration_service_test.dart`
+Expected: PASS, all groups. If any other test fails, fix the branch in `_hydrateAsset` / `_markAbsent` / `_skip` so the test's stated behaviour holds; do not weaken the test.
+
+- [ ] **Step 5: Commit**
 
 ```bash
 git add test/services/face_vector_hydration_service_test.dart lib/services/face_vector_hydration.service.dart
-git commit -m "test(faces): pin hydration failure semantics — absence, network error, skip set
+git commit -m "fix(faces): pin hydration failure semantics; write nothing for a sidecar that omits a claimed face
 
 Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>"
 ```
