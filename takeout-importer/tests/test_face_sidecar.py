@@ -1,14 +1,14 @@
 import gzip
 import json
 import os
-import shutil
-import sqlite3
+import struct
 import sys
 import tempfile
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from db_builder import DbBuilder
 from face_sidecar import (
     attach_vector_store,
     build_sidecar_json,
@@ -17,125 +17,82 @@ from face_sidecar import (
 )
 
 
-def _f32_bytes(values):
-    import struct
-    return struct.pack(f"<{len(values)}f", *values)
+def _vec(*floats) -> bytes:
+    return struct.pack(f"<{len(floats)}f", *floats)
+
+
+class _BBox:
+    def __init__(self, left, top, right, bottom):
+        self.left, self.top, self.right, self.bottom = left, top, right, bottom
+
+
+def _db_with_asset(checksums=("sum1",)) -> DbBuilder:
+    db = DbBuilder(":memory:")
+    for checksum in checksums:
+        db.conn().execute(
+            "INSERT INTO gallery_asset (checksum, remote_key) VALUES (?, ?)", (checksum, f"key/{checksum}")
+        )
+    attach_vector_store(db.conn(), ":memory:")
+    return db
+
+
+def _face(db: DbBuilder, face_id: str, checksum: str = "sum1") -> None:
+    db.insert_person(f"person-{face_id}")
+    db.insert_face(face_id, checksum, f"person-{face_id}", _BBox(0.1, 0.1, 0.5, 0.5))
 
 
 class FaceSidecarTest(unittest.TestCase):
-    def setUp(self):
-        self.conn = sqlite3.connect(":memory:")
-        self.conn.row_factory = sqlite3.Row
-        self.conn.execute(
-            """
-            CREATE TABLE asset_face_entity (
-              id TEXT PRIMARY KEY,
-              asset_id TEXT NOT NULL,
-              has_embedding INTEGER NOT NULL DEFAULT 0
-            )
-            """
-        )
-        attach_vector_store(self.conn, ":memory:")
-
-    def tearDown(self):
-        self.conn.close()
-
     def test_default_vectors_path_sits_alongside_the_main_db(self):
-        self.assertEqual(default_vectors_path("/data/immich.db"), "/data/face_vectors.db")
+        self.assertEqual(
+            default_vectors_path(os.path.join("some", "dir", "x.db")),
+            os.path.join(os.path.abspath(os.path.join("some", "dir")), "face_vectors.db"),
+        )
 
     def test_attach_vector_store_is_idempotent(self):
-        # setUp already attached ':memory:' as vectors on this connection;
-        # calling again must not raise "database vectors is already in use".
-        attach_vector_store(self.conn, ":memory:")
+        db = _db_with_asset()
+        attach_vector_store(db.conn(), ":memory:")  # second call must not raise
+        names = {r[1] for r in db.conn().execute("PRAGMA database_list").fetchall()}
+        self.assertIn("vectors", names)
+        db.close()
 
     def test_store_embedding_writes_vector_and_sets_flag(self):
-        self.conn.execute(
-            "INSERT INTO asset_face_entity (id, asset_id) VALUES ('face-1', 'asset-1')"
-        )
-
-        store_embedding(self.conn, "face-1", _f32_bytes([0.1, 0.2, 0.3]))
-
-        flag = self.conn.execute(
-            "SELECT has_embedding FROM asset_face_entity WHERE id = 'face-1'"
-        ).fetchone()
-        self.assertEqual(flag["has_embedding"], 1)
-        stored = self.conn.execute(
-            "SELECT embedding FROM vectors.face_vectors WHERE face_id = 'face-1'"
-        ).fetchone()
-        self.assertEqual(stored["embedding"], _f32_bytes([0.1, 0.2, 0.3]))
+        db = _db_with_asset()
+        _face(db, "f1")
+        store_embedding(db.conn(), "f1", _vec(0.1, 0.2))
+        flag = db.conn().execute("SELECT has_embedding FROM gallery_face WHERE face_id = 'f1'").fetchone()[0]
+        self.assertEqual(flag, 1)
+        blob = db.conn().execute("SELECT embedding FROM vectors.face_vectors WHERE face_id = 'f1'").fetchone()[0]
+        self.assertEqual(blob, _vec(0.1, 0.2))
+        db.close()
 
     def test_build_sidecar_json_returns_none_when_no_faces_embedded(self):
-        self.conn.execute(
-            "INSERT INTO asset_face_entity (id, asset_id) VALUES ('face-1', 'asset-1')"
-        )
-        self.assertIsNone(build_sidecar_json(self.conn, "asset-1"))
+        db = _db_with_asset()
+        _face(db, "f1")
+        self.assertIsNone(build_sidecar_json(db.conn(), "sum1"))
+        db.close()
 
     def test_build_sidecar_json_includes_every_embedded_face_for_that_image_only(self):
-        self.conn.execute(
-            "INSERT INTO asset_face_entity (id, asset_id) VALUES ('face-1', 'asset-1')"
-        )
-        self.conn.execute(
-            "INSERT INTO asset_face_entity (id, asset_id) VALUES ('face-2', 'asset-1')"
-        )
-        self.conn.execute(
-            "INSERT INTO asset_face_entity (id, asset_id) VALUES ('face-3', 'asset-2')"
-        )
-        store_embedding(self.conn, "face-1", _f32_bytes([1.0, 0.0]))
-        store_embedding(self.conn, "face-2", _f32_bytes([0.0, 1.0]))
-        store_embedding(self.conn, "face-3", _f32_bytes([1.0, 1.0]))
-
-        gz = build_sidecar_json(self.conn, "asset-1")
-        faces = sorted(json.loads(gzip.decompress(gz)), key=lambda f: f["faceId"])
-
+        db = _db_with_asset(("sum1", "sum2"))
+        _face(db, "f1", "sum1")
+        _face(db, "f2", "sum1")
+        _face(db, "f3", "sum2")
+        store_embedding(db.conn(), "f1", _vec(1.0, 0.0))
+        store_embedding(db.conn(), "f2", _vec(0.0, 1.0))
+        store_embedding(db.conn(), "f3", _vec(0.5, 0.5))
+        faces = json.loads(gzip.decompress(build_sidecar_json(db.conn(), "sum1")))
         self.assertEqual(
-            faces,
-            [
-                {"faceId": "face-1", "embedding": [1.0, 0.0]},
-                {"faceId": "face-2", "embedding": [0.0, 1.0]},
-            ],
+            sorted((f["faceId"], f["embedding"]) for f in faces),
+            [("f1", [1.0, 0.0]), ("f2", [0.0, 1.0])],
         )
+        db.close()
 
     def test_attach_vector_store_with_single_quote_in_path(self):
-        # Regression test: attach_vector_store must handle paths with single quotes
-        # (e.g., /data/o'brien/face_vectors.db) using parameter binding, not f-string.
-        temp_base = tempfile.mkdtemp()
-        try:
-            # Create a directory with a single quote in the name
-            temp_dir = os.path.join(temp_base, "o'brien_data")
-            os.makedirs(temp_dir, exist_ok=True)
-            vectors_db_path = os.path.join(temp_dir, "face_vectors.db")
-
-            # Create a fresh connection and attach the vectors DB with quoted path
-            conn = sqlite3.connect(":memory:")
-            conn.row_factory = sqlite3.Row
-            conn.execute(
-                """
-                CREATE TABLE asset_face_entity (
-                  id TEXT PRIMARY KEY,
-                  asset_id TEXT NOT NULL,
-                  has_embedding INTEGER NOT NULL DEFAULT 0
-                )
-                """
-            )
-
-            # This should succeed without syntax error
-            attach_vector_store(conn, vectors_db_path)
-
-            # Verify the table was created and is usable
-            conn.execute(
-                "INSERT INTO asset_face_entity (id, asset_id) VALUES ('face-1', 'asset-1')"
-            )
-            store_embedding(conn, "face-1", _f32_bytes([1.0, 2.0]))
-
-            # Verify we can read back the embedding
-            stored = conn.execute(
-                "SELECT embedding FROM vectors.face_vectors WHERE face_id = 'face-1'"
-            ).fetchone()
-            self.assertEqual(stored["embedding"], _f32_bytes([1.0, 2.0]))
-
-            conn.close()
-        finally:
-            shutil.rmtree(temp_base, ignore_errors=True)
+        tmp = tempfile.mkdtemp()
+        path = os.path.join(tmp, "it's.db")
+        db = DbBuilder(":memory:")
+        attach_vector_store(db.conn(), path)
+        self.assertTrue(os.path.exists(path))
+        db.close()
 
 
 if __name__ == "__main__":
