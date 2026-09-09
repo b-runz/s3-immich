@@ -1,155 +1,97 @@
-"""Face clustering using DBSCAN on MobileFaceNet cosine embeddings.
+"""Face clustering with stable person ids.
 
-Reads asset_face_entity rows with face_embedding set, clusters them, then
-writes new person_entity rows (one per cluster) and updates asset_face_entity
-to point each face at its new cluster person.  Orphaned person rows are purged.
+Runs once per import over every embedded face (DBSCAN, cosine distance,
+min_samples=1 so every face lands in some cluster). The one rule that
+matters: a cluster is named by the *existing* person_id of its central face
+— the member with the smallest mean cosine distance to the others — never
+by a freshly minted UUID. The pipeline has already queued that face's crop
+at .thumbs/faces/{person_id}.jpg, so the survivor's cover exists without
+renaming anything, and the ids the phone later sees never churn. See the
+unified-asset-model spec's "Person ids are stable" section.
 """
+
+from __future__ import annotations
 
 import sqlite3
 import uuid
-from datetime import datetime, timezone
 
 import numpy as np
 
-from face_sidecar import attach_vector_store, default_vectors_path
+
+def _surviving_person_ids(conn: sqlite3.Connection) -> set[str]:
+    rows = conn.execute("SELECT DISTINCT person_id FROM gallery_face WHERE person_id != ''").fetchall()
+    return {r[0] for r in rows}
 
 
-def _now_iso() -> str:
-    return datetime.now(tz=timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.000Z')
+def cluster_faces(conn: sqlite3.Connection, threshold: float = 0.40) -> set[str]:
+    """Cluster every face that has a vector in the attached `vectors` store,
+    re-point faces at their cluster's person, delete person rows nothing
+    references any more, and return the set of person ids still in use.
 
-
-def cluster_faces(db_path: str, threshold: float = 0.40, vectors_path: str | None = None) -> None:
-    """Cluster all faces in the DB and rewrite person_entity / asset_face_entity.
-
-    Parameters
-    ----------
-    db_path:      path to the SQLite DB file
-    threshold:    DBSCAN eps in cosine distance units (0 = identical, 1 = orthogonal)
-    vectors_path: path to the local-only face_vectors.db; defaults to a file
-                  named face_vectors.db alongside db_path.
+    `conn` must already have the vector store ATTACHed as `vectors`
+    (face_sidecar.attach_vector_store). `threshold` is DBSCAN eps in cosine
+    distance (0 = identical, 1 = orthogonal).
     """
     try:
         from sklearn.cluster import DBSCAN
     except ImportError as exc:
-        raise ImportError(
-            "scikit-learn is not installed. "
-            "Install it with: pip install scikit-learn>=1.4"
-        ) from exc
+        raise ImportError("scikit-learn is not installed. Install it with: pip install scikit-learn>=1.4") from exc
 
-    conn = sqlite3.connect(db_path)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys = ON")
-    conn.execute("PRAGMA journal_mode = WAL")
-    attach_vector_store(conn, vectors_path or default_vectors_path(db_path))
-
-    # ── 1. Load all faces that have embeddings ─────────────────────────────
     rows = conn.execute(
         """
-        SELECT f.id AS id, f.person_id AS person_id, v.embedding AS face_embedding
-        FROM asset_face_entity f
-        JOIN vectors.face_vectors v ON v.face_id = f.id
+        SELECT f.face_id AS face_id, f.person_id AS person_id, v.embedding AS embedding
+        FROM gallery_face f
+        JOIN vectors.face_vectors v ON v.face_id = f.face_id
+        ORDER BY f.face_id
         """
     ).fetchall()
 
     if not rows:
-        print("cluster_faces: no embedded faces found — nothing to cluster.")
-        conn.close()
-        return
+        print("cluster_faces: no embedded faces found - nothing to cluster.")
+        return _surviving_person_ids(conn)
 
-    face_ids    = [r["id"]           for r in rows]
-    person_ids  = [r["person_id"]    for r in rows]
-    embeddings  = [
-        np.frombuffer(r["face_embedding"], dtype=np.float32)
-        for r in rows
-    ]
-
-    X = np.stack(embeddings)  # shape [N, 512]
+    face_ids = [r["face_id"] for r in rows]
+    person_ids = [r["person_id"] for r in rows]
+    X = np.stack([np.frombuffer(r["embedding"], dtype=np.float32) for r in rows])
 
     print(f"cluster_faces: clustering {len(face_ids)} faces (eps={threshold})...")
+    labels = DBSCAN(metric="cosine", eps=threshold, min_samples=1, n_jobs=-1).fit_predict(X)
 
-    # ── 2. DBSCAN with cosine metric ───────────────────────────────────────
-    labels = DBSCAN(
-        metric="cosine",
-        eps=threshold,
-        min_samples=1,
-        n_jobs=-1,
-    ).fit_predict(X)
-
-    unique_labels = sorted(set(labels))
-    print(f"cluster_faces: {len(unique_labels)} clusters found.")
-
-    now = _now_iso()
-
-    # ── 3. Build clusters and pick central face ────────────────────────────
-    # cluster_label -> list of indices into face_ids / embeddings
     clusters: dict[int, list[int]] = {}
     for idx, lbl in enumerate(labels):
-        clusters.setdefault(lbl, []).append(idx)
+        clusters.setdefault(int(lbl), []).append(idx)
 
-    # ── 4. Insert new person rows and collect face→new_person mapping ──────
-    face_to_new_person: dict[str, str] = {}  # face_id -> new person UUID
-
-    for lbl, indices in clusters.items():
-        new_person_id = str(uuid.uuid4())
-
+    face_to_person: dict[str, str] = {}
+    for indices in clusters.values():
         if len(indices) == 1:
             central_idx = indices[0]
         else:
-            # Pick face with smallest mean cosine distance to all cluster members
-            cluster_vecs = X[indices]  # [k, 512]
-            # cosine distance = 1 - dot(a, b) for L2-normed vectors
-            # dot product matrix [k, k]
-            dot = cluster_vecs @ cluster_vecs.T
-            # clamp to [0, 2] to avoid numerical noise outside [−1, 1] cosine range
-            cos_dist = np.clip(1.0 - dot, 0.0, 2.0)
-            mean_dist = cos_dist.mean(axis=1)  # [k]
-            central_local = int(np.argmin(mean_dist))
-            central_idx = indices[central_local]
+            vecs = X[indices]
+            cos_dist = np.clip(1.0 - vecs @ vecs.T, 0.0, 2.0)
+            central_idx = indices[int(np.argmin(cos_dist.mean(axis=1)))]
 
-        # face_asset_id for person_entity is the old person_id of the central face
-        # stored as "faces/{person_id}.jpg"
-        central_old_person_id = person_ids[central_idx]
-        face_asset_id = (
-            f"faces/{central_old_person_id}.jpg"
-            if central_old_person_id
-            else None
-        )
-
-        conn.execute(
-            """
-            INSERT OR IGNORE INTO person_entity
-              (id, created_at, updated_at, owner_id, name,
-               face_asset_id, is_favorite, is_hidden)
-            VALUES (?, ?, ?, 'local-user', '', ?, 0, 0)
-            """,
-            (new_person_id, now, now, face_asset_id),
-        )
-
+        cluster_person = person_ids[central_idx]
+        if not cluster_person:
+            # A face inserted without a person (not the pipeline's doing, but
+            # cheap to be safe about): mint once, here, and keep it.
+            cluster_person = str(uuid.uuid4())
+            conn.execute(
+                "INSERT OR IGNORE INTO person (person_id, name, cover_face_id, is_confirmed) VALUES (?, '', '', 0)",
+                (cluster_person,),
+            )
         for idx in indices:
-            face_to_new_person[face_ids[idx]] = new_person_id
+            face_to_person[face_ids[idx]] = cluster_person
 
-    # ── 5. Update asset_face_entity with new person assignments ───────────
-    # Batch into executemany for performance
     conn.executemany(
-        "UPDATE asset_face_entity SET person_id = ? WHERE id = ?",
-        [(new_pid, fid) for fid, new_pid in face_to_new_person.items()],
+        "UPDATE gallery_face SET person_id = ? WHERE face_id = ?",
+        [(pid, fid) for fid, pid in face_to_person.items()],
     )
-
-    # ── 6. Delete orphaned person_entity rows ─────────────────────────────
     conn.execute(
-        """
-        DELETE FROM person_entity
-        WHERE id NOT IN (
-            SELECT DISTINCT person_id FROM asset_face_entity
-            WHERE person_id IS NOT NULL
-        )
-        """
+        "DELETE FROM person WHERE person_id NOT IN (SELECT DISTINCT person_id FROM gallery_face)"
     )
-
     conn.commit()
-    conn.close()
 
-    print(
-        f"cluster_faces: done — {len(face_to_new_person)} faces reassigned "
-        f"across {len(unique_labels)} clusters."
-    )
+    surviving = _surviving_person_ids(conn)
+    print(f"cluster_faces: done - {len(face_to_person)} faces across {len(clusters)} clusters, "
+          f"{len(surviving)} people remain.")
+    return surviving
