@@ -200,4 +200,49 @@ void main() {
       expect(centroidAfterSecond[i], closeTo(expected[i], 1e-6));
     }
   });
+
+  group('recomputeCentroid', () {
+    test('writes the L2-normalised mean of every member vector', () async {
+      await insertAsset('c1');
+      await insertAsset('c2');
+      await db.customStatement("INSERT INTO person (person_id, name, cover_face_id, is_confirmed) VALUES ('p1', '', '', 0)");
+      await insertFaceRow('face-1', 'c1', personId: 'p1');
+      await insertFaceRow('face-2', 'c2', personId: 'p1');
+      await vectors.putFaceEmbedding('face-1', _unit([1, 0, 0, 0]));
+      await vectors.putFaceEmbedding('face-2', _unit([0, 1, 0, 0]));
+
+      await clustering.recomputeCentroid('p1');
+
+      final centroid = await vectors.clusterCentroid('p1');
+      final expected = _unit([0.5, 0.5, 0, 0]);
+      expect(centroid.length, 4);
+      for (var i = 0; i < 4; i++) {
+        expect(centroid[i], closeTo(expected[i], 1e-6));
+      }
+    });
+
+    test('skips members with no stored vector yet and averages the rest', () async {
+      await insertAsset('c1');
+      await insertAsset('c2');
+      await db.customStatement("INSERT INTO person (person_id, name, cover_face_id, is_confirmed) VALUES ('p2', '', '', 0)");
+      await insertFaceRow('face-has', 'c1', personId: 'p2');
+      await insertFaceRow('face-missing', 'c2', personId: 'p2');
+      await vectors.putFaceEmbedding('face-has', _unit([0, 0, 1, 0]));
+
+      await clustering.recomputeCentroid('p2');
+
+      final centroid = await vectors.clusterCentroid('p2');
+      expect(centroid, equals(_unit([0, 0, 1, 0])));
+    });
+
+    test('a person with no member vectors at all leaves no centroid behind', () async {
+      await insertAsset('c1');
+      await db.customStatement("INSERT INTO person (person_id, name, cover_face_id, is_confirmed) VALUES ('p3', '', '', 0)");
+      await insertFaceRow('face-none', 'c1', personId: 'p3');
+
+      await clustering.recomputeCentroid('p3');
+
+      expect(await vectors.clusterCentroid('p3'), isEmpty);
+    });
+  });
 }

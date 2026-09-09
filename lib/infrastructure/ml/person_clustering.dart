@@ -96,13 +96,20 @@ class PersonClustering {
     // centroid from every member's embedding rather than folding the new
     // one in incrementally — see Task 11's ambiguity resolution #2.
     if (bestPersonId != null && winningPersonId == bestPersonId) {
-      await _recomputeCentroid(winningPersonId);
+      await recomputeCentroid(winningPersonId);
     }
 
     return winningPersonId;
   }
 
-  Future<void> _recomputeCentroid(String personId) async {
+  /// Rewrites [personId]'s row in `vectors.cluster_centroids` as the
+  /// L2-normalised mean of every member face's stored vector, skipping
+  /// members whose vector has not landed yet. Public because face-vector
+  /// hydration (`FaceVectorHydrationService`) recomputes centroids batch by
+  /// batch with exactly this definition — one meaning of "centroid" for both
+  /// live clustering and a restore. A person with no member vectors is left
+  /// without a centroid rather than given a zero vector.
+  Future<void> recomputeCentroid(String personId) async {
     final memberRows = await _db.customSelect(
       'SELECT face_id FROM gallery_face WHERE person_id = ?',
       variables: [Variable.withString(personId)],
