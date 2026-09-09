@@ -393,7 +393,7 @@ void main() {
   });
 
   group('skip set', () {
-    test('an asset with an empty face_sidecar_key is logged once and never fetched or re-selected', () async {
+    test('an asset with an empty face_sidecar_key is never fetched and is counted once per drain at warning', () async {
       await insertAsset('nokey', sidecarKey: '');
       await insertFace('f-nokey', 'nokey');
 
@@ -402,7 +402,8 @@ void main() {
 
       verifyNever(() => s3.getObject(any()));
       expect(await hasEmbeddingFlag('f-nokey'), isTrue);
-      expect(warnings().where((m) => m.contains('skipping nokey')).length, 1);
+      // The count is reported per drain, not per process: two drains, two lines.
+      expect(warnings().where((m) => m.contains('no face_sidecar_key')).length, 2);
     });
 
     test('a sidecar omitting a claimed face id is fetched once, nothing is written for that asset, and it is not re-selected', () async {

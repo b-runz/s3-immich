@@ -130,6 +130,7 @@ void main() {
 
       // Two missing faces on one asset still yield exactly one row for it.
       expect(rows, [('c-missing', '.faces/a.json.gz')]);
+      expect(await store.countAssetsMissingVectors(), rows.length);
     });
 
     test('orders newest sort_time_utc_ms first and honours the limit', () async {
@@ -145,13 +146,17 @@ void main() {
       expect(rows.map((r) => r.$1).toList(), ['new', 'mid']);
     });
 
-    test('an asset with an empty face_sidecar_key is still returned — the caller decides what to do with it', () async {
+    test('an asset with an empty face_sidecar_key is excluded and counted separately', () async {
       await insertAssetWithKey('no-key', faceSidecarKey: '');
       await insertFace(faceId: 'f-nokey', checksum: 'no-key', hasEmbedding: true);
 
       final rows = await store.assetsMissingVectors(10);
 
-      expect(rows, [('no-key', '')]);
+      // Nothing to fetch for it, so it must not crowd out real work; the
+      // drain reports the count once instead of walking these rows.
+      expect(rows, isEmpty);
+      expect(await store.countAssetsMissingVectors(), 0);
+      expect(await store.countAssetsWithoutSidecarKey(), 1);
     });
   });
 

@@ -81,10 +81,11 @@ class VectorStore {
   /// `gallery_asset` with at least one `gallery_face` flagged
   /// `has_embedding = 1` that has no row in `vectors.face_vectors`, newest
   /// first, one row per asset regardless of how many faces are missing.
-  /// Returns the row's own `face_sidecar_key` (possibly `''`) rather than
-  /// deriving it from `remote_key`: both writers stamp the column only once
-  /// the object is actually in the bucket, so the column is the truth about
-  /// what exists. See
+  /// Returns the row's own `face_sidecar_key` rather than deriving it from
+  /// `remote_key`: both writers stamp the column only once the object is
+  /// actually in the bucket, so the column is the truth about what exists.
+  /// Rows with no key at all are excluded here — there is nothing to fetch
+  /// for them — and counted by [countAssetsWithoutSidecarKey] instead. See
   /// `docs/superpowers/specs/2026-09-09-face-vector-hydration-design.md`,
   /// section 2.
   Future<List<(String checksum, String faceSidecarKey)>> assetsMissingVectors(int limit) async {
@@ -92,7 +93,8 @@ class VectorStore {
       '''
       SELECT a.checksum AS checksum, a.face_sidecar_key AS face_sidecar_key
         FROM gallery_asset a
-       WHERE EXISTS (
+       WHERE a.face_sidecar_key != ''
+         AND EXISTS (
                SELECT 1 FROM gallery_face f
                 WHERE f.checksum = a.checksum
                   AND f.has_embedding = 1
@@ -103,6 +105,33 @@ class VectorStore {
       variables: [Variable.withInt(limit)],
     ).get();
     return rows.map((r) => (r.read<String>('checksum'), r.read<String>('face_sidecar_key'))).toList();
+  }
+
+  /// How many assets [assetsMissingVectors] would still hand out, unlimited —
+  /// so the hydration drain can log the remaining total once per drain.
+  Future<int> countAssetsMissingVectors() async {
+    final rows = await _db.customSelect('''
+      SELECT COUNT(*) AS n FROM gallery_asset a
+       WHERE a.face_sidecar_key != ''
+         AND EXISTS (
+               SELECT 1 FROM gallery_face f
+                WHERE f.checksum = a.checksum
+                  AND f.has_embedding = 1
+                  AND NOT EXISTS (SELECT 1 FROM vectors.face_vectors v WHERE v.face_id = f.face_id))
+      ''').get();
+    return rows.single.read<int>('n');
+  }
+
+  /// How many assets have a face flagged embedded but no `face_sidecar_key` —
+  /// a sidecar upload that failed after `assignFace` set the flag. Hydration
+  /// cannot fetch these; it logs the count once per drain instead of walking them.
+  Future<int> countAssetsWithoutSidecarKey() async {
+    final rows = await _db.customSelect('''
+      SELECT COUNT(*) AS n FROM gallery_asset a
+       WHERE a.face_sidecar_key = ''
+         AND EXISTS (SELECT 1 FROM gallery_face f WHERE f.checksum = a.checksum AND f.has_embedding = 1)
+      ''').get();
+    return rows.single.read<int>('n');
   }
 
   Future<Float32List> _embedding(String table, String idColumn, String id) async {

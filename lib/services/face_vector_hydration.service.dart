@@ -56,8 +56,8 @@ class FaceVectorHydrationService {
 
   bool _running = false;
 
-  /// Checksums the selection query would return forever (no sidecar key,
-  /// undecodable sidecar, sidecar omitting a claimed face id). Held for the
+  /// Checksums the selection query would return forever (undecodable
+  /// sidecar, sidecar omitting a claimed face id). Held for the
   /// lifetime of the process only — a restart retries them, which is cheap
   /// and correct if the bucket has been repaired since. Nothing is written
   /// to the database for them.
@@ -102,6 +102,20 @@ class FaceVectorHydrationService {
     try {
       _log.info('Face vector hydration: drain started');
       _consecutiveAbsences = 0;
+
+      final missing = await _vectors.countAssetsMissingVectors();
+      _log.info('Face vector hydration: $missing asset(s) missing vectors');
+      // Faces flagged embedded whose sidecar upload failed after assignFace
+      // set the flag. The selection query excludes them, so this count is the
+      // only report of them; once per drain, not once per row.
+      final keyless = await _vectors.countAssetsWithoutSidecarKey();
+      if (keyless != 0) {
+        _log.warning(
+          'Face vector hydration: $keyless asset(s) have embedded faces but no face_sidecar_key; '
+          'they cannot be hydrated',
+        );
+      }
+
       var batches = 0;
       while (_running) {
         final batch = await _selectBatch();
@@ -162,7 +176,11 @@ class FaceVectorHydrationService {
         } else if (outcome == _AssetOutcome.next) {
           _consecutiveAbsences = 0;
         }
-        await Future<void>.delayed(yieldInterval);
+        // Only pace behind work that actually hit the network; a skip costs
+        // nothing to yield for and would just slow the batch down.
+        if (outcome == _AssetOutcome.next || outcome == _AssetOutcome.absent) {
+          await Future<void>.delayed(yieldInterval);
+        }
       }
     } finally {
       for (final personId in touchedPersons) {
@@ -176,11 +194,6 @@ class FaceVectorHydrationService {
   }
 
   Future<_AssetOutcome> _hydrateAsset(String checksum, String sidecarKey, Set<String> touchedPersons) async {
-    if (sidecarKey.isEmpty) {
-      _skip(checksum, 'has faces flagged embedded but no face_sidecar_key');
-      return _AssetOutcome.next;
-    }
-
     List<int>? bytes;
     try {
       bytes = await _s3.getObject(sidecarKey);
@@ -206,7 +219,7 @@ class FaceVectorHydrationService {
       sidecar = _decodeSidecar(bytes);
     } catch (e) {
       _skip(checksum, 'sidecar $sidecarKey could not be decoded: $e');
-      return _AssetOutcome.next;
+      return _AssetOutcome.skipped;
     }
 
     final claimed = await _db
@@ -222,7 +235,7 @@ class FaceVectorHydrationService {
     final missing = claimed.map((r) => r.read<String>('face_id')).where((id) => !sidecar.containsKey(id)).toList();
     if (missing.isNotEmpty) {
       _skip(checksum, 'sidecar $sidecarKey omits ${missing.length} face id(s) the row claims are embedded');
-      return _AssetOutcome.next;
+      return _AssetOutcome.skipped;
     }
 
     for (final row in claimed) {
@@ -291,4 +304,4 @@ class FaceVectorHydrationService {
   }
 }
 
-enum _AssetOutcome { next, absent, endDrain }
+enum _AssetOutcome { next, absent, skipped, endDrain }
