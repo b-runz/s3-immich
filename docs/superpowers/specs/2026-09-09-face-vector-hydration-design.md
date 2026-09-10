@@ -69,7 +69,10 @@ hydration has no file and no queue). The only new edge between them is one call:
   interrupted by a previous app kill resumes without waiting for the network round-trip.
 - `backgroundSyncNativeEntrypoint` calls `attachVectors` (the prerequisite fix above, with the same
   `face_vectors.sqlite` path `main.dart` uses), registers the service instance, and `_backgroundLoop`
-  calls `kick()` after its pull. `_handleCleanup` calls `stop()` alongside the ML worker's stop.
+  calls `kick()` at the start of the cycle, before the unscanned ML sweep is launched — so the sweep
+  sees `isRunning` and defers its face scans (section 5), and so the drain gets the whole cycle rather
+  than whatever is left after backup. The kick is skipped when `S3Service.isConfigured` is false.
+  `_handleCleanup` calls `stop()` alongside the ML worker's stop.
 
 `kick()` is non-blocking and idempotent: if a drain is running it returns; otherwise it starts one
 with `unawaited(_drain())`, the same shape as `MlWorkerService.start()`. `stop()` clears the running
@@ -111,13 +114,19 @@ The key is always read off the row. It is never derived from `remote_key` by con
 (`MlWorkerService._uploadFaceSidecar` and the importer) stamp `face_sidecar_key` only once the object
 is actually in the bucket, so the column is the truth about what exists.
 
+**`face_sidecar_key = ''` with a face flagged `has_embedding = 1`** is excluded by the query itself
+(`WHERE a.face_sidecar_key != ''`) rather than skipped row by row: there is nothing to fetch for it,
+so it must not cost a selection slot, a yield or a per-row warning. `MlWorkerService._uploadFaceSidecar`
+does produce these rows — it swallows a failed upload after `assignFace` has already set the flag — so
+they are common, not a writer bug. `VectorStore.countAssetsWithoutSidecarKey` counts them and the
+drain logs the total once per drain at `warning`, alongside `countAssetsMissingVectors`'s remaining
+total at `info`.
+
 **Rows the query would return forever** are held in an in-memory `_skipped` set of checksums for the
 lifetime of the process, logged once each at `warning`, and excluded from later selections by the
 drain (filtered in Dart after the query, which simply over-fetches by the skip count). Nothing is
-written to the database for them. The three cases:
+written to the database for them. The two cases:
 
-- `face_sidecar_key = ''` with a face flagged `has_embedding = 1`: a writer bug or a pre-rewrite row;
-  the importer and the ML worker never produce it.
 - A sidecar that decodes fine but does not contain a face id the row claims is embedded: the two
   writers disagree; leave the row alone and let a human look.
 - A sidecar that fails to decompress or parse.
@@ -129,14 +138,21 @@ Re-running with nothing missing costs one indexed query and does nothing else.
 
 ### 3. Failure semantics
 
-The sweep uses `S3Service.tryGetObject`, which already draws the line this design needs: it returns
-`null` only for the 404 family (`NoSuchKey`, `NoSuchBucket`, bare 404) and throws for everything else.
-`403` is treated the same as 404 here, matching `GallerySyncService.handleFetchFailure`'s "proven
-absence" contract. `tryGetObject` does not currently return `null` on 403; the drain checks the
-`MinioS3Error` status itself for that one code.
+The sweep calls `S3Service.getObject` and classifies the `MinioS3Error` itself, deliberately more
+narrowly than `S3Service.tryGetObject` or `GallerySyncService.handleFetchFailure`: **only a bare HTTP
+404 or an S3 error code of `NoSuchKey` proves the object is absent.** `NoSuchBucket` (even when it
+arrives with a 404 status) and every 403 — `AccessDenied`, `InvalidAccessKeyId`,
+`SignatureDoesNotMatch` — describe the bucket or the credentials, not the object, and end the drain
+without writing anything. Treating them as absence would clear `has_embedding` across the whole
+library on a stale access key and push that snapshot to S3. As a second guard, `maxConsecutiveAbsences
+= 10` proven absences in a row within one drain log at `severe` and end it: a run that long means the
+bucket or the credentials are more likely wrong than the library is. The absences already recorded
+stay recorded — each was individually proven — and the next kick re-selects whatever is left.
 
-- **Proven absence (404/403).** The bucket has shown the claim `has_embedding = 1` to be false for
-  every face on that asset. Write `UPDATE gallery_face SET has_embedding = 0 WHERE checksum = ?` and
+- **Proven absence (bare 404 or `NoSuchKey`).** The bucket has shown the claim `has_embedding = 1` to
+  be false for every face on that asset that has no local vector. Write
+  `UPDATE gallery_face SET has_embedding = 0 WHERE checksum = ?` (skipping faces that do have a row in
+  `vectors.face_vectors` — for those the flag is true regardless of the sidecar) and
   `GallerySyncService.instance?.markDirty()` so the correction rides the next bundled push. Rationale: S3 is authoritative in every
   case (rewrite rule 7); leaving the flag at 1 would re-select the asset on every kick forever, and the
   in-memory skip set is the wrong tool for a fact that should outlive the process. The faces keep their
