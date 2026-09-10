@@ -191,9 +191,11 @@ class S3Service {
   /// [getObject] throws for both, which is a trap for any caller that has a
   /// safe default for a missing object: applying that default to a network
   /// blip, a 5xx or a timeout treats an unreachable bucket as an empty one.
-  /// `.meta/db-status.json` is exactly such a caller — a missing status file
-  /// means "fresh bucket, nothing to lose", so a transient failure must not
-  /// look like one. Only the 404 family returns null; everything else throws.
+  /// A missing `.meta/db-status.json` is exactly this kind of case for
+  /// whoever reads it — the browser viewer, not this app, which only ever
+  /// writes it — where "fresh bucket, nothing to lose" must not be confused
+  /// with a transient failure. Only the 404 family returns null; everything
+  /// else throws.
   Future<List<int>?> tryGetObject(String s3Key) async {
     try {
       return await getObject(s3Key);

@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:drift/drift.dart' hide isNotNull;
@@ -41,6 +42,9 @@ void main() {
     // Default: no S3 call is expected to succeed unless a test stubs it —
     // registering a fallback value keeps mocktail happy about `any()`.
     when(() => s3.uploadFileGzipped(any(), any())).thenAnswer((_) async {});
+    when(
+      () => s3.putObject(any(), any(), contentType: any(named: 'contentType')),
+    ).thenAnswer((_) async {});
 
     service = GallerySyncService(localDb, s3, localDbPath: localDbPath, tempDbPath: remoteTempPath);
   });
@@ -103,6 +107,80 @@ void main() {
     await service.push();
 
     verify(() => s3.uploadFileGzipped(_remoteDbKey, localDbPath)).called(1);
+  });
+
+  test('push after a unioned pull publishes the status file with a fresh timestamp', () async {
+    await mockPullUnioned();
+    await service.pull();
+
+    final before = DateTime.now().toUtc().millisecondsSinceEpoch;
+    await service.push();
+
+    final captured = verify(
+      () => s3.putObject('.meta/db-status.json', captureAny(), contentType: 'application/json'),
+    ).captured;
+    expect(captured, hasLength(1));
+    final body = captured.single as List<int>;
+    final decoded = jsonDecode(utf8.decode(body)) as Map<String, dynamic>;
+
+    expect(decoded.length, 1);
+    expect(decoded['lastModified'], isA<int>());
+    expect(decoded['lastModified'] as int, greaterThanOrEqualTo(before));
+  });
+
+  test('the status file is published after the database upload', () async {
+    await mockPullUnioned();
+    await service.pull();
+
+    await service.push();
+
+    verifyInOrder([
+      () => s3.uploadFileGzipped(_remoteDbKey, localDbPath),
+      () => s3.putObject('.meta/db-status.json', any(), contentType: 'application/json'),
+    ]);
+  });
+
+  test('push after a failed pull never publishes the status file', () async {
+    mockPullFailed();
+    await service.pull();
+
+    await service.push();
+
+    verifyNever(() => s3.putObject(any(), any(), contentType: any(named: 'contentType')));
+  });
+
+  test('a status-file failure leaves the dirty flag set so a later flush retries', () async {
+    await mockPullUnioned();
+    await service.pull();
+
+    await service.markDirty();
+    when(
+      () => s3.putObject(any(), any(), contentType: any(named: 'contentType')),
+    ).thenThrow(Exception('S3 unavailable'));
+
+    // First push attempt: expected to fail once the status write throws.
+    // push() itself doesn't consult _dirty (only flush() does), so this call
+    // alone can't prove anything about the flag — it's here only to make the
+    // status write throw and confirm _dirty is still true afterwards, which
+    // the second half then verifies.
+    try {
+      await service.push();
+    } catch (_) {
+      // Propagation is acceptable — the dirty flag must still be set either way.
+    }
+
+    // Swap in a succeeding mock and call flush() — not push() — for the
+    // second half, exactly as the sibling upload-failure test above does.
+    clearInteractions(s3);
+    when(
+      () => s3.putObject(any(), any(), contentType: any(named: 'contentType')),
+    ).thenAnswer((_) async {});
+    await service.flush();
+
+    verify(() => s3.uploadFileGzipped(_remoteDbKey, localDbPath)).called(1);
+    verify(
+      () => s3.putObject('.meta/db-status.json', any(), contentType: 'application/json'),
+    ).called(1);
   });
 
   test('push with no prior pull refuses (fail-closed default)', () async {

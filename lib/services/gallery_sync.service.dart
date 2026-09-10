@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:drift/drift.dart';
@@ -175,6 +176,11 @@ class GallerySyncService {
 
   static const _remoteDbKey = '.meta/s3immich.db.gz';
 
+  /// Where [push] publishes its post-upload status. The browser viewer
+  /// (`s3-web-view`) reads this to decide whether to re-download
+  /// [_remoteDbKey] — this app only ever writes it, never reads it back.
+  static const _statusKey = '.meta/db-status.json';
+
   /// Order matters: `gallery_label` and `gallery_face` carry a foreign key to
   /// `gallery_asset(checksum)` (`ON DELETE CASCADE`), so their rows must be
   /// inserted only after the asset rows they reference already exist
@@ -282,10 +288,14 @@ class GallerySyncService {
   /// A refusal is a normal, expected outcome — not an error — so this
   /// returns silently rather than throwing.
   ///
+  /// After the database upload, also publishes [_statusKey] — `{"lastModified":
+  /// <epoch ms>}` — so the browser viewer knows a new snapshot exists without
+  /// polling the (much larger) database object itself.
+  ///
   /// On success, clears the dirty flag set by [markDirty] and records the
-  /// push time [flush]'s schedule is measured from. If the upload itself
-  /// throws, the exception propagates and both are left untouched, so a
-  /// later [push]/[flush] retries.
+  /// push time [flush]'s schedule is measured from. If either the database
+  /// upload or the status write throws, the exception propagates and both are
+  /// left untouched, so a later [push]/[flush] retries.
   Future<void> push() async {
     final gate = _lastPullOutcome;
     if (gate != PullOutcome.unioned && gate != PullOutcome.noRemote) {
@@ -294,8 +304,14 @@ class GallerySyncService {
 
     await _checkpointQuietly();
     await _s3.uploadFileGzipped(_remoteDbKey, _localDbPath);
+    final nowMs = _now().toUtc().millisecondsSinceEpoch;
+    await _s3.putObject(
+      _statusKey,
+      utf8.encode(jsonEncode({'lastModified': nowMs})),
+      contentType: 'application/json',
+    );
     await _schedule.setDirty(false);
-    await _schedule.setLastPushUtcMs(_now().toUtc().millisecondsSinceEpoch);
+    await _schedule.setLastPushUtcMs(nowMs);
   }
 
   /// Pulls, then uploads if a mutation happened since the last successful
