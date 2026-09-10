@@ -56,6 +56,11 @@ class FaceVectorHydrationService {
 
   bool _running = false;
 
+  /// Set by [stop], cleared by [kick]. Separate from [_running] so `stop()`
+  /// cannot make `isRunning` false — and so a `kick()` racing the tail of a
+  /// stopping drain cannot start a second one.
+  bool _stopRequested = false;
+
   /// Checksums the selection query would return forever (undecodable
   /// sidecar, sidecar omitting a claimed face id). Held for the
   /// lifetime of the process only — a restart retries them, which is cheap
@@ -71,8 +76,10 @@ class FaceVectorHydrationService {
     : _vectors = VectorStore(_db),
       _clustering = clustering ?? PersonClustering(_db);
 
-  /// Whether a drain is in progress. `MlWorkerService` reads this to defer
-  /// the face kind of a scan until hydration has finished.
+  /// Whether a drain is in progress — true until the drain has actually
+  /// exited, including after a [stop] the drain has not yet noticed.
+  /// `MlWorkerService` reads this to defer the face kind of a scan until
+  /// hydration has finished.
   bool get isRunning => _running;
 
   /// Starts a drain unless one is already running. Non-blocking.
@@ -81,12 +88,15 @@ class FaceVectorHydrationService {
       return;
     }
     _running = true;
+    _stopRequested = false;
     unawaited(_drain());
   }
 
-  /// Asks the drain to end after the item in flight.
+  /// Asks the drain to end after the item in flight. Deliberately does not
+  /// clear `_running`: only `_drain`'s `finally` does, so a `kick()` between
+  /// this call and the drain's exit cannot start a second, overlapping drain.
   void stop() {
-    _running = false;
+    _stopRequested = true;
   }
 
   /// Completes once no drain is running. Same 100 ms poll as
@@ -117,7 +127,7 @@ class FaceVectorHydrationService {
       }
 
       var batches = 0;
-      while (_running) {
+      while (!_stopRequested) {
         final batch = await _selectBatch();
         if (batch.isEmpty) {
           break;
@@ -154,7 +164,7 @@ class FaceVectorHydrationService {
     var keepGoing = true;
     try {
       for (final (checksum, sidecarKey) in batch) {
-        if (!_running) {
+        if (_stopRequested) {
           keepGoing = false;
           break;
         }
@@ -259,7 +269,13 @@ class FaceVectorHydrationService {
   /// box; they are not rescanned (`face_scanned_at_ms` is already set).
   Future<void> _markAbsent(String checksum, String sidecarKey) async {
     _log.warning('Face vector hydration: $sidecarKey is absent from the bucket; clearing has_embedding for $checksum');
-    await _db.customStatement('UPDATE gallery_face SET has_embedding = 0 WHERE checksum = ?', [checksum]);
+    // A face that already has a local vector is not disproven by the sidecar
+    // being gone — the vector is the thing the flag claims exists.
+    await _db.customStatement(
+      'UPDATE gallery_face SET has_embedding = 0 WHERE checksum = ? '
+      'AND NOT EXISTS (SELECT 1 FROM vectors.face_vectors v WHERE v.face_id = gallery_face.face_id)',
+      [checksum],
+    );
     await GallerySyncService.instance?.markDirty();
   }
 

@@ -217,7 +217,11 @@ void main() {
       expect(sut.isRunning, isTrue);
       sut.kick(); // second kick must not start a second drain
       sut.stop();
+      // stop() only asks; the drain is still running, and isRunning must say
+      // so, or a kick() here would start a second, overlapping drain.
+      expect(sut.isRunning, isTrue);
       await sut.awaitIdle();
+      expect(sut.isRunning, isFalse);
 
       // At most the item in flight completed after stop(): far fewer than all five.
       final landed = <String>[];
@@ -294,6 +298,9 @@ void main() {
       await insertFace('f-gone-1', 'gone', personId: 'p1');
       await insertFace('f-gone-2', 'gone', personId: 'p1');
       await insertFace('f-ok', 'ok', personId: 'p1');
+      // f-gone-1 already has its vector locally, so the sidecar's absence
+      // disproves nothing about it.
+      await vectors.putFaceEmbedding('f-gone-1', _unit([0, 0, 1, 0]));
       when(
         () => s3.getObject('.faces/gone.json.gz'),
       ).thenThrow(MinioS3Error('Not Found', null, MinioResponse.bytes(Uint8List(0), 404)));
@@ -301,7 +308,7 @@ void main() {
 
       await run();
 
-      expect(await hasEmbeddingFlag('f-gone-1'), isFalse);
+      expect(await hasEmbeddingFlag('f-gone-1'), isTrue, reason: 'it has a vector; only faces without one are cleared');
       expect(await hasEmbeddingFlag('f-gone-2'), isFalse);
       expect(await hasEmbeddingFlag('f-ok'), isTrue);
       expect(await vectors.faceEmbedding('f-ok'), isNotEmpty);

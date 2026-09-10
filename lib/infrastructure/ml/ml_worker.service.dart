@@ -181,34 +181,38 @@ class MlWorkerService {
         // is a lot more involved than OCR/label's (crop upload, person
         // matching, sidecar upload), so it's kept as its own closure rather
         // than forced into a shared body — only the gate/skip shape is shared.
-        // While face-vector hydration is refilling `vectors` after a restore,
-        // `assignFace` would compare against an incomplete centroid set and
-        // could mint a permanent duplicate person. Defer the face kind only:
-        // `face_scanned_at_ms` stays 0, so the unscanned sweep re-enqueues
-        // this asset once hydration is done. OCR and labels proceed.
-        if (FaceVectorHydrationService.instance?.isRunning ?? false) {
-          _log.info('ML drain: deferring face scan for $assetId while face vectors hydrate');
-        } else {
-          try {
-            await _runIfUnscanned('face', row, (r) async {
-              wroteScan = true;
-              final faces = await _faceDetector.detect(imageFile);
-              await _embedder.ensureReady();
-              for (final bbox in faces) {
-                await _detectAndAssignFace(r, bbox, imageFile);
-              }
-              if (_embedder.isAvailable && faces.isNotEmpty) {
-                await _uploadFaceSidecar(r);
-              }
-              await _writer.markScanned(r.checksum, 'face');
-              facesFound = faces.length;
-            });
-            // If row/remote_key is missing the photo isn't uploaded yet —
-            // _runIfUnscanned skips entirely, so no scan row is recorded and
-            // the upload service re-enqueues it after backup completes.
-          } catch (e, st) {
-            _log.warning('Face detection failed for $assetId', e, st);
-          }
+        try {
+          await _runIfUnscanned('face', row, (r) async {
+            // While face-vector hydration is refilling `vectors` after a
+            // restore, `assignFace` would compare against an incomplete
+            // centroid set and could mint a permanent duplicate person. Defer
+            // the face kind only: `face_scanned_at_ms` stays 0, so the
+            // unscanned sweep re-enqueues this asset once hydration is done.
+            // OCR and labels proceed. Inside the closure so _runIfUnscanned's
+            // own gates (row present, remote key, not already scanned) decide
+            // first — otherwise the log fires for scans that were never
+            // going to run.
+            if (FaceVectorHydrationService.instance?.isRunning ?? false) {
+              _log.info('ML drain: deferring face scan for $assetId while face vectors hydrate');
+              return;
+            }
+            wroteScan = true;
+            final faces = await _faceDetector.detect(imageFile);
+            await _embedder.ensureReady();
+            for (final bbox in faces) {
+              await _detectAndAssignFace(r, bbox, imageFile);
+            }
+            if (_embedder.isAvailable && faces.isNotEmpty) {
+              await _uploadFaceSidecar(r);
+            }
+            await _writer.markScanned(r.checksum, 'face');
+            facesFound = faces.length;
+          });
+          // If row/remote_key is missing the photo isn't uploaded yet —
+          // _runIfUnscanned skips entirely, so no scan row is recorded and
+          // the upload service re-enqueues it after backup completes.
+        } catch (e, st) {
+          _log.warning('Face detection failed for $assetId', e, st);
         }
 
         try {
