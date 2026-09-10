@@ -196,6 +196,16 @@ class BackgroundWorkerBgService extends BackgroundWorkerFlutterApi {
     );
     final sw = Stopwatch()..start();
     try {
+      // Kick hydration first so the ML sweep below sees `isRunning` and defers
+      // face scans until the vectors have landed (spec §5), and so the drain
+      // gets the whole cycle rather than whatever is left after backup.
+      // Idempotent; flush()'s own kick on a unioned pull is a no-op if this
+      // drain is still running. Not kicked when S3 is unconfigured — the first
+      // GET would only throw and end the drain with a misleading warning.
+      if (_ref?.read(s3ServiceProvider).isConfigured ?? false) {
+        FaceVectorHydrationService.instance?.kick();
+      }
+
       unawaited(_sweepUnscannedMlAssets());
 
       // Deliberately does NOT gate the backup: there is no Immich server in
@@ -228,13 +238,6 @@ class BackgroundWorkerBgService extends BackgroundWorkerFlutterApi {
       }
 
       await _flushGallerySync();
-
-      // flush()'s pull already kicks on a unioned outcome; this covers a
-      // sweep left unfinished by an earlier cycle when this cycle's pull
-      // had nothing new. No-op if a drain is already running.
-      if (!_isCleanedUp) {
-        FaceVectorHydrationService.instance?.kick();
-      }
 
       await _awaitMlDrain(backupTimeout: backupTimeout, cycleElapsed: sw.elapsed);
     } catch (error, stack) {

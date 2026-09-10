@@ -33,11 +33,18 @@ class MockGallerySyncService extends Mock implements GallerySyncService {}
 class SpyPersonClustering extends PersonClustering {
   final List<String> recomputed = [];
 
+  /// Person ids whose recompute throws instead of running, so the batch's
+  /// resilience to one bad person can be tested.
+  final Set<String> failFor = {};
+
   SpyPersonClustering(super.db);
 
   @override
   Future<void> recomputeCentroid(String personId) {
     recomputed.add(personId);
+    if (failFor.contains(personId)) {
+      throw StateError('recompute deliberately failed for $personId');
+    }
     return super.recomputeCentroid(personId);
   }
 }
@@ -258,6 +265,25 @@ void main() {
       expect(clustering.recomputed.where((p) => p == 'p1').length, 3);
       expect(clustering.recomputed.where((p) => p == 'p2').length, 3);
     }, timeout: const Timeout(Duration(seconds: 60)));
+
+    test('a failing centroid recompute is logged and the other persons in the batch are still recomputed', () async {
+      await insertPerson('p-bad');
+      await insertPerson('p-good');
+      await insertAsset('bad', sidecarKey: '.faces/bad.json.gz', sortTime: 2);
+      await insertAsset('good', sidecarKey: '.faces/good.json.gz', sortTime: 1);
+      await insertFace('f-bad', 'bad', personId: 'p-bad');
+      await insertFace('f-good', 'good', personId: 'p-good');
+      final good = _unit([0, 1, 0, 0]);
+      when(() => s3.getObject('.faces/bad.json.gz')).thenAnswer((_) async => _sidecar({'f-bad': _unit([1, 0, 0, 0])}));
+      when(() => s3.getObject('.faces/good.json.gz')).thenAnswer((_) async => _sidecar({'f-good': good}));
+      clustering.failFor.add('p-bad');
+
+      await run();
+
+      expect(await vectors.clusterCentroid('p-good'), isNotEmpty);
+      expect(warnings().any((m) => m.contains('p-bad')), isTrue);
+      expect(sut.isRunning, isFalse);
+    });
   });
 
   group('failure semantics', () {

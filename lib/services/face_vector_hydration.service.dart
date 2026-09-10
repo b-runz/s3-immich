@@ -184,7 +184,11 @@ class FaceVectorHydrationService {
       }
     } finally {
       for (final personId in touchedPersons) {
-        await _clustering.recomputeCentroid(personId);
+        try {
+          await _clustering.recomputeCentroid(personId);
+        } catch (e, st) {
+          _log.warning('Face vector hydration: centroid recompute failed for $personId', e, st);
+        }
       }
       if (touchedPersons.isNotEmpty) {
         _log.info('Face vector hydration: recomputed ${touchedPersons.length} centroid(s)');
