@@ -158,16 +158,13 @@ void main() {
       () => s3.putObject(any(), any(), contentType: any(named: 'contentType')),
     ).thenThrow(Exception('S3 unavailable'));
 
-    // First push attempt: expected to fail once the status write throws.
-    // push() itself doesn't consult _dirty (only flush() does), so this call
-    // alone can't prove anything about the flag — it's here only to make the
-    // status write throw and confirm _dirty is still true afterwards, which
-    // the second half then verifies.
-    try {
-      await service.push();
-    } catch (_) {
-      // Propagation is acceptable — the dirty flag must still be set either way.
-    }
+    // First push attempt: the status write throws, and push() must let it
+    // out rather than swallowing it — a status failure is an upload failure,
+    // and a caller that sees a clean return would believe the snapshot and
+    // its marker are both published. push() itself doesn't consult _dirty
+    // (only flush() does), so this call can't prove anything about the flag;
+    // the second half below does that.
+    await expectLater(service.push(), throwsA(isA<Exception>()));
 
     // Swap in a succeeding mock and call flush() — not push() — for the
     // second half, exactly as the sibling upload-failure test above does.
