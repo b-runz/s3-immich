@@ -264,9 +264,10 @@ class FaceVectorHydrationService {
   }
 
   /// The bucket has shown `has_embedding = 1` to be false for every face on
-  /// this asset: correct the flag so the asset is never re-selected, and let
-  /// the correction ride the next bundled push. Faces keep their person and
-  /// box; they are not rescanned (`face_scanned_at_ms` is already set).
+  /// this asset that does not already have a local vector: correct the flag on
+  /// those, so the asset is never re-selected, and let the correction ride the
+  /// next bundled push. Faces keep their person and box; they are not
+  /// rescanned (`face_scanned_at_ms` is already set).
   Future<void> _markAbsent(String checksum, String sidecarKey) async {
     _log.warning('Face vector hydration: $sidecarKey is absent from the bucket; clearing has_embedding for $checksum');
     // A face that already has a local vector is not disproven by the sidecar

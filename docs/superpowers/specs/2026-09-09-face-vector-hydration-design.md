@@ -75,10 +75,12 @@ hydration has no file and no queue). The only new edge between them is one call:
   `_handleCleanup` calls `stop()` alongside the ML worker's stop.
 
 `kick()` is non-blocking and idempotent: if a drain is running it returns; otherwise it starts one
-with `unawaited(_drain())`, the same shape as `MlWorkerService.start()`. `stop()` clears the running
-flag; the drain exits after the item in flight. `isRunning` exposes the flag read-only (section 5
-depends on it). `awaitIdle()` polls the flag at 100 ms like the ML worker's, for tests and for the
-background worker's bounded teardown.
+with `unawaited(_drain())`, the same shape as `MlWorkerService.start()`. `stop()` sets a separate
+stop-requested flag and the drain exits after the item in flight; it deliberately does not clear the
+running flag, so a `kick()` racing a stopping drain cannot start a second, overlapping one.
+`isRunning` exposes the running flag read-only and stays true until the drain has actually exited,
+which is what section 5 needs. `awaitIdle()` polls it at 100 ms like the ML worker's, for tests and
+for the background worker's bounded teardown.
 
 **Pacing, concretely.** The drain is strictly sequential: one `GET` in flight at a time, never a
 parallel fan-out. It selects work in batches of `batchSize = 25` assets. Within a batch it fetches
