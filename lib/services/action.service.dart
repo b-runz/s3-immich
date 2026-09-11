@@ -103,7 +103,7 @@ class ActionService {
 
     // Ask user if they want to delete local copies
     if (localIds.isNotEmpty) {
-      await _deleteLocalAssets(localIds);
+      await deleteLocal(localIds);
     }
   }
 
@@ -112,28 +112,15 @@ class ActionService {
   }
 
   /// This fork has no trashcan (design's Non-Goals: soft delete, trash and
-  /// restore do not exist). Pre-rewrite, `trash()` was a genuine soft
-  /// delete — `_assetApiRepository.delete(remoteIds, false)` plus
-  /// `_remoteAssetRepository.trash(remoteIds)` stamping `deletedAt` locally
-  /// (see `git show 442babfa:lib/services/action.service.dart`); it did not
-  /// call `deleteRemoteAndLocal`. Under the unified model "trash" and
-  /// "delete" are the same hard delete, so this just delegates to
-  /// `deleteRemoteAndLocal` with `force: true` rather than duplicating it —
-  /// the method stays, under its old name, only because trash-labeled
+  /// restore do not exist). Under the unified model "trash" and "delete" are
+  /// the same hard delete, so this delegates to [deleteRemoteAndLocal]; the
+  /// method survives under its old name only because trash-labeled
   /// buttons/bottom sheets in the UI still call it by that name.
   ///
-  /// [localIds] must be the device copies of the same assets. Until
-  /// 2026-09-10 this passed `const []`, which made every trash of a merged
-  /// asset self-undoing: the row and the S3 objects went, the DCIM file
-  /// stayed, and the next `LocalSyncService.fullSync()` (every app launch)
-  /// re-hashed it to the same checksum, recreated the row with
-  /// `backup_state = 0`, and re-uploaded it. There is no tombstone anywhere
-  /// in the schema, so the device copy has to go with the row.
-  /// `AssetMediaRepository.deleteAll` deletes it outright via
-  /// `MediaStore.createDeleteRequest` — silent when the app holds
-  /// `MANAGE_MEDIA`, otherwise behind the system confirmation. Not the OS
-  /// trash: a trashed file stays readable through its old `local_id`, so a
-  /// row re-adopted from a stale DB snapshot kept showing the deleted photo.
+  /// [localIds] must be the device copies of the same assets. There is no
+  /// tombstone that local discovery honours, so a device copy left behind
+  /// would be re-hashed by the next `LocalSyncService.fullSync()` to the same
+  /// checksum and re-uploaded — the device copy has to go with the row.
   Future<void> trash(List<String> remoteIds, List<String> localIds) async {
     await deleteRemoteAndLocal(remoteIds, localIds);
   }
@@ -154,23 +141,56 @@ class ActionService {
     return _assetApiRepository.restoreAllTrash();
   }
 
-  /// Same hard delete as `trash`/`deleteRemoteAndLocal` (`force: true`) —
-  /// this name exists only because callers ask for "trash the remote copy
-  /// and also delete the local one" as a single action.
+  /// Same hard delete as `trash`/`deleteRemoteAndLocal` — this name exists
+  /// only because callers ask for "trash the remote copy and also delete the
+  /// local one" as a single action.
   Future<void> trashRemoteAndDeleteLocal(List<String> remoteIds, List<String> localIds) async {
     await deleteRemoteAndLocal(remoteIds, localIds);
   }
 
+  /// Device copy → S3 original → row (spec 2026-09-11 §5), so nothing is ever
+  /// half-deleted:
+  ///
+  /// 1. Remove the device copies ([_removeDeviceCopies]). Until 2026-09-11
+  ///    this ran last, so a declined system dialog left a DCIM file behind
+  ///    whose row and S3 objects were already gone — and the next full local
+  ///    sync re-hashed it and re-uploaded it.
+  /// 2. Any asset whose device copy is *still on the phone* (declined, or
+  ///    `photo_manager` skipped it) is dropped from the remote delete, so it
+  ///    stays completely intact — file, row and S3 objects. Matching goes
+  ///    through the row: `AssetQueries.byRemoteKey(id).localId`.
+  /// 3. `AssetApiRepository.delete` for what remains. The in-process handler
+  ///    deletes the S3 original before the row and fails loudly if it
+  ///    cannot; that error propagates here and the action reports failure.
+  /// 4. Row bookkeeping for the local ids that are gone from the device
+  ///    ([_forgetDeviceCopies]) — a no-op for rows step 3 already removed.
   Future<void> deleteRemoteAndLocal(List<String> remoteIds, List<String> localIds) async {
-    await _assetApiRepository.delete(remoteIds, true);
+    final removal = await _removeDeviceCopies(localIds);
 
-    if (localIds.isNotEmpty) {
-      await _deleteLocalAssets(localIds);
+    final remaining = <String>[];
+    for (final remoteId in remoteIds) {
+      if (removal.stillOnDevice.isEmpty) {
+        remaining.add(remoteId);
+        continue;
+      }
+      final row = await _queries.byRemoteKey(remoteId);
+      if (row != null && removal.stillOnDevice.contains(row.localId)) {
+        continue;
+      }
+      remaining.add(remoteId);
     }
+
+    if (remaining.isNotEmpty) {
+      await _assetApiRepository.delete(remaining, true);
+    }
+
+    await _forgetDeviceCopies(removal.gone);
   }
 
   Future<int> deleteLocal(List<String> localIds) async {
-    return await _deleteLocalAssets(localIds);
+    final removal = await _removeDeviceCopies(localIds);
+    await _forgetDeviceCopies(removal.gone);
+    return removal.deleted.length;
   }
 
   Future<bool> editLocation(List<String> remoteIds, BuildContext context) async {
@@ -343,27 +363,29 @@ class ActionService {
     }
   }
 
-  /// No trashcan and no separate local-asset table under the unified
-  /// schema, so whether "manage local media on Android" is enabled no
-  /// longer changes what happens here — it used to pick between
-  /// `DriftTrashedLocalAssetRepository.applyTrashedAssets` (kept in case the
-  /// user wanted to restore) and `DriftLocalAssetRepository.delete`
-  /// (immediate), and there is nothing to restore from either way now. A
-  /// local id that was never backed up (`remote_key` empty) has no reason
-  /// to keep its row; one that was backed up just loses its `local_id` —
-  /// the same "leave every other column alone" guarantee `upsertLocal`
-  /// already gives a restore from a fresh install.
-  /// Ids MediaStore no longer knows are not sent to photo_manager (one
-  /// unknown id fails its whole batch — see `AssetMediaRepository.existingIds`)
-  /// but still go through the row bookkeeping below: their file is already
-  /// gone, so the outcome for the row is the same as a successful removal.
-  /// The returned count is only what was actually removed from the device.
-  Future<int> _deleteLocalAssets(List<String> localIds) async {
+  /// Step 1 of a delete: the device copies. Ids MediaStore no longer knows
+  /// are not sent to photo_manager (one unknown id fails its whole batch —
+  /// see `AssetMediaRepository.existingIds`) and count as already gone.
+  /// `deleteAll` returns the ids it actually removed; anything it was asked
+  /// for and did not remove — a declined system dialog when the app lacks
+  /// `MANAGE_MEDIA`, or a `photo_manager` skip — is `stillOnDevice`.
+  Future<_DeviceRemoval> _removeDeviceCopies(List<String> localIds) async {
     final present = await _assetMediaRepository.existingIds(localIds);
-    final alreadyGone = localIds.where((id) => !present.contains(id));
-    final deletedIds = present.isEmpty ? const <String>[] : await _assetMediaRepository.deleteAll(present);
+    final alreadyGone = localIds.where((id) => !present.contains(id)).toList(growable: false);
+    final deleted = present.isEmpty ? const <String>[] : await _assetMediaRepository.deleteAll(present);
+    final stillOnDevice = present.where((id) => !deleted.contains(id)).toSet();
+    return _DeviceRemoval(deleted: deleted, alreadyGone: alreadyGone, stillOnDevice: stillOnDevice);
+  }
 
-    for (final localId in [...deletedIds, ...alreadyGone]) {
+  /// Row bookkeeping for local ids whose file is no longer on the device. No
+  /// trashcan and no separate local-asset table under the unified schema: a
+  /// never-backed-up row (`remote_key` empty) has no reason to keep its row
+  /// and is removed (tombstoned by `AssetWriter.deleteAsset`); a backed-up
+  /// one just loses its `local_id` — the same "leave every other column
+  /// alone" guarantee `upsertLocal` gives a restore from a fresh install. A
+  /// row the remote delete already removed is simply not found and skipped.
+  Future<void> _forgetDeviceCopies(Iterable<String> goneLocalIds) async {
+    for (final localId in goneLocalIds) {
       final row = await _queries.byLocalId(localId);
       if (row == null) {
         continue;
@@ -374,7 +396,18 @@ class ActionService {
         await _writer.upsertLocal(row.checksum, '');
       }
     }
-
-    return deletedIds.length;
   }
+}
+
+/// Outcome of [ActionService._removeDeviceCopies]. `gone` is every requested
+/// id whose file is no longer on the device, whether this call removed it or
+/// it had already left.
+class _DeviceRemoval {
+  final List<String> deleted;
+  final List<String> alreadyGone;
+  final Set<String> stillOnDevice;
+
+  const _DeviceRemoval({required this.deleted, required this.alreadyGone, required this.stillOnDevice});
+
+  Iterable<String> get gone => [...deleted, ...alreadyGone];
 }

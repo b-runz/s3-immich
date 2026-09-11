@@ -70,7 +70,7 @@ void main() {
       verifyNever(() => assetMediaRepository.deleteAll(any()));
     });
 
-    test('removes the remote copies before the device copies', () async {
+    test('removes the device copies before the remote copies', () async {
       final order = <String>[];
       when(() => assetApiRepository.delete(any(), any())).thenAnswer((_) async => order.add('remote'));
       when(() => assetMediaRepository.deleteAll(any())).thenAnswer((_) async {
@@ -80,7 +80,7 @@ void main() {
 
       await sut.trash(remoteIds, localIds);
 
-      expect(order, ['remote', 'local']);
+      expect(order, ['local', 'remote']);
     });
 
     // Seen on device 2026-09-10 right after the fix above: three of five
@@ -107,12 +107,63 @@ void main() {
       verifyNever(() => assetMediaRepository.deleteAll(any()));
     });
 
-    test('a failed device removal surfaces after the remote delete already happened', () async {
+    test('a failed device removal surfaces before any remote delete is attempted', () async {
       when(() => assetMediaRepository.deleteAll(any())).thenThrow(StateError('PERMISSION_DENIED'));
 
       await expectLater(sut.trash(remoteIds, localIds), throwsStateError);
 
-      verify(() => assetApiRepository.delete(remoteIds, true)).called(1);
+      verifyNever(() => assetApiRepository.delete(any(), any()));
+    });
+
+    test('an asset whose device copy was declined is left out of the remote delete', () async {
+      // Rows map remote key <-> local id, which is what the sparing relies on.
+      final writer = AssetWriter(db);
+      await writer.upsertLocal('sum-a', '1000011156');
+      await writer.updateFields('sum-a', {'remote_key': '2026/09/10/PXL_a.jpg'});
+      await writer.upsertLocal('sum-b', '1000011157');
+      await writer.updateFields('sum-b', {'remote_key': '2026/09/10/PXL_b.jpg'});
+      // MediaStore removed only the first; the user declined the second.
+      when(() => assetMediaRepository.deleteAll(any())).thenAnswer((_) async => ['1000011156']);
+
+      await sut.trash(remoteIds, localIds);
+
+      verify(() => assetApiRepository.delete(['2026/09/10/PXL_a.jpg'], true)).called(1);
+      final b = await db
+          .customSelect('SELECT local_id FROM gallery_asset WHERE checksum = ?', variables: [Variable.withString('sum-b')])
+          .getSingle();
+      expect(b.read<String>('local_id'), '1000011157', reason: 'the declined asset keeps its row intact');
+    });
+
+    test('skips the remote call entirely when every device copy was declined', () async {
+      final writer = AssetWriter(db);
+      await writer.upsertLocal('sum-a', '1000011156');
+      await writer.updateFields('sum-a', {'remote_key': '2026/09/10/PXL_a.jpg'});
+      await writer.upsertLocal('sum-b', '1000011157');
+      await writer.updateFields('sum-b', {'remote_key': '2026/09/10/PXL_b.jpg'});
+      when(() => assetMediaRepository.deleteAll(any())).thenAnswer((_) async => const []);
+
+      await sut.trash(remoteIds, localIds);
+
+      verifyNever(() => assetApiRepository.delete(any(), any()));
+    });
+
+    test('an id MediaStore no longer knows counts as already gone, not as declined', () async {
+      final writer = AssetWriter(db);
+      await writer.upsertLocal('sum-a', '1000011156');
+      await writer.updateFields('sum-a', {'remote_key': '2026/09/10/PXL_a.jpg'});
+      when(() => assetMediaRepository.existingIds(any())).thenAnswer((_) async => const []);
+
+      await sut.trash(['2026/09/10/PXL_a.jpg'], ['1000011156']);
+
+      verifyNever(() => assetMediaRepository.deleteAll(any()));
+      verify(() => assetApiRepository.delete(['2026/09/10/PXL_a.jpg'], true)).called(1);
+    });
+
+    test('a remote-only asset (no device copy) is deleted remotely as before', () async {
+      await sut.trash(['2026/09/10/PXL_a.jpg'], const []);
+
+      verifyNever(() => assetMediaRepository.deleteAll(any()));
+      verify(() => assetApiRepository.delete(['2026/09/10/PXL_a.jpg'], true)).called(1);
     });
   });
 
