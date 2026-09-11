@@ -227,8 +227,8 @@ class ActionNotifier extends Notifier<void> {
     final localIds = _getLocalIdsForSource(source);
 
     try {
-      await _service.trash(ids, localIds);
-      return ActionResult(count: ids.length, success: true);
+      final spared = await _service.trash(ids, localIds);
+      return ActionResult(count: ids.length - spared, success: true);
     } catch (error, stack) {
       _logger.severe('Failed to trash assets', error, stack);
       return ActionResult(count: ids.length, success: false, error: error.toString());
@@ -270,8 +270,8 @@ class ActionNotifier extends Notifier<void> {
     final ids = _getOwnedRemoteIdsForSource(source);
     final localIds = _getLocalIdsForSource(source);
     try {
-      await _service.trashRemoteAndDeleteLocal(ids, localIds);
-      return ActionResult(count: ids.length, success: true);
+      final spared = await _service.trashRemoteAndDeleteLocal(ids, localIds);
+      return ActionResult(count: ids.length - spared, success: true);
     } catch (error, stack) {
       _logger.severe('Failed to delete assets', error, stack);
       return ActionResult(count: ids.length, success: false, error: error.toString());
@@ -282,8 +282,8 @@ class ActionNotifier extends Notifier<void> {
     final ids = _getOwnedRemoteIdsForSource(source);
     final localIds = _getLocalIdsForSource(source);
     try {
-      await _service.deleteRemoteAndLocal(ids, localIds);
-      return ActionResult(count: ids.length, success: true);
+      final spared = await _service.deleteRemoteAndLocal(ids, localIds);
+      return ActionResult(count: ids.length - spared, success: true);
     } catch (error, stack) {
       _logger.severe('Failed to delete assets', error, stack);
       return ActionResult(count: ids.length, success: false, error: error.toString());

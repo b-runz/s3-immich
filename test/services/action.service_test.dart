@@ -57,10 +57,11 @@ void main() {
     // recreated the row, and re-uploaded it. Trash has to take the device
     // copy with it.
     test('hard-deletes the remote copies and removes the device copies', () async {
-      await sut.trash(remoteIds, localIds);
+      final spared = await sut.trash(remoteIds, localIds);
 
       verify(() => assetApiRepository.delete(remoteIds, true)).called(1);
       verify(() => assetMediaRepository.deleteAll(localIds)).called(1);
+      expect(spared, 0, reason: 'every device copy was removed, so nothing was spared');
     });
 
     test('never touches device media when there are no local copies', () async {
@@ -125,13 +126,14 @@ void main() {
       // MediaStore removed only the first; the user declined the second.
       when(() => assetMediaRepository.deleteAll(any())).thenAnswer((_) async => ['1000011156']);
 
-      await sut.trash(remoteIds, localIds);
+      final spared = await sut.trash(remoteIds, localIds);
 
       verify(() => assetApiRepository.delete(['2026/09/10/PXL_a.jpg'], true)).called(1);
       final b = await db
           .customSelect('SELECT local_id FROM gallery_asset WHERE checksum = ?', variables: [Variable.withString('sum-b')])
           .getSingle();
       expect(b.read<String>('local_id'), '1000011157', reason: 'the declined asset keeps its row intact');
+      expect(spared, 1, reason: 'sum-b was spared because its device copy is still on the phone');
     });
 
     test('skips the remote call entirely when every device copy was declined', () async {
@@ -142,9 +144,10 @@ void main() {
       await writer.updateFields('sum-b', {'remote_key': '2026/09/10/PXL_b.jpg'});
       when(() => assetMediaRepository.deleteAll(any())).thenAnswer((_) async => const []);
 
-      await sut.trash(remoteIds, localIds);
+      final spared = await sut.trash(remoteIds, localIds);
 
       verifyNever(() => assetApiRepository.delete(any(), any()));
+      expect(spared, 2, reason: 'both device copies were declined, so both remote ids were spared');
     });
 
     test('an id MediaStore no longer knows counts as already gone, not as declined', () async {

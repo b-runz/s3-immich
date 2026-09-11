@@ -121,8 +121,11 @@ class ActionService {
   /// tombstone that local discovery honours, so a device copy left behind
   /// would be re-hashed by the next `LocalSyncService.fullSync()` to the same
   /// checksum and re-uploaded — the device copy has to go with the row.
-  Future<void> trash(List<String> remoteIds, List<String> localIds) async {
-    await deleteRemoteAndLocal(remoteIds, localIds);
+  ///
+  /// Returns the number of [remoteIds] spared — see
+  /// [deleteRemoteAndLocal]'s doc comment.
+  Future<int> trash(List<String> remoteIds, List<String> localIds) {
+    return deleteRemoteAndLocal(remoteIds, localIds);
   }
 
   /// No-op beyond the call itself: there is nothing to restore from without
@@ -144,8 +147,11 @@ class ActionService {
   /// Same hard delete as `trash`/`deleteRemoteAndLocal` — this name exists
   /// only because callers ask for "trash the remote copy and also delete the
   /// local one" as a single action.
-  Future<void> trashRemoteAndDeleteLocal(List<String> remoteIds, List<String> localIds) async {
-    await deleteRemoteAndLocal(remoteIds, localIds);
+  ///
+  /// Returns the number of [remoteIds] spared — see
+  /// [deleteRemoteAndLocal]'s doc comment.
+  Future<int> trashRemoteAndDeleteLocal(List<String> remoteIds, List<String> localIds) {
+    return deleteRemoteAndLocal(remoteIds, localIds);
   }
 
   /// Device copy → S3 original → row (spec 2026-09-11 §5), so nothing is ever
@@ -172,7 +178,11 @@ class ActionService {
   ///    longer exists, and would leave a never-backed-up row in a mixed
   ///    selection standing entirely, still claiming a device copy it no
   ///    longer has.
-  Future<void> deleteRemoteAndLocal(List<String> remoteIds, List<String> localIds) async {
+  ///
+  /// Returns the number of [remoteIds] spared at step 2 because their
+  /// device copy is still on the phone — a caller must not report those as
+  /// deleted along with the ones that actually were.
+  Future<int> deleteRemoteAndLocal(List<String> remoteIds, List<String> localIds) async {
     final removal = await _removeDeviceCopies(localIds);
 
     final remaining = <String>[];
@@ -195,6 +205,8 @@ class ActionService {
     } finally {
       await _forgetDeviceCopies(removal.gone);
     }
+
+    return remoteIds.length - remaining.length;
   }
 
   Future<int> deleteLocal(List<String> localIds) async {
