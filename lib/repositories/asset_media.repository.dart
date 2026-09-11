@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:background_downloader/background_downloader.dart';
-import 'package:device_info_plus/device_info_plus.dart';
 import 'package:flutter/widgets.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:immich_mobile/constants/constants.dart';
@@ -25,26 +24,30 @@ class AssetMediaRepository {
 
   const AssetMediaRepository(this._nativeSyncApi);
 
-  Future<bool> _androidSupportsTrash() async {
-    if (Platform.isAndroid) {
-      DeviceInfoPlugin deviceInfo = DeviceInfoPlugin();
-      AndroidDeviceInfo androidInfo = await deviceInfo.androidInfo;
-      int sdkVersion = androidInfo.version.sdkInt;
-      return sdkVersion >= 31;
-    }
-    return false;
-  }
-
-  Future<List<String>> deleteAll(List<String> ids) async {
-    if (CurrentPlatform.isAndroid) {
-      if (await _androidSupportsTrash()) {
-        return PhotoManager.editor.android.moveToTrash(
-          ids.map((e) => AssetEntity(id: e, width: 1, height: 1, typeInt: 0)).toList(),
-        );
-      } else {
-        return PhotoManager.editor.deleteWithIds(ids);
+  /// The subset of [ids] that MediaStore still knows. A `gallery_asset`
+  /// row keeps its `local_id` after the file has left the phone (see
+  /// `LocalSyncService._forgetDeleted`), and photo_manager's `deleteWithIds`
+  /// resolves every id up front and throws on the first unknown
+  /// one — so one stale id fails the whole batch. Callers filter through this
+  /// first. `AssetEntity.fromId` swallows its own lookup errors into `null`.
+  Future<List<String>> existingIds(List<String> ids) async {
+    final existing = <String>[];
+    for (final id in ids) {
+      if (await AssetEntity.fromId(id) != null) {
+        existing.add(id);
       }
     }
+    return existing;
+  }
+
+  /// Permanently deletes the device copies. Deliberately NOT
+  /// `PhotoManager.editor.android.moveToTrash`: a trashed file keeps its
+  /// MediaStore id and stays readable by an app holding `MANAGE_MEDIA`, so a
+  /// `gallery_asset` row restored from an older DB snapshot with that
+  /// `local_id` still rendered the "deleted" photo in full (observed
+  /// 2026-09-10). With `MANAGE_MEDIA` granted, `createDeleteRequest` is as
+  /// silent as the trash request was — see the backup-readiness gate.
+  Future<List<String>> deleteAll(List<String> ids) async {
     return PhotoManager.editor.deleteWithIds(ids);
   }
 

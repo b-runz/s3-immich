@@ -1,0 +1,150 @@
+import 'package:drift/drift.dart' hide isNull, isNotNull;
+import 'package:drift/native.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:immich_mobile/infrastructure/db/asset_writer.dart';
+import 'package:immich_mobile/infrastructure/db/gallery_fts.dart';
+import 'package:immich_mobile/infrastructure/repositories/db.repository.dart';
+import 'package:immich_mobile/repositories/download.repository.dart';
+import 'package:immich_mobile/repositories/drift_album_api_repository.dart';
+import 'package:immich_mobile/services/action.service.dart';
+import 'package:mocktail/mocktail.dart';
+
+import '../repository.mocks.dart';
+
+class MockDriftAlbumApiRepository extends Mock implements DriftAlbumApiRepository {}
+
+class MockDownloadRepository extends Mock implements DownloadRepository {}
+
+void main() {
+  late Drift db;
+  late MockAssetApiRepository assetApiRepository;
+  late MockAssetMediaRepository assetMediaRepository;
+  late ActionService sut;
+
+  const remoteIds = ['2026/09/10/PXL_a.jpg', '2026/09/10/PXL_b.jpg'];
+  const localIds = ['1000011156', '1000011157'];
+
+  setUp(() async {
+    db = Drift(DatabaseConnection(NativeDatabase.memory(), closeStreamsSynchronously: true));
+    await ensureFts(db);
+    assetApiRepository = MockAssetApiRepository();
+    assetMediaRepository = MockAssetMediaRepository();
+
+    when(() => assetApiRepository.delete(any(), any())).thenAnswer((_) async {});
+    when(() => assetMediaRepository.existingIds(any())).thenAnswer((invocation) async {
+      return invocation.positionalArguments.first as List<String>;
+    });
+    when(() => assetMediaRepository.deleteAll(any())).thenAnswer((invocation) async {
+      return invocation.positionalArguments.first as List<String>;
+    });
+
+    sut = ActionService(
+      assetApiRepository,
+      MockDriftAlbumApiRepository(),
+      assetMediaRepository,
+      MockDownloadRepository(),
+      MockTagService(),
+      db,
+    );
+  });
+
+  tearDown(() => db.close());
+
+  group('trash', () {
+    // Regression for the 2026-09-10 "delete doesn't work" report: trashing a
+    // merged asset purged the row and the S3 objects but left the device copy
+    // in DCIM, so the next full device sync re-hashed it to the same checksum,
+    // recreated the row, and re-uploaded it. Trash has to take the device
+    // copy with it.
+    test('hard-deletes the remote copies and removes the device copies', () async {
+      await sut.trash(remoteIds, localIds);
+
+      verify(() => assetApiRepository.delete(remoteIds, true)).called(1);
+      verify(() => assetMediaRepository.deleteAll(localIds)).called(1);
+    });
+
+    test('never touches device media when there are no local copies', () async {
+      await sut.trash(remoteIds, const []);
+
+      verify(() => assetApiRepository.delete(remoteIds, true)).called(1);
+      verifyNever(() => assetMediaRepository.deleteAll(any()));
+    });
+
+    test('removes the remote copies before the device copies', () async {
+      final order = <String>[];
+      when(() => assetApiRepository.delete(any(), any())).thenAnswer((_) async => order.add('remote'));
+      when(() => assetMediaRepository.deleteAll(any())).thenAnswer((_) async {
+        order.add('local');
+        return localIds;
+      });
+
+      await sut.trash(remoteIds, localIds);
+
+      expect(order, ['remote', 'local']);
+    });
+
+    // Seen on device 2026-09-10 right after the fix above: three of five
+    // selected photos had already left the phone (deleted in another gallery
+    // app) while their rows still carried the old `local_id` — the sync keeps
+    // a backed-up row's `local_id` on purpose, see
+    // `LocalSyncService._forgetDeleted`. photo_manager resolves every id
+    // before trashing any and throws on the first unknown one, so the whole
+    // batch failed and the two copies that *were* still on the phone stayed.
+    test('only asks MediaStore to trash the ids that still exist there', () async {
+      when(() => assetMediaRepository.existingIds(any())).thenAnswer((_) async => ['1000011156']);
+
+      await sut.trash(remoteIds, localIds);
+
+      verify(() => assetMediaRepository.deleteAll(['1000011156'])).called(1);
+    });
+
+    test('skips the MediaStore call entirely when none of the ids exist any more', () async {
+      when(() => assetMediaRepository.existingIds(any())).thenAnswer((_) async => const []);
+
+      await sut.trash(remoteIds, localIds);
+
+      verify(() => assetApiRepository.delete(remoteIds, true)).called(1);
+      verifyNever(() => assetMediaRepository.deleteAll(any()));
+    });
+
+    test('a failed device removal surfaces after the remote delete already happened', () async {
+      when(() => assetMediaRepository.deleteAll(any())).thenThrow(StateError('PERMISSION_DENIED'));
+
+      await expectLater(sut.trash(remoteIds, localIds), throwsStateError);
+
+      verify(() => assetApiRepository.delete(remoteIds, true)).called(1);
+    });
+  });
+
+  group('deleteLocal', () {
+    test('clears a stale local_id whose file is already gone, keeping the backed-up row', () async {
+      final writer = AssetWriter(db);
+      await writer.upsertLocal('sum-stale', '1000011138');
+      await writer.updateFields('sum-stale', {'remote_key': '2026/09/09/PXL_a.jpg'});
+      when(() => assetMediaRepository.existingIds(any())).thenAnswer((_) async => const []);
+
+      final deleted = await sut.deleteLocal(['1000011138']);
+
+      expect(deleted, 0);
+      verifyNever(() => assetMediaRepository.deleteAll(any()));
+      final row = await db
+          .customSelect(
+            'SELECT local_id, remote_key FROM gallery_asset WHERE checksum = ?',
+            variables: [Variable.withString('sum-stale')],
+          )
+          .getSingle();
+      expect(row.read<String>('local_id'), '');
+      expect(row.read<String>('remote_key'), '2026/09/09/PXL_a.jpg');
+    });
+
+    test('drops a never-backed-up row whose file is already gone', () async {
+      await AssetWriter(db).upsertLocal('sum-local-only', '1000011157');
+      when(() => assetMediaRepository.existingIds(any())).thenAnswer((_) async => const []);
+
+      await sut.deleteLocal(['1000011157']);
+
+      final rows = await db.customSelect('SELECT checksum FROM gallery_asset').get();
+      expect(rows, isEmpty);
+    });
+  });
+}

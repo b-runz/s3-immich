@@ -10,6 +10,7 @@ const Map<BackupRequirement, String> _titles = {
   BackupRequirement.batteryOptimization: 'Battery optimisation exemption',
   BackupRequirement.backgroundData: 'Unrestricted background data',
   BackupRequirement.mediaAccess: 'Full photo & video access',
+  BackupRequirement.mediaManagement: 'Media management',
 };
 
 /// One line per row, naming the failure that was actually observed rather than
@@ -22,6 +23,8 @@ const Map<BackupRequirement, String> _whys = {
       'screen — every upload fails with a DNS error.',
   BackupRequirement.mediaAccess:
       '"Select photos" partial access hides new photos from the backup scanner, so they are never uploaded.',
+  BackupRequirement.mediaManagement:
+      "Without it, Android asks you to confirm every time a deleted photo's copy is removed from this phone.",
 };
 
 @RoutePage()
@@ -88,6 +91,8 @@ class _BackupReadinessPageState extends ConsumerState<BackupReadinessPage> with 
         await service.fixBackgroundData();
       case BackupRequirement.mediaAccess:
         await service.fixMediaAccess(_readiness?.stateOf(requirement) ?? RequirementState.unsatisfied);
+      case BackupRequirement.mediaManagement:
+        await service.fixMediaManagement();
     }
     await _refresh();
   }
@@ -104,7 +109,7 @@ class _BackupReadinessPageState extends ConsumerState<BackupReadinessPage> with 
               children: [
                 Text(
                   'Android has to allow this app to work in the background, or photo backup silently '
-                  'stops with nothing to show for it. All three of these must be set before the app '
+                  'stops with nothing to show for it. Everything listed here must be set before the app '
                   'can be used.',
                   style: Theme.of(context).textTheme.bodyMedium,
                 ),

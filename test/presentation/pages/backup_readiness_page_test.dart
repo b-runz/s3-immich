@@ -15,6 +15,7 @@ const _allBlocked = BackupReadiness({
   BackupRequirement.batteryOptimization: RequirementState.unsatisfied,
   BackupRequirement.backgroundData: RequirementState.unsatisfied,
   BackupRequirement.mediaAccess: RequirementState.unsatisfied,
+  BackupRequirement.mediaManagement: RequirementState.unsatisfied,
 });
 
 void main() {
@@ -32,9 +33,16 @@ void main() {
     when(() => service.fixBatteryOptimization()).thenAnswer((_) async {});
     when(() => service.fixBackgroundData()).thenAnswer((_) async {});
     when(() => service.fixMediaAccess(any())).thenAnswer((_) async {});
+    when(() => service.fixMediaManagement()).thenAnswer((_) async {});
   });
 
   Future<void> pumpPage(WidgetTester tester) async {
+    // Four rows no longer fit the default 800x600 test viewport, and a ListView
+    // never builds children that far below the fold — so the row-count
+    // assertions need a phone-shaped surface.
+    tester.view.physicalSize = const Size(800, 1600);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
     await tester.pumpConsumerWidget(
       const BackupReadinessPage(),
       overrides: [backupReadinessServiceProvider.overrideWithValue(service)],
@@ -49,11 +57,12 @@ void main() {
       expect(find.text('Battery optimisation exemption'), findsOneWidget);
       expect(find.text('Unrestricted background data'), findsOneWidget);
       expect(find.text('Full photo & video access'), findsOneWidget);
+      expect(find.text('Media management'), findsOneWidget);
       expect(
         find.textContaining('every upload fails with a DNS error'),
         findsOneWidget,
       );
-      expect(find.widgetWithText(FilledButton, 'Fix'), findsNWidgets(3));
+      expect(find.widgetWithText(FilledButton, 'Fix'), findsNWidgets(4));
     });
 
     testWidgets('shows no Fix button for a requirement that is already satisfied', (tester) async {
@@ -62,14 +71,28 @@ void main() {
           BackupRequirement.batteryOptimization: RequirementState.satisfied,
           BackupRequirement.backgroundData: RequirementState.unsatisfied,
           BackupRequirement.mediaAccess: RequirementState.unsatisfied,
+          BackupRequirement.mediaManagement: RequirementState.unsatisfied,
         }),
       );
 
       await pumpPage(tester);
 
-      expect(find.widgetWithText(FilledButton, 'Fix'), findsNWidgets(2));
+      expect(find.widgetWithText(FilledButton, 'Fix'), findsNWidgets(3));
       expect(find.byIcon(Icons.check_circle), findsOneWidget);
-      expect(find.byIcon(Icons.error_outline), findsNWidgets(2));
+      expect(find.byIcon(Icons.error_outline), findsNWidgets(3));
+    });
+
+    testWidgets('the Media management Fix button dispatches to fixMediaManagement', (tester) async {
+      await pumpPage(tester);
+
+      // The fourth row is below the fold in the default 800x600 test viewport.
+      final fix = find.widgetWithText(FilledButton, 'Fix').at(3);
+      await tester.ensureVisible(fix);
+      await tester.pumpAndSettle();
+      await tester.tap(fix);
+      await tester.pumpAndSettle();
+
+      verify(() => service.fixMediaManagement()).called(1);
     });
 
     testWidgets('the background-data Fix button dispatches to fixBackgroundData', (tester) async {

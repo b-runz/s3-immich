@@ -31,6 +31,7 @@ enum StoreKey<T> {
   // that does the uploading is torn down at the end of every cycle.
   dbPushDirty<bool>._(2004),
   dbLastPushUtcMs<int>._(2005),
+  dbPullConsecutiveFailures<int>._(2006),
 
   // Legacy keys that have been migrated to the new metadata store
   legacyBackupRequireCharging<bool>._(7),

@@ -89,6 +89,30 @@ void main() {
       expect(networkHits, 1);
     });
 
+    test('a 404 surfaces as ThumbnailFetchException carrying the status code and key', () async {
+      // Rule 7 (`GallerySyncService.handleFetchFailure`) removes a row only on
+      // a proven 404/403. Until 2026-09-10 this threw a bare ClientException
+      // with the status baked into the message, so the loader could not tell
+      // an absence from a timeout and never reported it — ghost rows whose
+      // thumbnail 404'd stayed forever as black tiles.
+      const s3Key = '.thumbs/2026/09/10/PXL_gone.jpg';
+      when(() => s3.presignGet(s3Key)).thenAnswer((_) async => 'https://example.com/presigned');
+      final svc = ThumbnailCacheService(
+        cacheDir: tempDir,
+        s3: s3,
+        httpClient: MockClient((_) async => http.Response('', 404)),
+      );
+
+      await expectLater(
+        svc.getOrFetch(s3Key),
+        throwsA(
+          isA<ThumbnailFetchException>()
+              .having((e) => e.statusCode, 'statusCode', 404)
+              .having((e) => e.s3Key, 's3Key', s3Key),
+        ),
+      );
+    });
+
     test('throws on non-2xx HTTP response and does not cache', () async {
       const s3Key = '.thumbs/2020/03/06/IMG_004.jpg';
       const fakePresignedUrl = 'https://s3.example.com/presigned';

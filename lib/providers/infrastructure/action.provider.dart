@@ -224,9 +224,10 @@ class ActionNotifier extends Notifier<void> {
 
   Future<ActionResult> trash(ActionSource source) async {
     final ids = _getOwnedRemoteIdsForSource(source);
+    final localIds = _getLocalIdsForSource(source);
 
     try {
-      await _service.trash(ids);
+      await _service.trash(ids, localIds);
       return ActionResult(count: ids.length, success: true);
     } catch (error, stack) {
       _logger.severe('Failed to trash assets', error, stack);

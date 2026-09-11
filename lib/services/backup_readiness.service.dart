@@ -6,11 +6,13 @@ import 'package:immich_mobile/repositories/permission.repository.dart';
 import 'package:logging/logging.dart';
 import 'package:permission_handler/permission_handler.dart';
 
-/// The three OS-level settings background photo backup depends on.
+/// The OS-level settings the app refuses to run without: the three background
+/// photo backup depends on, plus [mediaManagement], which lets a delete remove
+/// the device copy without Android's per-batch confirmation dialog.
 ///
 /// See docs/superpowers/specs/2026-08-28-backup-readiness-gate-design.md for
 /// why each one is here and what breaks when it isn't set.
-enum BackupRequirement { batteryOptimization, backgroundData, mediaAccess }
+enum BackupRequirement { batteryOptimization, backgroundData, mediaAccess, mediaManagement }
 
 enum RequirementState {
   satisfied,
@@ -52,6 +54,7 @@ class BackupReadinessService {
       BackupRequirement.batteryOptimization: await _checkBatteryOptimization(),
       BackupRequirement.backgroundData: await _checkBackgroundData(),
       BackupRequirement.mediaAccess: await _checkMediaAccess(),
+      BackupRequirement.mediaManagement: await _checkMediaManagement(),
     });
   }
 
@@ -93,6 +96,17 @@ class BackupReadinessService {
     }
   }
 
+  /// `MANAGE_MEDIA` has no in-app request dialog — Android only offers a
+  /// settings toggle (`Settings.ACTION_REQUEST_MANAGE_MEDIA`), which this
+  /// opens; the page's resume-driven re-check picks up the result.
+  Future<void> fixMediaManagement() async {
+    try {
+      await _permissionRepository.requestManageMediaPermission();
+    } catch (e, st) {
+      _log.warning('media-management request failed', e, st);
+    }
+  }
+
   Future<RequirementState> _checkBatteryOptimization() async {
     try {
       final exempt = await _permissionApi.isIgnoringBatteryOptimizations();
@@ -125,6 +139,22 @@ class BackupReadinessService {
       return mediaStateOf(status.photos, status.videos);
     } catch (e, st) {
       _log.warning('media-access check failed — treating as satisfied', e, st);
+      return RequirementState.satisfied;
+    }
+  }
+
+  /// Satisfied wherever the permission does not exist (Android <= 11, iOS):
+  /// the native delegate answers `false` there forever, which without the
+  /// support check would make the gate unpassable on those devices.
+  Future<RequirementState> _checkMediaManagement() async {
+    try {
+      if (!await _permissionRepository.isManageMediaSupported()) {
+        return RequirementState.satisfied;
+      }
+      final granted = await _permissionRepository.hasManageMediaPermission();
+      return granted ? RequirementState.satisfied : RequirementState.unsatisfied;
+    } catch (e, st) {
+      _log.warning('media-management check failed — treating as satisfied', e, st);
       return RequirementState.satisfied;
     }
   }

@@ -271,20 +271,25 @@ class AssetQueries {
     );
   }
 
-  Future<GalleryAssetEntityData?> byRemoteKey(String remoteKey) =>
-      _singleRow((t) => t.remoteKey.equals(remoteKey));
+  Future<GalleryAssetEntityData?> byRemoteKey(String remoteKey) => _singleRow((t) => t.remoteKey.equals(remoteKey));
 
   Future<GalleryAssetEntityData?> byLocalId(String localId) => _singleRow((t) => t.localId.equals(localId));
 
+  /// Every row that claims a device copy — `WHERE local_id <> ''`. Small by
+  /// construction (only photos discovered on this phone), which is what lets
+  /// `LocalSyncService.fullSync` reconcile it against the enumerated device
+  /// ids in Dart instead of a giant `NOT IN (...)`.
+  Future<List<GalleryAssetEntityData>> withLocalId() =>
+      (_db.select(_assets)..where((t) => t.localId.equals('').not())).get();
+
   Future<GalleryAssetEntityData?> byChecksum(String checksum) => _singleRow((t) => t.checksum.equals(checksum));
 
-  Future<GalleryAssetEntityData?> _singleRow(
-    Expression<bool> Function($GalleryAssetEntityTable t) predicate,
-  ) async {
-    final rows = await (_db.select(_assets)
-          ..where(predicate)
-          ..limit(1))
-        .get();
+  Future<GalleryAssetEntityData?> _singleRow(Expression<bool> Function($GalleryAssetEntityTable t) predicate) async {
+    final rows =
+        await (_db.select(_assets)
+              ..where(predicate)
+              ..limit(1))
+            .get();
     return rows.isEmpty ? null : rows.single;
   }
 

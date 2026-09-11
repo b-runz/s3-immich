@@ -43,6 +43,14 @@ class PermissionRepository implements IPermissionRepository {
   }
 
   @override
+  Future<bool> isManageMediaSupported() async {
+    if (!Platform.isAndroid) {
+      return false;
+    }
+    return (await DeviceInfoPlugin().androidInfo).version.sdkInt >= 31;
+  }
+
+  @override
   Future<bool> hasManageMediaPermission() {
     return _permissionApi.hasManageMediaPermission();
   }
@@ -90,6 +98,13 @@ abstract interface class IPermissionRepository {
   Future<bool> hasLocationAlwaysPermission();
   Future<bool> requestLocationAlwaysPermission();
   Future<bool> openSettings();
+
+  /// Whether this OS has a `MANAGE_MEDIA` permission at all: Android 12
+  /// (API 31) and up. Below that, and on iOS, `hasManageMediaPermission` is
+  /// permanently `false` (`ManageMediaPermissionDelegate.kt` answers `false`
+  /// under API 31), so callers gating on it must check this first or they
+  /// would wait for a grant that can never come.
+  Future<bool> isManageMediaSupported();
   Future<bool> hasManageMediaPermission();
   Future<bool> requestManageMediaPermission();
   Future<bool> manageMediaPermission();

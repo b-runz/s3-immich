@@ -17,8 +17,70 @@ import 'package:minio_new/models.dart' as minio_models;
 import 'package:minio_new/src/minio_client.dart';
 
 import 'package:immich_mobile/infrastructure/loaders/image_request.dart';
+import 'package:immich_mobile/services/gallery_sync.service.dart';
+import 'package:immich_mobile/services/thumbnail_cache.service.dart';
+import 'package:mocktail/mocktail.dart';
+
+class MockGallerySyncService extends Mock implements GallerySyncService {}
 
 void main() {
+  group('reportThumbnailFetchFailure', () {
+    late MockGallerySyncService sync;
+
+    setUp(() {
+      sync = MockGallerySyncService();
+      when(() => sync.handleFetchFailure(any(), any())).thenAnswer((_) async => true);
+      GallerySyncService.instance = sync;
+    });
+
+    tearDown(() => GallerySyncService.instance = null);
+
+    test('a 404 on a thumbnail is reported under the asset key, not the .thumbs/ key', () async {
+      // Both thumbnail loaders (RemoteImageRequest's cache path and
+      // S3ThumbnailProvider, which the timeline uses for remote-only rows) go
+      // through this one function — on 2026-09-10 the latter let the 404
+      // propagate unreported, so ghost rows stayed as black tiles.
+      reportThumbnailFetchFailure(ThumbnailFetchException('.thumbs/2026/09/10/PXL_gone.jpg', 404));
+      await Future<void>.delayed(Duration.zero);
+
+      verify(() => sync.handleFetchFailure('2026/09/10/PXL_gone.jpg', 404)).called(1);
+    });
+
+    test('anything but 404/403 is not reported', () async {
+      reportThumbnailFetchFailure(ThumbnailFetchException('.thumbs/2026/09/10/PXL_gone.jpg', 500));
+      await Future<void>.delayed(Duration.zero);
+
+      verifyNever(() => sync.handleFetchFailure(any(), any()));
+    });
+
+    test('is a no-op when no sync service instance is set', () async {
+      GallerySyncService.instance = null;
+
+      expect(() => reportThumbnailFetchFailure(ThumbnailFetchException('.thumbs/k', 404)), returnsNormally);
+    });
+  });
+
+  group('thumbnail fetch failures feed the same rule-7 hook as originals', () {
+    test('remoteKeyForThumbnailUri strips the .thumbs/ prefix to recover the asset key', () {
+      expect(remoteKeyForThumbnailUri('.thumbs/2026/09/10/PXL_gone.jpg'), '2026/09/10/PXL_gone.jpg');
+    });
+
+    test('remoteKeyForThumbnailUri returns null for anything that is not a thumbnail key', () {
+      expect(remoteKeyForThumbnailUri('2026/09/10/PXL_gone.jpg'), isNull);
+      expect(remoteKeyForThumbnailUri('.thumbs/'), isNull);
+    });
+
+    test('statusCodeForThumbnailFetchFailure passes 404 and 403 through', () {
+      expect(statusCodeForThumbnailFetchFailure(ThumbnailFetchException('.thumbs/k', 404)), 404);
+      expect(statusCodeForThumbnailFetchFailure(ThumbnailFetchException('.thumbs/k', 403)), 403);
+    });
+
+    test('statusCodeForThumbnailFetchFailure returns null for anything else', () {
+      expect(statusCodeForThumbnailFetchFailure(ThumbnailFetchException('.thumbs/k', 500)), isNull);
+      expect(statusCodeForThumbnailFetchFailure(ThumbnailFetchException('.thumbs/k', 429)), isNull);
+    });
+  });
+
   group('statusCodeForS3FetchFailure', () {
     test('returns 404 for a bare 404 response', () {
       final response = MinioResponse.bytes(Uint8List(0), 404);

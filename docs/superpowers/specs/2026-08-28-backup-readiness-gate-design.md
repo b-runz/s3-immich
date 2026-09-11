@@ -61,16 +61,31 @@ backup depends on are in place. Not a warning banner. Not a dismissible card. A
 **hard blocking gate** at the front of the navigation stack, with a deep link
 or a system dialog to fix each requirement, and no "continue anyway" bypass.
 
-The gate covers exactly three requirements. Everything else is out of scope
-(see Non-goals).
+The gate covers exactly four requirements: the three below that background
+backup depends on, plus (since 2026-09-10) the Media management permission that
+lets a delete remove the device copy without Android's confirmation dialog.
+Everything else is out of scope (see Non-goals).
 
-## The three requirements
+## The requirements
 
 | Requirement | Read via | Unsatisfied when | Fix action |
 |---|---|---|---|
 | Battery-optimization exemption | `PowerManager.isIgnoringBatteryOptimizations(packageName)` | returns `false` | `Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, "package:$pkg")` — the official one-tap system dialog. Falls back to `Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS` (the app list) if the dialog intent cannot be launched. |
 | Unrestricted background / metered data | `ConnectivityManager.getRestrictBackgroundStatus()` | returns `RESTRICT_BACKGROUND_STATUS_ENABLED`. `DISABLED` and `WHITELISTED` both count as satisfied. | `Intent(Settings.ACTION_IGNORE_BACKGROUND_DATA_RESTRICTIONS_SETTINGS, "package:$pkg")`, falling back to `ACTION_APPLICATION_DETAILS_SETTINGS` |
 | Full media access | `permission_handler`'s `Permission.photos.status` and `Permission.videos.status` (see the important caveat below) | either status is anything other than `granted` — **including `limited`** | request the permission; if permanently denied, deep-link `ACTION_APPLICATION_DETAILS_SETTINGS` |
+| Media management (`MANAGE_MEDIA`, Android 12+) | `MediaStore.canManageMedia(context)` via the existing `ManageMediaPermissionDelegate` | returns `false` on Android 12+. Android ≤ 11 and iOS have no such permission and count as satisfied, gated by `IPermissionRepository.isManageMediaSupported`. | `Intent(Settings.ACTION_REQUEST_MANAGE_MEDIA, "package:$pkg")` — a system settings toggle, there is no in-app request dialog |
+
+### Why Media management is in the gate (added 2026-09-10)
+
+`ActionService.trash` removes the device copy of a merged asset along with its
+row and S3 objects — see the 2026-09-10 finding in `project_purge_propagation_gaps`:
+without that, `LocalSyncService.fullSync()` re-hashes the surviving DCIM file on
+the next launch and resurrects the asset. The removal goes through
+`MediaStore.createDeleteRequest`, which Android fronts with its own confirmation
+dialog for every batch **unless** the app holds `MANAGE_MEDIA`. It is not a
+backup dependency, but it is the same kind of thing as the other three — an
+OS-level setting with a deep link and no in-app request path — so it lives on the
+same page rather than behind a one-off startup prompt.
 
 ### `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` is Play-restricted, and that is fine here
 
@@ -298,6 +313,8 @@ Row copy — each line names the actual observed failure, not a generic warning:
    fails with a DNS error."
 3. **Full photo & video access** — "'Select photos' partial access hides new
    photos from the backup scanner, so they are never uploaded."
+4. **Media management** — "Without it, Android asks you to confirm every time a
+   deleted photo's copy is removed from this phone."
 
 **Load-bearing detail: the page must re-check on `AppLifecycleState.resumed`.**
 Every Fix action sends the user out to a system Settings screen. When they come

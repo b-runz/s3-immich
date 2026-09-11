@@ -208,7 +208,12 @@ void main() {
       expect(await assetByLocalId('local-4'), isNull);
     });
 
-    test('an already-backed-up asset is left untouched when the device deletes its local copy', () async {
+    test('an already-backed-up asset keeps its row but loses its stale local_id when the device deletes the copy', () async {
+      // Rule 7: only S3 can justify removing the row. But a row that keeps a
+      // local_id for a file that is gone is a trap — the image provider takes
+      // the device path for any row with a local_id, that load fails with no
+      // fallback to S3, so the row never reaches the 404 that would remove it
+      // (observed 2026-09-10: five ghost rows re-adopted from a stale snapshot).
       await db.customStatement(
         "INSERT INTO gallery_asset (checksum, local_id, remote_key) VALUES ('cs-backed-up', 'local-5', 'remote-key-5')",
       );
@@ -219,9 +224,86 @@ void main() {
 
       await sut.sync();
 
-      final row = await assetByLocalId('local-5');
-      expect(row, isNotNull);
-      expect(row!.read<String>('remote_key'), 'remote-key-5');
+      expect(await assetByLocalId('local-5'), isNull);
+      final row = await db
+          .customSelect(
+            'SELECT local_id, remote_key FROM gallery_asset WHERE checksum = ?',
+            variables: [Variable.withString('cs-backed-up')],
+          )
+          .getSingle();
+      expect(row.read<String>('local_id'), '');
+      expect(row.read<String>('remote_key'), 'remote-key-5');
+    });
+  });
+
+  group('fullSync — stale local_ids', () {
+    Future<void> stubOneAlbumWith(List<String> ids) async {
+      when(
+        () => localAlbumService.getBackupAlbums(),
+      ).thenAnswer((_) async => [backupAlbum('album-1').copyWith(assetCount: ids.length)]);
+      when(() => nativeSyncApi.getAssetsForAlbum('album-1')).thenAnswer((_) async => ids.map(platformAsset).toList());
+      when(() => nativeSyncApi.hashAssets(ids, allowNetworkAccess: true)).thenAnswer(
+        (_) async => [for (final id in ids) HashResult(assetId: id, hash: 'cs-$id')],
+      );
+    }
+
+    test('clears the local_id of a backed-up row whose file the device no longer lists', () async {
+      // The shape of a row re-adopted from an older DB snapshot after the
+      // device copy was deleted: backed up, local_id pointing at nothing.
+      await db.customStatement(
+        "INSERT INTO gallery_asset (checksum, local_id, remote_key) VALUES ('cs-ghost', 'local-gone', 'remote-key-ghost')",
+      );
+      await stubOneAlbumWith(['local-present']);
+
+      await sut.fullSync();
+
+      final row = await db
+          .customSelect(
+            'SELECT local_id, remote_key FROM gallery_asset WHERE checksum = ?',
+            variables: [Variable.withString('cs-ghost')],
+          )
+          .getSingle();
+      expect(row.read<String>('local_id'), '');
+      expect(row.read<String>('remote_key'), 'remote-key-ghost');
+      expect((await assetByLocalId('local-present'))!.read<String>('checksum'), 'cs-local-present');
+    });
+
+    test('removes a never-backed-up row whose file the device no longer lists', () async {
+      await db.customStatement(
+        "INSERT INTO gallery_asset (checksum, local_id, remote_key) VALUES ('cs-orphan', 'local-orphan', '')",
+      );
+      await stubOneAlbumWith(['local-present']);
+
+      await sut.fullSync();
+
+      final rows = await db
+          .customSelect('SELECT 1 FROM gallery_asset WHERE checksum = ?', variables: [Variable.withString('cs-orphan')])
+          .get();
+      expect(rows, isEmpty);
+    });
+
+    test('leaves a local_id alone when the device still lists the file', () async {
+      await db.customStatement(
+        "INSERT INTO gallery_asset (checksum, local_id, remote_key) VALUES ('cs-local-present', 'local-present', 'remote-key-present')",
+      );
+      await stubOneAlbumWith(['local-present']);
+
+      await sut.fullSync();
+
+      expect((await assetByLocalId('local-present'))!.read<String>('remote_key'), 'remote-key-present');
+    });
+
+    test('does not touch any local_id when no album is selected for backup', () async {
+      // Nothing was enumerated, so "not listed" would be true of every row —
+      // that is an absence of information, not evidence the files are gone.
+      await db.customStatement(
+        "INSERT INTO gallery_asset (checksum, local_id, remote_key) VALUES ('cs-keep', 'local-keep', 'remote-key-keep')",
+      );
+      when(() => localAlbumService.getBackupAlbums()).thenAnswer((_) async => []);
+
+      await sut.fullSync();
+
+      expect(await assetByLocalId('local-keep'), isNotNull);
     });
   });
 

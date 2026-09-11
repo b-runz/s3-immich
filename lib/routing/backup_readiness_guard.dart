@@ -15,7 +15,7 @@ class BackupReadinessGuard extends AutoRouteGuard {
   final Ref _ref;
 
   /// Set once a check has come back ready. Without it, this guard would fire
-  /// three Pigeon round trips on every route push in the app. Per-process, never
+  /// four Pigeon round trips on every route push in the app. Per-process, never
   /// persisted; the gate page's resume-driven re-check covers the fix flow, and
   /// a revocation made after the gate has been passed is caught on the next cold
   /// start.
@@ -27,7 +27,7 @@ class BackupReadinessGuard extends AutoRouteGuard {
   void onNavigation(NavigationResolver resolver, StackRouter router) async {
     // iOS has no equivalent per-app metered-background firewall or Doze
     // allowlist; the platform stubs would answer "satisfied" anyway, so short
-    // circuit rather than paying for three channel round trips.
+    // circuit rather than paying for four channel round trips.
     if (_satisfied || !CurrentPlatform.isAndroid) {
       resolver.next(true);
       return;

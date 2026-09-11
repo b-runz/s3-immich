@@ -9,6 +9,7 @@ import 'package:immich_mobile/domain/models/asset/base_asset.model.dart';
 import 'package:immich_mobile/domain/services/local_album.service.dart';
 import 'package:immich_mobile/infrastructure/db/asset_queries.dart';
 import 'package:immich_mobile/infrastructure/db/asset_writer.dart';
+import 'package:immich_mobile/infrastructure/db/gallery_schema.drift.dart';
 import 'package:immich_mobile/platform/native_sync_api.g.dart';
 import 'package:immich_mobile/repositories/asset_media.repository.dart';
 import 'package:immich_mobile/repositories/permission.repository.dart';
@@ -135,6 +136,9 @@ class LocalSyncService {
       }
 
       await _hashAndRecord(allAssets);
+      if (backupAlbums.isNotEmpty) {
+        await _forgetLocalCopiesNotIn(seenIds);
+      }
       await _nativeSyncApi.checkpointSync();
     } catch (e, s) {
       _log.severe("Error performing full device sync", e, s);
@@ -277,20 +281,49 @@ class LocalSyncService {
   /// for good: S3 is authoritative (design spec's "Sync — S3 is
   /// authoritative, the collection only grows") so a photo that has already
   /// been backed up keeps its `gallery_asset` row and its S3 objects
-  /// untouched — only its `local_id` is now stale. There is no
-  /// `AssetWriter` method that clears just that one column (`upsertLocal`
-  /// only ever *sets* it, per its own doc comment), and adding one is
-  /// `asset_writer.dart` surface outside this file's scope, so a row with a
-  /// remote backup is deliberately left alone rather than reached into
-  /// directly. A photo that was never backed up (`remote_key` empty) has
+  /// untouched — only its `local_id` is now stale, and that column is
+  /// cleared. A photo that was never backed up (`remote_key` empty) has
   /// nothing else referencing it once the device copy is gone, so its row
   /// is removed outright via `AssetWriter.deleteAsset`.
   Future<void> _forgetDeleted(List<String> localIds) async {
     for (final localId in localIds) {
       final row = await _queries.byLocalId(localId);
-      if (row != null && row.remoteKey.isEmpty) {
-        await _writer.deleteAsset(row.checksum);
+      if (row != null) {
+        await _forgetLocalCopy(row);
       }
+    }
+  }
+
+  /// [fullSync]'s counterpart to [_forgetDeleted]: every row whose `local_id`
+  /// is not among the ids the device just enumerated across the selected
+  /// backup albums. Two sources of such rows, both seen on 2026-09-10: the
+  /// device copy was deleted while the app was not watching (another
+  /// gallery app, or Android emptying its trash), and a row re-adopted from
+  /// an older `.meta/s3immich.db.gz` snapshot by `GallerySyncService.pull`'s
+  /// union after this phone had deleted the asset.
+  ///
+  /// Why a stale `local_id` matters — it is not merely untidy: the image
+  /// provider takes the device path for any row that has one, that load
+  /// fails with no fallback to S3, so the row never reaches the 404 that
+  /// rule 7 (`GallerySyncService.handleFetchFailure`) removes rows on. Left
+  /// alone, such a ghost row is a blank tile that survives every launch and
+  /// rides along in the next DB push. Clearing the id sends it down the S3
+  /// path instead, where the 404 (or, for an asset that still exists in the
+  /// bucket, the real thumbnail) does the right thing. Only called when at
+  /// least one album was enumerated — see the caller.
+  Future<void> _forgetLocalCopiesNotIn(Set<String> presentLocalIds) async {
+    for (final row in await _queries.withLocalId()) {
+      if (!presentLocalIds.contains(row.localId)) {
+        await _forgetLocalCopy(row);
+      }
+    }
+  }
+
+  Future<void> _forgetLocalCopy(GalleryAssetEntityData row) async {
+    if (row.remoteKey.isEmpty) {
+      await _writer.deleteAsset(row.checksum);
+    } else {
+      await _writer.upsertLocal(row.checksum, '');
     }
   }
 

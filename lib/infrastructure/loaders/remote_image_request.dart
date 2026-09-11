@@ -39,6 +39,9 @@ class RemoteImageRequest extends ImageRequest {
     final Uint8List bytes;
     try {
       bytes = await cache.getOrFetch(uri);
+    } on ThumbnailFetchException catch (e) {
+      reportThumbnailFetchFailure(e);
+      return null;
     } catch (_) {
       return null;
     }
@@ -55,6 +58,9 @@ class RemoteImageRequest extends ImageRequest {
     final Uint8List bytes;
     try {
       bytes = await cache.getOrFetch(uri);
+    } on ThumbnailFetchException catch (e) {
+      reportThumbnailFetchFailure(e);
+      return null;
     } catch (_) {
       return null;
     }
@@ -234,6 +240,40 @@ class RemoteImageRequest extends ImageRequest {
 /// Only `404` and `403` ever come back — anything else (a `5xx`, or a
 /// `MinioS3Error` with no recognizable not-found signal at all) returns
 /// `null`, and the caller must not report it as a fetch failure.
+/// The thumbnail counterpart of `RemoteImageRequest._reportS3FetchFailure`,
+/// shared by every thumbnail loader: `RemoteImageRequest`'s cache path and
+/// `S3ThumbnailProvider`, which the timeline uses for remote-only rows.
+/// Thumbnails are fetched by `ThumbnailCacheService` over a presigned HTTP
+/// GET rather than through `S3Service`, so their failures never were
+/// `MinioS3Error`s and, until 2026-09-10, were swallowed whole — a row whose
+/// thumbnail 404'd stayed as a black tile forever, even though the thumbnail
+/// is the fetch that actually happens for every asset in the timeline. Same
+/// 404/403-only line as the original path (rule 7:
+/// [GallerySyncService.handleFetchFailure]), and reported under the asset's
+/// own key, not the `.thumbs/` one. Fire-and-forget, like the original path.
+void reportThumbnailFetchFailure(ThumbnailFetchException e) {
+  final statusCode = statusCodeForThumbnailFetchFailure(e);
+  final remoteKey = remoteKeyForThumbnailUri(e.s3Key);
+  if (statusCode == null || remoteKey == null) return;
+  unawaited(GallerySyncService.instance?.handleFetchFailure(remoteKey, statusCode));
+}
+
+/// `.thumbs/{remote_key}` -> `{remote_key}`; `null` for anything that is not
+/// a thumbnail key (the original path reports under its own key already).
+String? remoteKeyForThumbnailUri(String uri) {
+  const prefix = '.thumbs/';
+  if (!uri.startsWith(prefix) || uri.length == prefix.length) return null;
+  return uri.substring(prefix.length);
+}
+
+/// Same contract as [statusCodeForS3FetchFailure], for the thumbnail path:
+/// only a real `404`/`403` is proof of absence; everything else is `null`
+/// and must not be reported.
+int? statusCodeForThumbnailFetchFailure(ThumbnailFetchException e) {
+  final status = e.statusCode;
+  return (status == 404 || status == 403) ? status : null;
+}
+
 int? statusCodeForS3FetchFailure(MinioS3Error e) {
   final status = e.response?.statusCode;
   if (status == 404 || status == 403) return status;

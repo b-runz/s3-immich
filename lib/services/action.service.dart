@@ -121,8 +121,21 @@ class ActionService {
   /// `deleteRemoteAndLocal` with `force: true` rather than duplicating it —
   /// the method stays, under its old name, only because trash-labeled
   /// buttons/bottom sheets in the UI still call it by that name.
-  Future<void> trash(List<String> remoteIds) async {
-    await deleteRemoteAndLocal(remoteIds, const []);
+  ///
+  /// [localIds] must be the device copies of the same assets. Until
+  /// 2026-09-10 this passed `const []`, which made every trash of a merged
+  /// asset self-undoing: the row and the S3 objects went, the DCIM file
+  /// stayed, and the next `LocalSyncService.fullSync()` (every app launch)
+  /// re-hashed it to the same checksum, recreated the row with
+  /// `backup_state = 0`, and re-uploaded it. There is no tombstone anywhere
+  /// in the schema, so the device copy has to go with the row.
+  /// `AssetMediaRepository.deleteAll` deletes it outright via
+  /// `MediaStore.createDeleteRequest` — silent when the app holds
+  /// `MANAGE_MEDIA`, otherwise behind the system confirmation. Not the OS
+  /// trash: a trashed file stays readable through its old `local_id`, so a
+  /// row re-adopted from a stale DB snapshot kept showing the deleted photo.
+  Future<void> trash(List<String> remoteIds, List<String> localIds) async {
+    await deleteRemoteAndLocal(remoteIds, localIds);
   }
 
   /// No-op beyond the call itself: there is nothing to restore from without
@@ -340,13 +353,17 @@ class ActionService {
   /// to keep its row; one that was backed up just loses its `local_id` —
   /// the same "leave every other column alone" guarantee `upsertLocal`
   /// already gives a restore from a fresh install.
+  /// Ids MediaStore no longer knows are not sent to photo_manager (one
+  /// unknown id fails its whole batch — see `AssetMediaRepository.existingIds`)
+  /// but still go through the row bookkeeping below: their file is already
+  /// gone, so the outcome for the row is the same as a successful removal.
+  /// The returned count is only what was actually removed from the device.
   Future<int> _deleteLocalAssets(List<String> localIds) async {
-    final deletedIds = await _assetMediaRepository.deleteAll(localIds);
-    if (deletedIds.isEmpty) {
-      return 0;
-    }
+    final present = await _assetMediaRepository.existingIds(localIds);
+    final alreadyGone = localIds.where((id) => !present.contains(id));
+    final deletedIds = present.isEmpty ? const <String>[] : await _assetMediaRepository.deleteAll(present);
 
-    for (final localId in deletedIds) {
+    for (final localId in [...deletedIds, ...alreadyGone]) {
       final row = await _queries.byLocalId(localId);
       if (row == null) {
         continue;

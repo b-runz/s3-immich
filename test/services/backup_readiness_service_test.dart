@@ -23,6 +23,8 @@ void main() {
     when(() => permissions.getMediaPermissionStatus()).thenAnswer(
       (_) async => (photos: PermissionStatus.granted, videos: PermissionStatus.granted),
     );
+    when(() => permissions.isManageMediaSupported()).thenAnswer((_) async => true);
+    when(() => permissions.hasManageMediaPermission()).thenAnswer((_) async => true);
   }
 
   setUp(() {
@@ -32,14 +34,68 @@ void main() {
     stubAllSatisfied();
   });
 
+  group('BackupReadinessService.fixMediaManagement', () {
+    test('opens the system Media management screen and swallows failures', () async {
+      when(() => permissions.requestManageMediaPermission()).thenAnswer((_) async => true);
+      await sut.fixMediaManagement();
+      verify(() => permissions.requestManageMediaPermission()).called(1);
+
+      when(() => permissions.requestManageMediaPermission()).thenThrow(Exception('no activity'));
+      await expectLater(sut.fixMediaManagement(), completes);
+    });
+  });
+
   group('BackupReadinessService.check', () {
-    test('reports ready when all three requirements are satisfied', () async {
+    test('reports ready when all four requirements are satisfied', () async {
       final readiness = await sut.check();
 
       expect(readiness.isReady, isTrue);
       expect(readiness.stateOf(BackupRequirement.batteryOptimization), RequirementState.satisfied);
       expect(readiness.stateOf(BackupRequirement.backgroundData), RequirementState.satisfied);
       expect(readiness.stateOf(BackupRequirement.mediaAccess), RequirementState.satisfied);
+      expect(readiness.stateOf(BackupRequirement.mediaManagement), RequirementState.satisfied);
+    });
+
+    // MANAGE_MEDIA: without it every trash of a merged asset puts Android's
+    // own confirmation dialog in front of the device-copy removal
+    // (`ActionService.trash` -> `MediaStore.createTrashRequest`); with it the
+    // same call is silent. Added 2026-09-10 next to the other OS settings
+    // rather than as a one-off startup prompt.
+    test('blocks when Media management is supported but not granted', () async {
+      when(() => permissions.hasManageMediaPermission()).thenAnswer((_) async => false);
+
+      final readiness = await sut.check();
+
+      expect(readiness.isReady, isFalse);
+      expect(readiness.stateOf(BackupRequirement.mediaManagement), RequirementState.unsatisfied);
+    });
+
+    test('treats Media management as satisfied where the OS has no such permission', () async {
+      // Android 11 and below, and iOS: MediaStore.canManageMedia does not exist,
+      // so the delegate would answer false forever and brick the gate.
+      when(() => permissions.isManageMediaSupported()).thenAnswer((_) async => false);
+      when(() => permissions.hasManageMediaPermission()).thenAnswer((_) async => false);
+
+      final readiness = await sut.check();
+
+      expect(readiness.stateOf(BackupRequirement.mediaManagement), RequirementState.satisfied);
+      verifyNever(() => permissions.hasManageMediaPermission());
+    });
+
+    test('treats a thrown Media management check as satisfied and logs a warning', () async {
+      final records = <LogRecord>[];
+      final sub = Logger('BackupReadinessService').onRecord.listen(records.add);
+      addTearDown(sub.cancel);
+
+      when(() => permissions.hasManageMediaPermission()).thenThrow(Exception('channel-error'));
+
+      final readiness = await sut.check();
+
+      expect(readiness.stateOf(BackupRequirement.mediaManagement), RequirementState.satisfied);
+      expect(
+        records.where((r) => r.level == Level.WARNING).map((r) => r.message),
+        contains('media-management check failed — treating as satisfied'),
+      );
     });
 
     test('blocks when the app is not exempt from battery optimization', () async {
