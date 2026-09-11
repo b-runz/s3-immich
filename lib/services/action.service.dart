@@ -164,6 +164,14 @@ class ActionService {
   ///    cannot; that error propagates here and the action reports failure.
   /// 4. Row bookkeeping for the local ids that are gone from the device
   ///    ([_forgetDeviceCopies]) — a no-op for rows step 3 already removed.
+  ///    Runs even when step 3 throws (`finally`): the device file is gone
+  ///    either way by this point, and this step only records that fact
+  ///    against the row — it does not depend on the remote delete having
+  ///    succeeded. Skipping it on a thrown remote delete would leave a
+  ///    backed-up row with a stale `local_id` pointing at a file that no
+  ///    longer exists, and would leave a never-backed-up row in a mixed
+  ///    selection standing entirely, still claiming a device copy it no
+  ///    longer has.
   Future<void> deleteRemoteAndLocal(List<String> remoteIds, List<String> localIds) async {
     final removal = await _removeDeviceCopies(localIds);
 
@@ -180,11 +188,13 @@ class ActionService {
       remaining.add(remoteId);
     }
 
-    if (remaining.isNotEmpty) {
-      await _assetApiRepository.delete(remaining, true);
+    try {
+      if (remaining.isNotEmpty) {
+        await _assetApiRepository.delete(remaining, true);
+      }
+    } finally {
+      await _forgetDeviceCopies(removal.gone);
     }
-
-    await _forgetDeviceCopies(removal.gone);
   }
 
   Future<int> deleteLocal(List<String> localIds) async {

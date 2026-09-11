@@ -165,6 +165,45 @@ void main() {
       verifyNever(() => assetMediaRepository.deleteAll(any()));
       verify(() => assetApiRepository.delete(['2026/09/10/PXL_a.jpg'], true)).called(1);
     });
+
+    // F2: device files are already gone by the time assetApiRepository.delete
+    // runs (handler 500). Row bookkeeping must still run, or a backed-up row
+    // is left with a stale local_id pointing at a file that no longer exists.
+    test('runs local row bookkeeping even when the remote delete throws', () async {
+      final writer = AssetWriter(db);
+      await writer.upsertLocal('sum-a', '1000011156');
+      await writer.updateFields('sum-a', {'remote_key': '2026/09/10/PXL_a.jpg'});
+      when(() => assetApiRepository.delete(any(), any())).thenThrow(StateError('500'));
+
+      await expectLater(sut.trash(['2026/09/10/PXL_a.jpg'], ['1000011156']), throwsStateError);
+
+      final row = await db
+          .customSelect('SELECT local_id FROM gallery_asset WHERE checksum = ?', variables: [Variable.withString('sum-a')])
+          .getSingle();
+      expect(row.read<String>('local_id'), '');
+    });
+
+    test(
+      'a mixed selection still forgets a never-backed-up asset when the remote delete for the other asset throws',
+      () async {
+        final writer = AssetWriter(db);
+        await writer.upsertLocal('sum-a', '1000011156');
+        await writer.updateFields('sum-a', {'remote_key': '2026/09/10/PXL_a.jpg'});
+        await writer.upsertLocal('sum-local', '1000011157');
+        when(() => assetApiRepository.delete(any(), any())).thenThrow(StateError('500'));
+
+        await expectLater(sut.trash(['2026/09/10/PXL_a.jpg'], ['1000011156', '1000011157']), throwsStateError);
+
+        final localOnlyRows = await db
+            .customSelect('SELECT checksum FROM gallery_asset WHERE checksum = ?', variables: [Variable.withString('sum-local')])
+            .get();
+        expect(localOnlyRows, isEmpty, reason: 'a never-backed-up row with no device copy left should be tombstoned');
+        final tombstones = await db
+            .customSelect('SELECT 1 FROM deleted_asset WHERE checksum = ?', variables: [Variable.withString('sum-local')])
+            .get();
+        expect(tombstones, hasLength(1));
+      },
+    );
   });
 
   group('deleteLocal', () {
