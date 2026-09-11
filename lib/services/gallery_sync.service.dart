@@ -273,7 +273,17 @@ class GallerySyncService {
   /// [_schedule], so a mutation made in one isolate (a foreground upload, an
   /// ML pass) is still remembered by whichever later background cycle is
   /// the one that becomes due.
-  Future<void> markDirty() => _schedule.setDirty(true);
+  ///
+  /// Skips the write when the flag is already set: since 2026-09-11 every
+  /// `AssetWriter` mutation calls this (spec §6), and a full local sync
+  /// writes thousands of rows — that must cost one `Store.put`, not one per
+  /// row.
+  Future<void> markDirty() async {
+    if (_schedule.dirty) {
+      return;
+    }
+    await _schedule.setDirty(true);
+  }
 
   /// Whether [pushInterval] has elapsed since the last successful [push]. A
   /// store that has never pushed is due immediately.

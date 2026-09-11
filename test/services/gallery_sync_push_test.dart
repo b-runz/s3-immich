@@ -335,4 +335,41 @@ void main() {
 
     verify(() => s3.uploadFileGzipped(_remoteDbKey, localDbPath)).called(1);
   });
+
+  group('markDirty', () {
+    test('writes the flag once when clean and not again while already dirty', () async {
+      final schedule = _CountingScheduleStore();
+      final counted = GallerySyncService(
+        localDb,
+        s3,
+        localDbPath: p.join(tempDir.path, 'unused_local.db'),
+        tempDbPath: p.join(tempDir.path, 'unused_remote.db'),
+        schedule: schedule,
+      );
+
+      await counted.markDirty();
+      await counted.markDirty();
+      await counted.markDirty();
+
+      expect(schedule.dirty, isTrue);
+      expect(schedule.setDirtyCalls, 1);
+    });
+  });
+}
+
+class _CountingScheduleStore implements PushScheduleStore {
+  @override
+  bool dirty = false;
+  @override
+  int? lastPushUtcMs;
+  int setDirtyCalls = 0;
+
+  @override
+  Future<void> setDirty(bool value) async {
+    setDirtyCalls++;
+    dirty = value;
+  }
+
+  @override
+  Future<void> setLastPushUtcMs(int value) async => lastPushUtcMs = value;
 }

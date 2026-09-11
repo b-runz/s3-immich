@@ -305,6 +305,10 @@ void main() {
         () => s3.getObject('.faces/gone.json.gz'),
       ).thenThrow(MinioS3Error('Not Found', null, MinioResponse.bytes(Uint8List(0), 404)));
       when(() => s3.getObject('.faces/ok.json.gz')).thenAnswer((_) async => _sidecar({'f-ok': _unit([1, 0, 0, 0])}));
+      // The insertAsset fixtures above went through AssetWriter, which itself
+      // marks dirty on every write (spec 2026-09-11 §6) — clear that noise so
+      // the verify below counts only the drain's own markDirty call.
+      clearInteractions(sync);
 
       await run();
 
@@ -327,6 +331,9 @@ void main() {
       when(
         () => s3.getObject('.faces/forbidden.json.gz'),
       ).thenThrow(MinioS3Error('Forbidden', null, MinioResponse.bytes(Uint8List(0), 403)));
+      // insertAsset went through AssetWriter, which marks dirty on every
+      // write (spec 2026-09-11 §6) — clear that noise before the verifyNever.
+      clearInteractions(sync);
 
       await run();
 
@@ -345,6 +352,9 @@ void main() {
       when(() => s3.getObject('.faces/nobucket.json.gz')).thenThrow(
         MinioS3Error('NoSuchBucket', minio.Error('NoSuchBucket', null, null, null), MinioResponse.bytes(Uint8List(0), 404)),
       );
+      // insertAsset went through AssetWriter, which marks dirty on every
+      // write (spec 2026-09-11 §6) — clear that noise before the verifyNever.
+      clearInteractions(sync);
 
       await run();
 
@@ -393,6 +403,9 @@ void main() {
         () => s3.getObject('.faces/first.json.gz'),
       ).thenThrow(MinioS3Error('Service Unavailable', null, MinioResponse.bytes(Uint8List(0), 503)));
       when(() => s3.getObject('.faces/second.json.gz')).thenAnswer((_) async => _sidecar({'f-second': _unit([0, 1, 0, 0])}));
+      // insertAsset went through AssetWriter, which marks dirty on every
+      // write (spec 2026-09-11 §6) — clear that noise before the verifyNever.
+      clearInteractions(sync);
 
       await run();
 
@@ -415,6 +428,9 @@ void main() {
       await insertAsset('net', sidecarKey: '.faces/net.json.gz');
       await insertFace('f-net', 'net');
       when(() => s3.getObject('.faces/net.json.gz')).thenThrow(const SocketException('offline'));
+      // insertAsset went through AssetWriter, which marks dirty on every
+      // write (spec 2026-09-11 §6) — clear that noise before the verifyNever.
+      clearInteractions(sync);
 
       await run();
 
@@ -446,6 +462,9 @@ void main() {
       await insertFace('f-absent', 'partial', personId: 'p1');
       final v = _unit([1, 0, 0, 0]);
       when(() => s3.getObject('.faces/partial.json.gz')).thenAnswer((_) async => _sidecar({'f-present': v}));
+      // insertAsset went through AssetWriter, which marks dirty on every
+      // write (spec 2026-09-11 §6) — clear that noise before the verifyNever.
+      clearInteractions(sync);
 
       await run();
       await run();

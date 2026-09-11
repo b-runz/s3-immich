@@ -1,8 +1,11 @@
+import 'dart:async';
+
 import 'package:drift/drift.dart';
 import 'package:immich_mobile/domain/models/asset/base_asset.model.dart';
 import 'package:immich_mobile/domain/models/events.model.dart';
 import 'package:immich_mobile/domain/utils/event_stream.dart';
 import 'package:immich_mobile/infrastructure/db/text_folding.dart';
+import 'package:immich_mobile/services/gallery_sync.service.dart';
 
 /// Everything `AssetWriter.upsertAsset` needs, minus the columns it must
 /// never take as input: the three derived search-text columns
@@ -557,5 +560,15 @@ class AssetWriter {
   /// The one signal every `TimelineFactory` query re-fetches on — see
   /// `GalleryDataChangedEvent`'s doc comment for why this exists at all: none of
   /// this class's writes are visible to a Drift `.watch()` stream on their own.
-  void _notifyChanged() => EventStream.shared.emit(const GalleryDataChangedEvent());
+  ///
+  /// Also the one place every local mutation, add or delete, marks the synced
+  /// database dirty so it rides the next due `GallerySyncService.flush()`
+  /// (spec 2026-09-11 §6; rewrite rule 5). `pull()` does not write through
+  /// this class, so a pull that changes nothing does not dirty the database.
+  /// `instance` is null in unit tests that do not set it, making this a no-op
+  /// there; `markDirty` itself is guarded so this is cheap when already dirty.
+  void _notifyChanged() {
+    EventStream.shared.emit(const GalleryDataChangedEvent());
+    unawaited(GallerySyncService.instance?.markDirty());
+  }
 }

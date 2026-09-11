@@ -5,6 +5,8 @@ import 'package:immich_mobile/infrastructure/db/asset_writer.dart';
 import 'package:immich_mobile/infrastructure/db/gallery_fts.dart';
 import 'package:immich_mobile/infrastructure/db/gallery_schema.drift.dart';
 import 'package:immich_mobile/infrastructure/repositories/db.repository.dart';
+import 'package:immich_mobile/services/gallery_sync.service.dart';
+import 'package:mocktail/mocktail.dart';
 
 Future<List<String>> _matches(Drift db, String match) async {
   final rows = await db
@@ -393,4 +395,44 @@ void main() {
       expect(rows.single.reason, 'still denied');
     });
   });
+
+  group('dirty flag', () {
+    late MockGallerySyncService sync;
+
+    setUp(() {
+      sync = MockGallerySyncService();
+      when(() => sync.markDirty()).thenAnswer((_) async {});
+      GallerySyncService.instance = sync;
+    });
+
+    tearDown(() {
+      GallerySyncService.instance = null;
+    });
+
+    test('an upsert marks the synced database dirty', () async {
+      await writer.upsertAsset(const GalleryAssetDraft(checksum: 'c-dirty-1', remoteKey: 'remote/d1.jpg'));
+
+      verify(() => sync.markDirty()).called(greaterThanOrEqualTo(1));
+    });
+
+    test('a delete marks the synced database dirty', () async {
+      await writer.upsertAsset(const GalleryAssetDraft(checksum: 'c-dirty-2', remoteKey: 'remote/d2.jpg'));
+      clearInteractions(sync);
+
+      await writer.deleteAsset('c-dirty-2');
+
+      verify(() => sync.markDirty()).called(1);
+    });
+
+    test('clearing a local_id marks the synced database dirty', () async {
+      await writer.upsertLocal('c-dirty-3', '1000000001');
+      clearInteractions(sync);
+
+      await writer.upsertLocal('c-dirty-3', '');
+
+      verify(() => sync.markDirty()).called(1);
+    });
+  });
 }
+
+class MockGallerySyncService extends Mock implements GallerySyncService {}
