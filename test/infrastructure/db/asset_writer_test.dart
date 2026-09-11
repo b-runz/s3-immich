@@ -249,6 +249,8 @@ void main() {
   });
 
   group('deleteAsset', () {
+    Future<List<QueryRow>> tombstones() => db.customSelect('SELECT checksum, deleted_at_utc_ms FROM deleted_asset').get();
+
     test('returns exactly the non-empty S3 keys and removes children and the FTS entry', () async {
       await writer.upsertAsset(
         const GalleryAssetDraft(
@@ -287,6 +289,36 @@ void main() {
     test('on an unknown checksum returns an empty set and does not throw', () async {
       final keys = await writer.deleteAsset('does-not-exist');
       expect(keys, isEmpty);
+    });
+
+    test('leaves a deleted_asset tombstone carrying the checksum and the deletion time', () async {
+      await writer.upsertAsset(const GalleryAssetDraft(checksum: 'c-tomb', remoteKey: 'remote-tomb'));
+      final at = DateTime.utc(2026, 9, 11, 12, 0, 0);
+
+      await writer.deleteAsset('c-tomb', at: at);
+
+      final rows = await tombstones();
+      expect(rows, hasLength(1));
+      expect(rows.single.read<String>('checksum'), 'c-tomb');
+      expect(rows.single.read<int>('deleted_at_utc_ms'), at.millisecondsSinceEpoch);
+    });
+
+    test('deleting the same checksum twice keeps one tombstone, stamped with the later time', () async {
+      await writer.upsertAsset(const GalleryAssetDraft(checksum: 'c-twice', remoteKey: 'remote-twice'));
+      await writer.deleteAsset('c-twice', at: DateTime.utc(2026, 9, 1));
+      await writer.upsertAsset(const GalleryAssetDraft(checksum: 'c-twice', remoteKey: 'remote-twice'));
+
+      await writer.deleteAsset('c-twice', at: DateTime.utc(2026, 9, 11));
+
+      final rows = await tombstones();
+      expect(rows, hasLength(1));
+      expect(rows.single.read<int>('deleted_at_utc_ms'), DateTime.utc(2026, 9, 11).millisecondsSinceEpoch);
+    });
+
+    test('an unknown checksum writes no tombstone', () async {
+      await writer.deleteAsset('does-not-exist');
+
+      expect(await tombstones(), isEmpty);
     });
   });
 

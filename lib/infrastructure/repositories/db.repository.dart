@@ -80,6 +80,17 @@ class Drift extends $Drift {
       await customStatement('PRAGMA busy_timeout = 30000'); // 30s
       await customStatement('PRAGMA cache_size = -32000'); // 32MB
       await customStatement('PRAGMA temp_store = MEMORY');
+      // Deletion tombstones — see
+      // docs/superpowers/specs/2026-09-11-deletion-tombstone-design.md §1.
+      // Raw SQL rather than a Drift table on purpose: schemaVersion stays 1,
+      // no codegen, and an existing install gets the table on its next open.
+      // Not unioned by GallerySyncService.pull() and not built by the
+      // takeout importer, exactly like import_failure.
+      await customStatement(
+        'CREATE TABLE IF NOT EXISTS deleted_asset ('
+        'checksum TEXT NOT NULL PRIMARY KEY, '
+        'deleted_at_utc_ms INTEGER NOT NULL)',
+      );
     },
   );
 }

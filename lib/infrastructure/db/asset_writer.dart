@@ -367,7 +367,15 @@ class AssetWriter {
   /// cascade via FK and the FTS row goes via the Task 3 trigger — and
   /// returns the non-empty keys the caller must delete from S3. An unknown
   /// checksum returns an empty set rather than throwing.
-  Future<Set<String>> deleteAsset(String checksum) async {
+  ///
+  /// Also writes the `deleted_asset` tombstone in the same transaction, so
+  /// `GallerySyncService.pull()`'s union cannot re-adopt the row from a
+  /// remote snapshot that still lists it (spec 2026-09-11 §2). This is the
+  /// single choke point every removal goes through — the in-app delete, the
+  /// 404 path, and local sync forgetting a vanished never-backed-up file —
+  /// so none of them need to know tombstones exist. [at] defaults to now and
+  /// is a parameter only so a test can pin it, mirroring [markScanned].
+  Future<Set<String>> deleteAsset(String checksum, {DateTime? at}) async {
     final rows = await _db
         .customSelect(
           'SELECT remote_key, thumb_key, live_photo_key, face_sidecar_key FROM gallery_asset WHERE checksum = ?',
@@ -387,7 +395,14 @@ class AssetWriter {
       row.read<String>('face_sidecar_key'),
     }..removeWhere((key) => key.isEmpty);
 
-    await _db.customStatement('DELETE FROM gallery_asset WHERE checksum = ?', [checksum]);
+    final deletedAtMs = (at ?? DateTime.now()).toUtc().millisecondsSinceEpoch;
+    await _db.transaction(() async {
+      await _db.customStatement('DELETE FROM gallery_asset WHERE checksum = ?', [checksum]);
+      await _db.customStatement(
+        'INSERT OR REPLACE INTO deleted_asset (checksum, deleted_at_utc_ms) VALUES (?, ?)',
+        [checksum, deletedAtMs],
+      );
+    });
     _notifyChanged();
 
     return keys;
