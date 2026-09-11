@@ -317,7 +317,8 @@ add-only union cannot, so there is nothing left to count.
 A row is removed in exactly two situations, and they are the same rule:
 
 - **We deleted the object** — in-app delete removes the S3 objects, so their absence is known.
-- **S3 says it is gone** — a fetch returns 404 or 403. The row goes.
+- **S3 says it is gone** — a fetch returns 404 or a coded NoSuchKey. The row goes. (403 dropped
+  2026-09-11 — see 2026-09-11-deletion-tombstone-design.md §5)
 
 The second case is what handles deletions made in `s3-web-view`: the browser removes the objects
 and touches nothing else, and this app discovers it on next access. No reconciliation pass, no

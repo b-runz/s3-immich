@@ -361,9 +361,9 @@ class GallerySyncService {
   /// remove a `gallery_asset` row: it is what picks up deletions made
   /// out-of-band in `s3-web-view`.
   ///
-  /// **Contract:** only `404` and `403` count as a proven absence. Every
-  /// other value — a 5xx, or any other int — is a no-op that returns
-  /// `false` immediately, no lookup performed. A genuine timeout or
+  /// **Contract:** only a bare `404` counts as a proven absence. Every
+  /// other value — a `403`, a 5xx, or any other int — is a no-op that
+  /// returns `false` immediately, no lookup performed. A genuine timeout or
   /// connection error has no HTTP status code at all and must never be
   /// translated into one just to call this method; a caller with no real
   /// status code simply must not call [handleFetchFailure]. That is the
@@ -371,16 +371,28 @@ class GallerySyncService {
   /// timeout and an int this method has never seen before are
   /// indistinguishable from in here.
   ///
+  /// **Narrowed 2026-09-11: `403` is no longer proof.** A `403` describes
+  /// the credentials presenting the request — a rotated key, a
+  /// bucket-policy change, a presign clock skew — not the object itself.
+  /// Since removal now writes a durable `deleted_asset` tombstone and marks
+  /// the database dirty (spec 2026-09-11 §2, §6), treating a `403` as
+  /// absence would turn a credentials problem into permanent, propagated
+  /// data loss as the user scrolls through the timeline. A caller that
+  /// receives a coded `NoSuchKey` maps it to `404` before calling this
+  /// method (see [statusCodeForS3FetchFailure]/`statusCodeForThumbnailFetchFailure`
+  /// in `remote_image_request.dart`), so that case still reaches here as a
+  /// plain `404`.
+  ///
   /// Looks the asset up by [remoteKey] via [AssetQueries.byRemoteKey]; an
   /// unknown key is also a no-op (`false`) — nothing to remove. Otherwise
   /// removes the row through [AssetWriter.deleteAsset], which cascades
   /// `gallery_label`/`gallery_face` and the `gallery_fts` entry, and returns
   /// `true`. [AssetWriter.deleteAsset]'s return value (the S3 keys that
   /// would need deleting) is discarded here on purpose: the object is
-  /// already gone from the bucket — that is what the 404/403 proves — so
+  /// already gone from the bucket — that is what the 404 proves — so
   /// there is nothing left to delete from S3.
   Future<bool> handleFetchFailure(String remoteKey, int statusCode) async {
-    if (statusCode != 404 && statusCode != 403) {
+    if (statusCode != 404) {
       return false;
     }
 

@@ -46,8 +46,15 @@ void main() {
       verify(() => sync.handleFetchFailure('2026/09/10/PXL_gone.jpg', 404)).called(1);
     });
 
-    test('anything but 404/403 is not reported', () async {
+    test('anything but 404 is not reported', () async {
       reportThumbnailFetchFailure(ThumbnailFetchException('.thumbs/2026/09/10/PXL_gone.jpg', 500));
+      await Future<void>.delayed(Duration.zero);
+
+      verifyNever(() => sync.handleFetchFailure(any(), any()));
+    });
+
+    test('a 403 on a thumbnail is not reported — it describes the credentials, not the object', () async {
+      reportThumbnailFetchFailure(ThumbnailFetchException('.thumbs/2026/09/10/PXL_gone.jpg', 403));
       await Future<void>.delayed(Duration.zero);
 
       verifyNever(() => sync.handleFetchFailure(any(), any()));
@@ -70,12 +77,16 @@ void main() {
       expect(remoteKeyForThumbnailUri('.thumbs/'), isNull);
     });
 
-    test('statusCodeForThumbnailFetchFailure passes 404 and 403 through', () {
+    test('statusCodeForThumbnailFetchFailure passes a bare 404 through', () {
       expect(statusCodeForThumbnailFetchFailure(ThumbnailFetchException('.thumbs/k', 404)), 404);
-      expect(statusCodeForThumbnailFetchFailure(ThumbnailFetchException('.thumbs/k', 403)), 403);
     });
 
-    test('statusCodeForThumbnailFetchFailure returns null for anything else', () {
+    test('statusCodeForThumbnailFetchFailure returns null for 403 and anything else', () {
+      expect(
+        statusCodeForThumbnailFetchFailure(ThumbnailFetchException('.thumbs/k', 403)),
+        isNull,
+        reason: '403 describes the credentials, not the object',
+      );
       expect(statusCodeForThumbnailFetchFailure(ThumbnailFetchException('.thumbs/k', 500)), isNull);
       expect(statusCodeForThumbnailFetchFailure(ThumbnailFetchException('.thumbs/k', 429)), isNull);
     });
@@ -89,11 +100,11 @@ void main() {
       expect(statusCodeForS3FetchFailure(error), 404);
     });
 
-    test('returns 403 for a bare 403 response', () {
+    test('returns null for a bare 403 response — credentials, not the object', () {
       final response = MinioResponse.bytes(Uint8List(0), 403);
       final error = MinioS3Error('Forbidden', null, response);
 
-      expect(statusCodeForS3FetchFailure(error), 403);
+      expect(statusCodeForS3FetchFailure(error), isNull);
     });
 
     test('maps a coded NoSuchKey error with no status to 404', () {
@@ -103,11 +114,11 @@ void main() {
       expect(statusCodeForS3FetchFailure(error), 404);
     });
 
-    test('maps a coded NoSuchBucket error with no status to 404', () {
+    test('returns null for a coded NoSuchBucket error — a missing bucket says nothing about one object', () {
       final error = MinioS3Error('NoSuchBucket')
         ..error = (minio_models.Error('NoSuchBucket', null, null, null)..code = 'NoSuchBucket');
 
-      expect(statusCodeForS3FetchFailure(error), 404);
+      expect(statusCodeForS3FetchFailure(error), isNull);
     });
 
     test('returns null for a 5xx response', () {

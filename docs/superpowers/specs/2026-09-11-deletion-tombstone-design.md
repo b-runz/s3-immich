@@ -79,7 +79,7 @@ emitting `GalleryDataChangedEvent`. Children and the FTS row still cascade.
 This is the single choke point, so every caller tombstones without knowing it:
 
 - the in-app delete (`AssetHandler._deleteByRemoteKey`),
-- the 404/403 path (`GallerySyncService.handleFetchFailure`),
+- the 404 path (`GallerySyncService.handleFetchFailure`; narrowed from 404/403, see §5),
 - `ActionService._deleteLocalAssets` and `LocalSyncService._forgetLocalCopy` dropping a
   never-backed-up row whose file left the device.
 
@@ -166,7 +166,15 @@ The in-app delete runs device → S3 original → row. Nothing is half-deleted o
 When S3 is not configured the handler deletes the row and tombstones as today; there is no
 bucket to prove anything against.
 
-The 404 path already has its proof and is unchanged beyond inheriting the tombstone.
+**Narrowed 2026-09-11 (final review):** proof of absence is a bare `404` or a coded `NoSuchKey`
+only. `403` and `NoSuchBucket` are no longer proof: a `403` describes the credentials presenting
+the request — a rotated key, a bucket-policy change, a presign clock skew — not the object, and
+`NoSuchBucket` says nothing about any one object, only that the whole bucket cannot be reached.
+Now that removal writes a durable tombstone and marks the database dirty, treating either as
+absence would turn a credentials or bucket misconfiguration into permanent, propagated metadata
+loss as the user scrolls through the timeline — one row at a time, pushed to the bucket on the
+next flush. This matches the line the 2026-09-09 hydration spec already draws
+(`FaceVectorHydrationService._isObjectAbsent`).
 
 ### 6. Deletions reach the synced DB
 

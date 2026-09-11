@@ -75,13 +75,35 @@ void main() {
       expect(await rowFor('remote-1'), isNull);
     });
 
-    test('403 on an existing asset removes the row and returns true', () async {
+    test('403 on an existing asset removes nothing and returns false', () async {
       await writer.upsertAsset(const GalleryAssetDraft(checksum: 'c2', remoteKey: 'remote-2'));
 
       final result = await service.handleFetchFailure('remote-2', 403);
 
+      expect(result, isFalse);
+      expect(await rowFor('remote-2'), isNotNull, reason: '403 describes the credentials, not the object');
+      final tombstones = await db
+          .customSelect(
+            'SELECT 1 FROM deleted_asset WHERE checksum = ?',
+            variables: [Variable.withString('c2')],
+          )
+          .get();
+      expect(tombstones, isEmpty);
+    });
+
+    test('404 on an existing asset writes a deleted_asset tombstone for its checksum', () async {
+      await writer.upsertAsset(const GalleryAssetDraft(checksum: 'c2b', remoteKey: 'remote-2b'));
+
+      final result = await service.handleFetchFailure('remote-2b', 404);
+
       expect(result, isTrue);
-      expect(await rowFor('remote-2'), isNull);
+      final tombstones = await db
+          .customSelect(
+            'SELECT 1 FROM deleted_asset WHERE checksum = ?',
+            variables: [Variable.withString('c2b')],
+          )
+          .get();
+      expect(tombstones, hasLength(1));
     });
 
     test('500 removes nothing and returns false', () async {

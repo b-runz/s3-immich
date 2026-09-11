@@ -220,7 +220,8 @@ class RemoteImageRequest extends ImageRequest {
 /// Whether [e] is proof S3 no longer has the object it was asked for, and if
 /// so, the HTTP status code that proves it — for
 /// [GallerySyncService.handleFetchFailure]'s contract, which only accepts a
-/// real `404`/`403`.
+/// real `404` (2026-09-11: narrowed from `404`/`403` — see
+/// [statusCodeForS3FetchFailure]'s own doc comment).
 ///
 /// Extracted as a standalone function (rather than left inline in
 /// [RemoteImageRequest]) so the decision of "which error counts, and with
@@ -233,11 +234,12 @@ class RemoteImageRequest extends ImageRequest {
 /// treats a coded `NoSuchKey`/`NoSuchBucket` as absence proof even without a
 /// `404` status, because it only needs a boolean. This function needs an
 /// actual status code to hand to [GallerySyncService.handleFetchFailure], so
-/// a coded-but-statusless error is mapped to `404` (the status those codes
-/// always accompany on a real bucket) rather than invented for a status
-/// [e.response] never reported.
+/// a coded-but-statusless `NoSuchKey` is mapped to `404` (the status that
+/// code always accompanies on a real bucket) rather than invented for a
+/// status [e.response] never reported. `NoSuchBucket` is deliberately not
+/// mapped this way any more — see the doc comment below.
 ///
-/// Only `404` and `403` ever come back — anything else (a `5xx`, or a
+/// Only `404` ever comes back — anything else (a `403`, a `5xx`, or a
 /// `MinioS3Error` with no recognizable not-found signal at all) returns
 /// `null`, and the caller must not report it as a fetch failure.
 /// The thumbnail counterpart of `RemoteImageRequest._reportS3FetchFailure`,
@@ -248,7 +250,7 @@ class RemoteImageRequest extends ImageRequest {
 /// `MinioS3Error`s and, until 2026-09-10, were swallowed whole — a row whose
 /// thumbnail 404'd stayed as a black tile forever, even though the thumbnail
 /// is the fetch that actually happens for every asset in the timeline. Same
-/// 404/403-only line as the original path (rule 7:
+/// 404-only line as the original path (rule 7:
 /// [GallerySyncService.handleFetchFailure]), and reported under the asset's
 /// own key, not the `.thumbs/` one. Fire-and-forget, like the original path.
 void reportThumbnailFetchFailure(ThumbnailFetchException e) {
@@ -267,19 +269,34 @@ String? remoteKeyForThumbnailUri(String uri) {
 }
 
 /// Same contract as [statusCodeForS3FetchFailure], for the thumbnail path:
-/// only a real `404`/`403` is proof of absence; everything else is `null`
-/// and must not be reported.
+/// only a bare `404` is proof of absence. A `403` describes the credentials
+/// used for the presigned GET, not the object, so it — like everything else
+/// — is `null` and must not be reported (2026-09-11: reporting it would let
+/// [GallerySyncService.handleFetchFailure] write a durable tombstone and
+/// mark the database dirty over a permissions problem, turning a rotated
+/// key or clock-skewed presign into permanent, propagated metadata loss).
 int? statusCodeForThumbnailFetchFailure(ThumbnailFetchException e) {
   final status = e.statusCode;
-  return (status == 404 || status == 403) ? status : null;
+  return status == 404 ? status : null;
 }
 
+/// Only a bare `404` or a coded `NoSuchKey` proves *this object* is absent.
+/// `403` and `NoSuchBucket` are no longer proof (2026-09-11): a `403`
+/// describes the credentials — a rotated key, a bucket-policy change, a
+/// clock-skewed presign — not the object, and `NoSuchBucket` says nothing
+/// about any one object, only that the whole bucket cannot be reached right
+/// now. Since [GallerySyncService.handleFetchFailure] now writes a durable
+/// `deleted_asset` tombstone and marks the database dirty, treating either
+/// as absence would turn a credentials or bucket misconfiguration into
+/// permanent, propagated data loss as the user scrolls. Matches the line
+/// `FaceVectorHydrationService._isObjectAbsent` already draws (spec
+/// 2026-09-09).
 int? statusCodeForS3FetchFailure(MinioS3Error e) {
   final status = e.response?.statusCode;
-  if (status == 404 || status == 403) return status;
+  if (status == 404) return status;
 
   final code = e.error?.code;
-  if (code == 'NoSuchKey' || code == 'NoSuchBucket') return 404;
+  if (code == 'NoSuchKey') return 404;
 
   return null;
 }
