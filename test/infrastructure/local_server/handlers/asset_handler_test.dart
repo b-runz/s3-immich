@@ -122,6 +122,88 @@ void main() {
       expect(response.statusCode, 200);
       verifyNever(() => s3.deleteObject(any()));
     });
+
+    Future<bool> rowExists(String checksum) async =>
+        (await (db.select(db.galleryAssetEntity)..where((t) => t.checksum.equals(checksum))).getSingleOrNull()) != null;
+
+    Future<bool> tombstoned(String checksum) async {
+      final rows = await db
+          .customSelect('SELECT 1 FROM deleted_asset WHERE checksum = ?', variables: [Variable.withString(checksum)])
+          .get();
+      return rows.isNotEmpty;
+    }
+
+    test('deletes the S3 original while the row still exists, and the row only afterwards', () async {
+      await writer.upsertAsset(const GalleryAssetDraft(checksum: 'c-order', remoteKey: 'remote/order.jpg'));
+      late bool rowPresentDuringOriginalDelete;
+      when(() => s3.deleteObject('remote/order.jpg')).thenAnswer((_) async {
+        rowPresentDuringOriginalDelete = await rowExists('c-order');
+      });
+
+      await handler.handle('/assets', 'DELETE', AssetBulkDeleteDto(ids: ['remote/order.jpg']));
+
+      expect(rowPresentDuringOriginalDelete, isTrue, reason: 'the row is the proof-of-ownership; S3 goes first');
+      expect(await rowExists('c-order'), isFalse);
+      expect(await tombstoned('c-order'), isTrue);
+    });
+
+    test('a failing original delete keeps the row, writes no tombstone, and answers 500', () async {
+      await writer.upsertAsset(
+        const GalleryAssetDraft(checksum: 'c-fail', remoteKey: 'remote/fail.jpg', thumbKey: 'thumbs/fail.jpg'),
+      );
+      when(() => s3.deleteObject('remote/fail.jpg')).thenThrow(StateError('network down'));
+
+      final response = await handler.handle('/assets', 'DELETE', AssetBulkDeleteDto(ids: ['remote/fail.jpg']));
+
+      expect(response.statusCode, 500);
+      expect(await rowExists('c-fail'), isTrue);
+      expect(await tombstoned('c-fail'), isFalse);
+      verifyNever(() => s3.deleteObject('thumbs/fail.jpg'));
+    });
+
+    test('a failing thumbnail delete is best-effort: the row still goes and is tombstoned', () async {
+      await writer.upsertAsset(
+        const GalleryAssetDraft(checksum: 'c-thumb', remoteKey: 'remote/thumb.jpg', thumbKey: 'thumbs/thumb.jpg'),
+      );
+      when(() => s3.deleteObject('thumbs/thumb.jpg')).thenThrow(StateError('flaky'));
+
+      final response = await handler.handle('/assets', 'DELETE', AssetBulkDeleteDto(ids: ['remote/thumb.jpg']));
+
+      expect(response.statusCode, 200);
+      expect(await rowExists('c-thumb'), isFalse);
+      expect(await tombstoned('c-thumb'), isTrue);
+    });
+
+    test('in a bulk body, ids before the failing one stay deleted and ids after it are untouched', () async {
+      await writer.upsertAsset(const GalleryAssetDraft(checksum: 'c-a', remoteKey: 'remote/a.jpg'));
+      await writer.upsertAsset(const GalleryAssetDraft(checksum: 'c-b', remoteKey: 'remote/b.jpg'));
+      await writer.upsertAsset(const GalleryAssetDraft(checksum: 'c-c', remoteKey: 'remote/c.jpg'));
+      when(() => s3.deleteObject('remote/b.jpg')).thenThrow(StateError('network down'));
+
+      final response = await handler.handle(
+        '/assets',
+        'DELETE',
+        AssetBulkDeleteDto(ids: ['remote/a.jpg', 'remote/b.jpg', 'remote/c.jpg']),
+      );
+
+      expect(response.statusCode, 500);
+      expect(await rowExists('c-a'), isFalse);
+      expect(await rowExists('c-b'), isTrue);
+      expect(await rowExists('c-c'), isTrue);
+      verifyNever(() => s3.deleteObject('remote/c.jpg'));
+    });
+
+    test('with S3 unconfigured the row is removed and tombstoned without touching S3', () async {
+      when(() => s3.isConfigured).thenReturn(false);
+      await writer.upsertAsset(const GalleryAssetDraft(checksum: 'c-nos3', remoteKey: 'remote/nos3.jpg'));
+
+      final response = await handler.handle('/assets', 'DELETE', AssetBulkDeleteDto(ids: ['remote/nos3.jpg']));
+
+      expect(response.statusCode, 200);
+      expect(await rowExists('c-nos3'), isFalse);
+      expect(await tombstoned('c-nos3'), isTrue);
+      verifyNever(() => s3.deleteObject(any()));
+    });
   });
 
   group('DELETE /assets/{id} (single)', () {

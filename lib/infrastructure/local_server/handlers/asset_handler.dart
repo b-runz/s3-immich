@@ -124,18 +124,33 @@ class AssetHandler {
   }
 
   Future<http.Response> _deleteOne(String id) async {
-    await _deleteByRemoteKey(id);
+    try {
+      await _deleteByRemoteKey(id);
+    } catch (e) {
+      return _s3Failure(e);
+    }
     return http.Response('{}', 200, headers: _jsonHeaders);
   }
 
+  /// Stops at the first id whose original will not delete from S3 — that
+  /// id's row stays, later ids are not attempted, and the caller gets a
+  /// `500` so the action reports failure and the user can retry. Ids before
+  /// it are already gone from both S3 and the database and stay gone.
   Future<http.Response> _bulkDelete(Object? body) async {
     if (body is openapi.AssetBulkDeleteDto) {
       for (final id in body.ids) {
-        await _deleteByRemoteKey(id);
+        try {
+          await _deleteByRemoteKey(id);
+        } catch (e) {
+          return _s3Failure(e);
+        }
       }
     }
     return http.Response('{}', 200, headers: _jsonHeaders);
   }
+
+  http.Response _s3Failure(Object error) =>
+      http.Response(jsonEncode({'message': 'S3 delete failed: $error'}), 500, headers: _jsonHeaders);
 
   /// The real write behind `PUT /assets` — see the class doc comment for
   /// which four `AssetBulkUpdateDto` fields have a caller
@@ -200,23 +215,42 @@ class AssetHandler {
     }
   }
 
-  /// Looks the asset up by its `remote_key`, deletes the `gallery_asset` row
-  /// via `AssetWriter.deleteAsset` (checksum-keyed — children cascade, FTS
-  /// follows the Task 3 trigger), then deletes exactly the non-empty S3 keys
-  /// that call returned. No bucket listing, no extension guessing: every
-  /// key an asset could own is already a column on its own row.
+  /// Device copy → S3 original → row, the order spec 2026-09-11 §5 fixes so
+  /// nothing is ever half-deleted. This handler owns the last two steps:
+  ///
+  /// 1. Look the row up by `remote_key`; an unknown key is a no-op.
+  /// 2. Delete the S3 original. **Its error propagates** — the row is only
+  ///    allowed to go when the bucket is proven to lack the picture, and
+  ///    S3 `DELETE` is idempotent so an already-missing original succeeds
+  ///    and counts as that proof. A failure leaves the row standing with no
+  ///    tombstone; the caller turns it into a 500.
+  /// 3. Best-effort delete of the thumbnail, live-photo and face-sidecar
+  ///    keys. An orphaned thumbnail is bucket hygiene, not correctness.
+  /// 4. `AssetWriter.deleteAsset` — row plus `deleted_asset` tombstone.
+  ///    Its returned key set is ignored: the keys were read off the row in
+  ///    step 1, before anything was deleted.
+  ///
+  /// With S3 unconfigured there is no bucket to prove anything against, so
+  /// steps 2–3 are skipped and the row goes as before.
   Future<void> _deleteByRemoteKey(String remoteKey) async {
     final row = await _queries.byRemoteKey(remoteKey);
     if (row == null) {
       return;
     }
-    final keys = await _writer.deleteAsset(row.checksum);
-    if (!_s3.isConfigured) {
-      return;
+    if (_s3.isConfigured) {
+      await _s3.deleteObject(row.remoteKey);
+      for (final key in [row.thumbKey, row.livePhotoKey, row.faceSidecarKey]) {
+        if (key.isEmpty) {
+          continue;
+        }
+        try {
+          await _s3.deleteObject(key);
+        } catch (_) {
+          // Best-effort: an orphaned thumbnail is bucket hygiene, not correctness.
+        }
+      }
     }
-    for (final key in keys) {
-      await _s3.deleteObject(key).catchError((_) {});
-    }
+    await _writer.deleteAsset(row.checksum);
   }
 
   Map<String, dynamic> _toJson(GalleryAssetEntityData row) {
