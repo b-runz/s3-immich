@@ -1,7 +1,7 @@
 # Deletion: tombstones, device-first order, and S3 proof
 
 **Date:** 2026-09-11
-**Status:** approved design, not yet implemented
+**Status:** implemented 2026-09-11 (plan: docs/superpowers/plans/2026-09-11-deletion-tombstone.md)
 **Supersedes:** the "Removal is always justified by S3" section and the "no tombstones" non-goal
 of `2026-09-03-unified-asset-model-design.md`. Those are updated in place to point here.
 
