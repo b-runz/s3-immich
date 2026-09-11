@@ -15,7 +15,9 @@ carries none of Immich's schema history.**
 1. **One row per photo.** Everything the grid, detail screen, search and backup worker need is on
    that row. No join reconciles identity.
 2. **Simple SQL.** Minimise joins.
-3. **Minimal deletion logic.** No tombstones, no reconciliation pass, no follow-up checks.
+3. **Minimal deletion logic.** No reconciliation pass, no follow-up checks. (Amended 2026-09-11: a
+   `deleted_asset` tombstone is the one trace a removal leaves, so the union cannot resurrect it —
+   see `2026-09-11-deletion-tombstone-design.md`.)
 4. **No `CASE` in generated SQL,** and no query assembled from conditional branches. Enforced by:
    no nullable columns in predicates, neutral defaults on every filter, and membership expressed
    so that timeline/album/person share one SQL shape.
@@ -319,10 +321,17 @@ A row is removed in exactly two situations, and they are the same rule:
 
 The second case is what handles deletions made in `s3-web-view`: the browser removes the objects
 and touches nothing else, and this app discovers it on next access. No reconciliation pass, no
-bucket listing, no tombstone table.
+bucket listing.
 
 Only a *proven* absence counts. A network failure, timeout, or 5xx is not an absence and must
 never remove a row.
+
+**Amended 2026-09-11** (see `2026-09-11-deletion-tombstone-design.md`): a removal must also
+*stay* removed, which a plain union cannot guarantee while the remote snapshot still lists the
+row. Every row removal now writes a `deleted_asset` tombstone; the union skips tombstoned
+checksums; tombstones are pruned once they are older than both 30 days and the last successful
+push. The in-app delete order becomes device copy → S3 original → row, and the original's delete
+error is no longer swallowed, so the row only goes when the bucket is proven to lack the picture.
 
 ## Upload cadence — bundled
 
@@ -359,7 +368,7 @@ bundled and frequent, that window is one bundle.
 - Multi-device sync, conflict resolution, two-way sync with the PC importer.
 - Soft delete, trash, restore. `/trash` returns an empty list; `/trash/empty` is a no-op.
 - Row-count or generation guards on upload.
-- Tombstones or a scheduled bucket-reconciliation pass.
+- A scheduled bucket-reconciliation pass. (Tombstones were a non-goal until 2026-09-11; see `2026-09-11-deletion-tombstone-design.md`.)
 - Changing thumbnail caching, the S3 key layout, or the upload transport.
 
 ## The UI contract is behavioural, not structural
