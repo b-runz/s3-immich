@@ -1,6 +1,6 @@
 import 'dart:io';
 
-import 'package:drift/drift.dart' hide isNotNull;
+import 'package:drift/drift.dart' hide isNotNull, isNull;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:minio_new/minio.dart';
@@ -248,5 +248,200 @@ void main() {
 
     expect(outcome, PullOutcome.failed);
     verifyNever(() => hydration.kick());
+  });
+
+  group('tombstones', () {
+    Future<int> tombstoneCount() async =>
+        (await localDb.customSelect('SELECT COUNT(*) AS n FROM deleted_asset').getSingle()).read<int>('n');
+
+    test('a remote row whose checksum is tombstoned locally is not adopted, nor are its children', () async {
+      final remotePath = await seedRemote((writer) async {
+        await writer.upsertAsset(
+          const GalleryAssetDraft(checksum: 'gone', remoteKey: 'remote/gone.jpg', albumIds: ['album-1']),
+        );
+        await writer.setLabels('gone', const [LabelDraft(text: 'dog', confidence: 0.9)]);
+      }, albumIds: ['album-1']);
+      // Local has the row, deletes it (tombstone), then pulls the stale snapshot.
+      await AssetWriter(localDb).upsertAsset(const GalleryAssetDraft(checksum: 'gone', remoteKey: 'remote/gone.jpg'));
+      await AssetWriter(localDb).deleteAsset('gone');
+      mockDownloadFrom(remotePath);
+
+      final outcome = await service.pull();
+
+      expect(outcome, PullOutcome.unioned);
+      expect(await localRow('gone'), isNull);
+      final labels = await localDb.customSelect("SELECT 1 FROM gallery_label WHERE checksum = 'gone'").get();
+      expect(labels, isEmpty);
+      final members = await localDb.customSelect("SELECT 1 FROM gallery_album_asset WHERE checksum = 'gone'").get();
+      expect(members, isEmpty);
+    });
+
+    test('a non-tombstoned remote row next to a tombstoned one is still adopted', () async {
+      final remotePath = await seedRemote((writer) async {
+        await writer.upsertAsset(const GalleryAssetDraft(checksum: 'gone', remoteKey: 'remote/gone.jpg'));
+        await writer.upsertAsset(const GalleryAssetDraft(checksum: 'kept', remoteKey: 'remote/kept.jpg'));
+      });
+      await AssetWriter(localDb).upsertAsset(const GalleryAssetDraft(checksum: 'gone', remoteKey: 'remote/gone.jpg'));
+      await AssetWriter(localDb).deleteAsset('gone');
+      mockDownloadFrom(remotePath);
+
+      await service.pull();
+
+      expect(await localRow('gone'), isNull);
+      expect(await localRow('kept'), isNotNull);
+    });
+
+    test('a row that exists locally AND is tombstoned survives the pull untouched', () async {
+      // A checksum re-discovered on the device after its own deletion: the
+      // tombstone only blocks adoption from remote, it never removes a
+      // local row (spec §3).
+      final remotePath = await seedRemote((writer) async {
+        await writer.upsertAsset(const GalleryAssetDraft(checksum: 'back', remoteKey: 'remote/back.jpg'));
+      });
+      final writer = AssetWriter(localDb);
+      await writer.upsertAsset(const GalleryAssetDraft(checksum: 'back', remoteKey: 'remote/back.jpg'));
+      await writer.deleteAsset('back');
+      await writer.upsertLocal('back', '1000012345');
+      mockDownloadFrom(remotePath);
+
+      await service.pull();
+
+      final row = await localRow('back');
+      expect(row, isNotNull);
+      expect(row!.localId, '1000012345');
+    });
+
+    test('prunes a tombstone older than both the retention window and the last push', () async {
+      final now = DateTime.utc(2026, 10, 15);
+      final schedule = InMemoryPushScheduleStore()..lastPushUtcMs = DateTime.utc(2026, 10, 1).millisecondsSinceEpoch;
+      service = GallerySyncService(
+        localDb,
+        s3,
+        localDbPath: p.join(tempDir.path, 'unused_local.db'),
+        tempDbPath: tempDbPath,
+        schedule: schedule,
+        now: () => now,
+      );
+      final writer = AssetWriter(localDb);
+      await writer.upsertAsset(const GalleryAssetDraft(checksum: 'old', remoteKey: 'remote/old.jpg'));
+      await writer.deleteAsset('old', at: DateTime.utc(2026, 9, 1)); // 44 days ago, before the push
+      mockDownloadFrom(await seedRemote((_) async {}));
+
+      await service.pull();
+
+      expect(await tombstoneCount(), 0);
+    });
+
+    test('keeps a tombstone older than the retention window when no push has happened since it', () async {
+      final now = DateTime.utc(2026, 10, 15);
+      final schedule = InMemoryPushScheduleStore()..lastPushUtcMs = DateTime.utc(2026, 8, 1).millisecondsSinceEpoch;
+      service = GallerySyncService(
+        localDb,
+        s3,
+        localDbPath: p.join(tempDir.path, 'unused_local.db'),
+        tempDbPath: tempDbPath,
+        schedule: schedule,
+        now: () => now,
+      );
+      final writer = AssetWriter(localDb);
+      await writer.upsertAsset(const GalleryAssetDraft(checksum: 'unpushed', remoteKey: 'remote/unpushed.jpg'));
+      await writer.deleteAsset('unpushed', at: DateTime.utc(2026, 9, 1)); // 44 days ago, but after the last push
+      mockDownloadFrom(await seedRemote((_) async {}));
+
+      await service.pull();
+
+      expect(await tombstoneCount(), 1);
+    });
+
+    test('keeps a tombstone younger than the retention window even after a push', () async {
+      final now = DateTime.utc(2026, 10, 15);
+      final schedule = InMemoryPushScheduleStore()..lastPushUtcMs = DateTime.utc(2026, 10, 14).millisecondsSinceEpoch;
+      service = GallerySyncService(
+        localDb,
+        s3,
+        localDbPath: p.join(tempDir.path, 'unused_local.db'),
+        tempDbPath: tempDbPath,
+        schedule: schedule,
+        now: () => now,
+      );
+      final writer = AssetWriter(localDb);
+      await writer.upsertAsset(const GalleryAssetDraft(checksum: 'fresh', remoteKey: 'remote/fresh.jpg'));
+      await writer.deleteAsset('fresh', at: DateTime.utc(2026, 10, 10)); // 5 days ago
+      mockDownloadFrom(await seedRemote((_) async {}));
+
+      await service.pull();
+
+      expect(await tombstoneCount(), 1);
+    });
+
+    test('never prunes when no push has ever succeeded', () async {
+      final now = DateTime.utc(2026, 10, 15);
+      service = GallerySyncService(
+        localDb,
+        s3,
+        localDbPath: p.join(tempDir.path, 'unused_local.db'),
+        tempDbPath: tempDbPath,
+        schedule: InMemoryPushScheduleStore(),
+        now: () => now,
+      );
+      final writer = AssetWriter(localDb);
+      await writer.upsertAsset(const GalleryAssetDraft(checksum: 'never', remoteKey: 'remote/never.jpg'));
+      await writer.deleteAsset('never', at: DateTime.utc(2026, 1, 1));
+      mockDownloadFrom(await seedRemote((_) async {}));
+
+      await service.pull();
+
+      expect(await tombstoneCount(), 1);
+    });
+
+    test('once its tombstone is pruned, a row still in the remote snapshot is adopted again', () async {
+      final now = DateTime.utc(2026, 10, 15);
+      final schedule = InMemoryPushScheduleStore()..lastPushUtcMs = DateTime.utc(2026, 10, 1).millisecondsSinceEpoch;
+      service = GallerySyncService(
+        localDb,
+        s3,
+        localDbPath: p.join(tempDir.path, 'unused_local.db'),
+        tempDbPath: tempDbPath,
+        schedule: schedule,
+        now: () => now,
+      );
+      final writer = AssetWriter(localDb);
+      await writer.upsertAsset(const GalleryAssetDraft(checksum: 'zombie', remoteKey: 'remote/zombie.jpg'));
+      await writer.deleteAsset('zombie', at: DateTime.utc(2026, 9, 1));
+      final remotePath = await seedRemote((w) async {
+        await w.upsertAsset(const GalleryAssetDraft(checksum: 'zombie', remoteKey: 'remote/zombie.jpg'));
+      });
+      mockDownloadFrom(remotePath);
+
+      await service.pull(); // prunes the tombstone; the union in this same pull already ran with it present
+      expect(await localRow('zombie'), isNull);
+      await service.pull(); // second pull: no tombstone, row comes back
+
+      expect(await localRow('zombie'), isNotNull);
+    });
+
+    test('a failed union prunes nothing', () async {
+      final now = DateTime.utc(2026, 10, 15);
+      final schedule = InMemoryPushScheduleStore()..lastPushUtcMs = DateTime.utc(2026, 10, 1).millisecondsSinceEpoch;
+      service = GallerySyncService(
+        localDb,
+        s3,
+        localDbPath: p.join(tempDir.path, 'unused_local.db'),
+        tempDbPath: tempDbPath,
+        schedule: schedule,
+        now: () => now,
+      );
+      final writer = AssetWriter(localDb);
+      await writer.upsertAsset(const GalleryAssetDraft(checksum: 'old', remoteKey: 'remote/old.jpg'));
+      await writer.deleteAsset('old', at: DateTime.utc(2026, 9, 1));
+      when(() => s3.downloadAndDecompress(_remoteDbKey, any())).thenAnswer((invocation) async {
+        await File(invocation.positionalArguments[1] as String).writeAsString('not a database');
+      });
+
+      final outcome = await service.pull();
+
+      expect(outcome, PullOutcome.failed);
+      expect(await tombstoneCount(), 1);
+    });
   });
 }

@@ -188,15 +188,28 @@ class GallerySyncService {
   /// first. Likewise `gallery_album_asset` carries foreign keys to both
   /// `album(album_id)` and `gallery_asset(checksum)`, so it is listed after
   /// both.
-  static const _unionedTables = [
-    'gallery_asset',
-    'gallery_label',
-    'gallery_face',
-    'person',
-    'album',
-    'gallery_album_asset',
-    'label_embedding',
+  ///
+  /// Each entry says whether the table carries a `checksum` column. Those
+  /// that do are unioned with `WHERE checksum NOT IN (SELECT checksum FROM
+  /// deleted_asset)` so a row this phone removed is never re-adopted from a
+  /// remote snapshot that still lists it (spec 2026-09-11 §3). The children
+  /// need the same clause, not just the parent: `INSERT OR IGNORE` ignores a
+  /// PK/UNIQUE conflict but not a foreign-key violation, so a label for a
+  /// skipped asset would fail the whole pull. `deleted_asset` itself is
+  /// deliberately absent — the pull never reads `remote.deleted_asset`.
+  static const _unionedTables = <(String, bool)>[
+    ('gallery_asset', true),
+    ('gallery_label', true),
+    ('gallery_face', true),
+    ('person', false),
+    ('album', false),
+    ('gallery_album_asset', true),
+    ('label_embedding', false),
   ];
+
+  /// How long a `deleted_asset` tombstone is kept beyond the last successful
+  /// [push]. See [_pruneTombstones].
+  static const tombstoneRetention = Duration(days: 30);
 
   /// Downloads and unions the remote database into the local one. See the
   /// class doc comment for the union policy.
@@ -228,9 +241,11 @@ class GallerySyncService {
         await _db.customStatement('ATTACH DATABASE ? AS remote', [tempPath]);
         attached = true;
 
-        for (final table in _unionedTables) {
-          await _db.customStatement('INSERT OR IGNORE INTO $table SELECT * FROM remote.$table');
+        for (final (table, hasChecksum) in _unionedTables) {
+          final filter = hasChecksum ? ' WHERE checksum NOT IN (SELECT checksum FROM deleted_asset)' : '';
+          await _db.customStatement('INSERT OR IGNORE INTO $table SELECT * FROM remote.$table$filter');
         }
+        await _pruneTombstones();
 
         EventStream.shared.emit(const GalleryDataChangedEvent());
         // The union may have adopted `gallery_face` rows flagged embedded
@@ -366,6 +381,32 @@ class GallerySyncService {
 
     await _writer.deleteAsset(row.checksum);
     return true;
+  }
+
+  /// Drops tombstones that can no longer be needed. A tombstone is pruned
+  /// only when it is older than BOTH [tombstoneRetention] and the last
+  /// successful [push]:
+  ///
+  /// - older than the last push is the guarantee — that push uploaded the
+  ///   local file, which lost the row when the tombstone was written, so no
+  ///   pull of the current remote snapshot can bring the row back;
+  /// - the 30-day floor covers the one case the push time cannot: an older
+  ///   `db.gz` hand-published over the bucket. If that happens after a
+  ///   tombstone expired, the row comes back once and the 404 path in
+  ///   [handleFetchFailure] removes and re-tombstones it.
+  ///
+  /// With no successful push on record nothing is pruned. Runs at the end of
+  /// a successful union only, so a failed pull changes nothing.
+  Future<void> _pruneTombstones() async {
+    final lastPush = _schedule.lastPushUtcMs;
+    if (lastPush == null) {
+      return;
+    }
+    final retentionCutoff = _now().toUtc().subtract(tombstoneRetention).millisecondsSinceEpoch;
+    await _db.customStatement(
+      'DELETE FROM deleted_asset WHERE deleted_at_utc_ms < ? AND deleted_at_utc_ms < ?',
+      [retentionCutoff, lastPush],
+    );
   }
 
   /// Best-effort: a recently committed row can still sit only in the `-wal`
