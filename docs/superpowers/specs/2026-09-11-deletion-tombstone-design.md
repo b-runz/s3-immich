@@ -88,18 +88,41 @@ tombstone the union would resurrect them as rows whose `local_id` points at noth
 
 ### 3. Pull never adopts a tombstoned row
 
-The four union statements whose table carries a `checksum` column gain one static clause:
+`gallery_asset` gains a static tombstone clause:
 
 ```sql
 INSERT OR IGNORE INTO gallery_asset
   SELECT * FROM remote.gallery_asset
-  WHERE checksum NOT IN (SELECT checksum FROM deleted_asset);
--- same clause on gallery_label, gallery_face, gallery_album_asset
+  WHERE checksum NOT IN (SELECT checksum FROM main.deleted_asset);
 ```
 
-`person`, `album`, and `label_embedding` stay unfiltered. The child tables need the clause too:
+**Narrowed 2026-09-11 (final review):** the three children — `gallery_label`, `gallery_face`,
+`gallery_album_asset` — do NOT repeat the tombstone check. They are filtered on the parent's
+existence instead:
+
+```sql
+INSERT OR IGNORE INTO gallery_label
+  SELECT * FROM remote.gallery_label
+  WHERE checksum IN (SELECT checksum FROM main.gallery_asset);
+-- same clause on gallery_face, gallery_album_asset
+```
+
+The FK-violation reasoning is unchanged and is why the children need a clause at all:
 `INSERT OR IGNORE` ignores only `UNIQUE`/`NOT NULL`/`CHECK`/PK conflicts, not a foreign-key
-violation, so a label for a skipped asset would fail the whole pull.
+violation, so a label for a checksum this pull is about to skip would fail the whole pull.
+Parent-exists honours a tombstone transitively (a skipped `gallery_asset` row is, by
+construction, never a match for its children's `WHERE checksum IN (SELECT checksum FROM
+gallery_asset)`) without naming `deleted_asset` a second time, and it fixes a bug the repeated
+tombstone check had: since gallery_asset's own filter blocks the row only from *remote*
+adoption, a checksum tombstoned and then re-discovered on the device (`upsertLocalDiscovered`
+after a stale tombstone) has a real local `gallery_asset` row again but a stale, still-present
+tombstone — a repeated `checksum NOT IN (SELECT checksum FROM deleted_asset)` clause on the
+children would keep refusing that row's remote labels, faces, and album membership even though
+its parent is right there. Parent-exists adopts them normally, because it never looks at
+`deleted_asset` at all.
+
+`person`, `album`, and `label_embedding` stay unfiltered — they carry neither a tombstoned
+checksum nor a foreign key to one.
 
 Filtering at adoption rather than deleting after the union is deliberate. A tombstone can then
 never remove a row that exists locally. If a tombstoned checksum is re-discovered on the device

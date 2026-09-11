@@ -432,6 +432,18 @@ void main() {
 
       verify(() => sync.markDirty()).called(1);
     });
+
+    // F4e: markDirty() is fire-and-forget (unawaited). A rejected Future
+    // nobody catches becomes an unhandled zone error — which flutter_test's
+    // zone turns into a failure for whatever test happens to be running when
+    // it surfaces, not necessarily this one. _notifyChanged must swallow it.
+    test('a failed markDirty does not surface as an unhandled error', () async {
+      when(() => sync.markDirty()).thenAnswer((_) => Future<void>.error(StateError('store write failed')));
+
+      await writer.upsertAsset(const GalleryAssetDraft(checksum: 'c-dirty-4', remoteKey: 'remote/d4.jpg'));
+      // Let the unawaited markDirty()/catchError future actually run.
+      await Future<void>.delayed(Duration.zero);
+    });
   });
 }
 

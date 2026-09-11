@@ -311,6 +311,37 @@ void main() {
       expect(row!.localId, '1000012345');
     });
 
+    test('a checksum re-discovered locally after its own tombstone still adopts its remote labels and albums', () async {
+      // The children filter is now "parent exists locally", not "checksum
+      // not tombstoned" — so once `back` is re-discovered on the device
+      // (upsertLocal, after its own deleteAsset), its labels and album
+      // membership from the remote snapshot DO get adopted, because the
+      // parent row they'd cascade-delete from is present again.
+      final remotePath = await seedRemote((writer) async {
+        await writer.upsertAsset(
+          const GalleryAssetDraft(checksum: 'back', remoteKey: 'remote/back.jpg', albumIds: ['album-1']),
+        );
+        await writer.setLabels('back', const [LabelDraft(text: 'dog', confidence: 0.9)]);
+      }, albumIds: ['album-1']);
+      final writer = AssetWriter(localDb);
+      await writer.upsertAsset(const GalleryAssetDraft(checksum: 'back', remoteKey: 'remote/back.jpg'));
+      await writer.deleteAsset('back');
+      await writer.upsertLocal('back', '1000012345');
+      mockDownloadFrom(remotePath);
+
+      await service.pull();
+
+      final row = await localRow('back');
+      expect(row, isNotNull);
+      expect(row!.localId, '1000012345');
+      final labels = await localDb.customSelect("SELECT label FROM gallery_label WHERE checksum = 'back'").get();
+      expect(labels.map((r) => r.read<String>('label')), contains('dog'));
+      final members = await localDb
+          .customSelect("SELECT album_id FROM gallery_album_asset WHERE checksum = 'back'")
+          .get();
+      expect(members.map((r) => r.read<String>('album_id')), contains('album-1'));
+    });
+
     test('prunes a tombstone older than both the retention window and the last push', () async {
       final now = DateTime.utc(2026, 10, 15);
       final schedule = InMemoryPushScheduleStore()..lastPushUtcMs = DateTime.utc(2026, 10, 1).millisecondsSinceEpoch;

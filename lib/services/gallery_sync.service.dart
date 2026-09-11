@@ -189,22 +189,43 @@ class GallerySyncService {
   /// `album(album_id)` and `gallery_asset(checksum)`, so it is listed after
   /// both.
   ///
-  /// Each entry says whether the table carries a `checksum` column. Those
-  /// that do are unioned with `WHERE checksum NOT IN (SELECT checksum FROM
-  /// deleted_asset)` so a row this phone removed is never re-adopted from a
-  /// remote snapshot that still lists it (spec 2026-09-11 §3). The children
-  /// need the same clause, not just the parent: `INSERT OR IGNORE` ignores a
-  /// PK/UNIQUE conflict but not a foreign-key violation, so a label for a
-  /// skipped asset would fail the whole pull. `deleted_asset` itself is
-  /// deliberately absent — the pull never reads `remote.deleted_asset`.
-  static const _unionedTables = <(String, bool)>[
-    ('gallery_asset', true),
-    ('gallery_label', true),
-    ('gallery_face', true),
-    ('person', false),
-    ('album', false),
-    ('gallery_album_asset', true),
-    ('label_embedding', false),
+  /// `gallery_asset` is unioned with [_tombstoneFilter]: a row this phone
+  /// removed is never re-adopted from a remote snapshot that still lists it
+  /// (spec 2026-09-11 §3). The three children — `gallery_label`,
+  /// `gallery_face`, `gallery_album_asset` — are unioned with
+  /// [_parentFilter] instead: "adopt only a row whose parent already exists
+  /// locally". This is deliberately the parent's existence, not a repeated
+  /// tombstone check, and the difference matters: `INSERT OR IGNORE`
+  /// ignores a PK/UNIQUE conflict but not a foreign-key violation, so a
+  /// child row for a checksum this pull is about to skip would fail the
+  /// whole pull — parent-exists is what makes that impossible by
+  /// construction, honouring a tombstone transitively without naming
+  /// `deleted_asset` a second time. It also means a tombstoned checksum
+  /// re-discovered locally (a second copy, a re-download — `upsertLocal`
+  /// after its own `deleteAsset`) DOES adopt its remote labels, faces, and
+  /// album rows on the next pull: the parent row is present again by then,
+  /// so nothing blocks the children. `person`, `album`, and
+  /// `label_embedding` carry neither a tombstoned checksum nor a foreign key
+  /// to one, so they are unioned with no clause at all. `deleted_asset`
+  /// itself is deliberately absent from this list — the pull never reads
+  /// `remote.deleted_asset`.
+  static const String _tombstoneFilter = ' WHERE checksum NOT IN (SELECT checksum FROM main.deleted_asset)';
+  static const String _parentFilter = ' WHERE checksum IN (SELECT checksum FROM main.gallery_asset)';
+
+  /// Every clause here is qualified `main.` rather than left bare: while
+  /// `remote` is attached, it carries its own `deleted_asset` and
+  /// `gallery_asset` tables too, and an unqualified reference would resolve
+  /// against whichever database SQLite's search path finds first for that
+  /// name — `main.` pins both clauses to the local database's tables, which
+  /// is the only side already inserted into at this point in the loop.
+  static const _unionedTables = <(String, String)>[
+    ('gallery_asset', _tombstoneFilter),
+    ('gallery_label', _parentFilter),
+    ('gallery_face', _parentFilter),
+    ('person', ''),
+    ('album', ''),
+    ('gallery_album_asset', _parentFilter),
+    ('label_embedding', ''),
   ];
 
   /// How long a `deleted_asset` tombstone is kept beyond the last successful
@@ -241,11 +262,16 @@ class GallerySyncService {
         await _db.customStatement('ATTACH DATABASE ? AS remote', [tempPath]);
         attached = true;
 
-        for (final (table, hasChecksum) in _unionedTables) {
-          final filter = hasChecksum ? ' WHERE checksum NOT IN (SELECT checksum FROM deleted_asset)' : '';
+        for (final (table, filter) in _unionedTables) {
           await _db.customStatement('INSERT OR IGNORE INTO $table SELECT * FROM remote.$table$filter');
         }
-        await _pruneTombstones();
+        // Best-effort: housekeeping must never turn an already-committed
+        // union into PullOutcome.failed — that would also close push()'s
+        // gate, refusing to upload a perfectly good local database over a
+        // pruning hiccup.
+        try {
+          await _pruneTombstones();
+        } catch (_) {}
 
         EventStream.shared.emit(const GalleryDataChangedEvent());
         // The union may have adopted `gallery_face` rows flagged embedded
@@ -425,8 +451,11 @@ class GallerySyncService {
       return;
     }
     final retentionCutoff = _now().toUtc().subtract(tombstoneRetention).millisecondsSinceEpoch;
+    // Qualified main. for the same reason as _unionedTables' clauses:
+    // `remote` also carries a `deleted_asset` table while attached, and this
+    // runs before DETACH.
     await _db.customStatement(
-      'DELETE FROM deleted_asset WHERE deleted_at_utc_ms < ? AND deleted_at_utc_ms < ?',
+      'DELETE FROM main.deleted_asset WHERE deleted_at_utc_ms < ? AND deleted_at_utc_ms < ?',
       [retentionCutoff, lastPush],
     );
   }

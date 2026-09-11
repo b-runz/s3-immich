@@ -127,7 +127,7 @@ class AssetHandler {
     try {
       await _deleteByRemoteKey(id);
     } catch (e) {
-      return _s3Failure(e);
+      return _deleteFailure(e);
     }
     return http.Response('{}', 200, headers: _jsonHeaders);
   }
@@ -142,15 +142,18 @@ class AssetHandler {
         try {
           await _deleteByRemoteKey(id);
         } catch (e) {
-          return _s3Failure(e);
+          return _deleteFailure(e);
         }
       }
     }
     return http.Response('{}', 200, headers: _jsonHeaders);
   }
 
-  http.Response _s3Failure(Object error) =>
-      http.Response(jsonEncode({'message': 'S3 delete failed: $error'}), 500, headers: _jsonHeaders);
+  /// Named for what actually reaches here, not just S3: the `try` this
+  /// feeds also sees Drift errors from `AssetWriter.deleteAsset`, so
+  /// "S3 delete failed" was misleading about the failure's source.
+  http.Response _deleteFailure(Object error) =>
+      http.Response(jsonEncode({'message': 'delete failed: $error'}), 500, headers: _jsonHeaders);
 
   /// The real write behind `PUT /assets` — see the class doc comment for
   /// which four `AssetBulkUpdateDto` fields have a caller

@@ -569,6 +569,11 @@ class AssetWriter {
   /// there; `markDirty` itself is guarded so this is cheap when already dirty.
   void _notifyChanged() {
     EventStream.shared.emit(const GalleryDataChangedEvent());
-    unawaited(GallerySyncService.instance?.markDirty());
+    final sync = GallerySyncService.instance;
+    if (sync != null) {
+      // Best-effort: a Store write failure must not become an unhandled
+      // zone error; the next mutation retries.
+      unawaited(sync.markDirty().catchError((_) {}));
+    }
   }
 }
